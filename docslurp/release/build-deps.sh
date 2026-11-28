@@ -13,6 +13,18 @@
 # Static, position-independent, no optional codecs: only what the PDF utilities use.
 set -euo pipefail
 
+# curl to a file, tried up to six times: the build image's curl is too old for --retry-all-errors, and --retry alone
+# does not retry a dropped TLS connection. Every download is checked against a pinned sha256 afterwards.
+download() {
+  local out="$1" url="$2" try
+  for try in 1 2 3 4 5 6; do
+    if curl -fsSL --retry 3 -o "$out" "$url"; then return 0; fi
+    echo "download failed (try $try of 6): $url" >&2
+    sleep $((try * 5))
+  done
+  return 1
+}
+
 PREFIX="$1"
 DOWNLOADS="$2"
 WORK="$3"
@@ -57,7 +69,7 @@ kernel_headers() {
   esac
   echo "== linux headers $KERNEL_VERSION" >&2
   if [[ ! -f "$DOWNLOADS/$file" ]]; then
-    curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 -o "$DOWNLOADS/$file.part" "$KERNEL_URL"
+    download "$DOWNLOADS/$file.part" "$KERNEL_URL"
     mv "$DOWNLOADS/$file.part" "$DOWNLOADS/$file"
   fi
   echo "$KERNEL_SHA256  $DOWNLOADS/$file" | sha256sum -c --quiet - >&2
@@ -92,7 +104,7 @@ export CXXFLAGS="-O2 -fPIC"
 fetch() {
   local name="$1" version="$2" file="$3" url="$4" sha="$5"
   if [[ ! -f "$DOWNLOADS/$file" ]]; then
-    curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 -o "$DOWNLOADS/$file.part" "$url"
+    download "$DOWNLOADS/$file.part" "$url"
     mv "$DOWNLOADS/$file.part" "$DOWNLOADS/$file"
   fi
   echo "$sha  $DOWNLOADS/$file" | sha256sum -c --quiet - >&2

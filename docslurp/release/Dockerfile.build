@@ -19,8 +19,12 @@ RUN dnf install -y --enablerepo=powertools gperf nasm glibc-static xz bzip2 \
  && pipx install ninja==1.13.0
 
 ENV RUSTUP_HOME=/opt/rustup
-RUN curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 -o /tmp/rustup-init \
-      "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/$(uname -m)-unknown-linux-gnu/rustup-init" \
+# tried up to six times: this image's curl has no --retry-all-errors, and --retry does not cover a dropped connection
+RUN for try in 1 2 3 4 5 6; do \
+      curl -fsSL --retry 3 -o /tmp/rustup-init \
+        "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/$(uname -m)-unknown-linux-gnu/rustup-init" && break; \
+      sleep $((try * 5)); \
+    done \
  && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - \
  && chmod +x /tmp/rustup-init \
  && CARGO_HOME=/opt/cargo /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_VERSION}" \
