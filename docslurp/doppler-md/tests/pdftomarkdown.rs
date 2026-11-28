@@ -153,6 +153,42 @@ fn pdftotext_not_found() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("/nonexistent/pdftotext"));
 }
 
+/// Without `$PDFTOTEXT` and without a pdftotext beside the executable, a `pdftotext` on `PATH`
+/// (stock Poppler on most systems) is never run: the error names the release download.
+#[cfg(unix)]
+#[test]
+fn pdftotext_from_path_is_never_used() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Scratch(std::env::temp_dir().join(format!("pdftomarkdown-nopath-{}", std::process::id())));
+    let (bin, path) = (dir.0.join("bin"), dir.0.join("path"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&path).unwrap();
+    let exe = bin.join("pdftomarkdown");
+    std::fs::copy(PDFTOMARKDOWN, &exe).unwrap();
+    // a pdftotext on PATH that would leave a marker and "succeed" if it were run
+    let marker = dir.0.join("ran");
+    let fake = path.join("pdftotext");
+    std::fs::write(&fake, format!("#!/bin/sh\ntouch '{}'\necho '<page>'\n", marker.display())).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.0.join("x.pdf"), tiny_pdf()).unwrap();
+    let out = Command::new(&exe)
+        .arg(dir.0.join("x.pdf"))
+        .env_remove("PDFTOTEXT")
+        .env("PATH", format!("{}:/usr/bin:/bin", path.display()))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(out.stdout.is_empty());
+    assert!(!marker.exists(), "the pdftotext on PATH was run");
+    assert!(stderr.contains("https://github.com/DocSlurp/doppler/releases"), "{stderr}");
+    assert!(stderr.contains(&bin.join("pdftotext").display().to_string()), "{stderr}");
+    // an empty PDFTOTEXT is the same as none
+    let out = Command::new(&exe).arg(dir.0.join("x.pdf")).env("PDFTOTEXT", "").env("PATH", &path).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!marker.exists(), "the pdftotext on PATH was run");
+}
+
 #[test]
 fn real_pdf_combined_span() {
     let Some(pt) = pdftotext() else {
