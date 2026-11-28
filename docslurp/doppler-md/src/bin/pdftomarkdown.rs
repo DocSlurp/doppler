@@ -15,8 +15,9 @@
 //! before extraction. Exit status 5 when the Markdown was written and the images only in part
 //! (DIR and its manifest kept), 6 when extraction failed (DIR removed).
 //!
-//! pdftotext is `$PDFTOTEXT` if set, else a `pdftotext` next to this executable, else
-//! `pdftotext` on `PATH`. Exit status 2 for bad arguments or output without a `<page>` (a
+//! pdftotext is `$PDFTOTEXT` if set, else the `pdftotext` next to this executable; never one from
+//! `PATH` (without either the run fails with exit status 1 and names the release download).
+//! Exit status 2 for bad arguments or output without a `<page>` (a
 //! pdftotext that is not the fork), 1 when pdftotext cannot be run or exits non-zero
 //! (including its time limit, always passed: its own status 6, which is not ours).
 
@@ -216,9 +217,9 @@ a changed threshold is recorded on the facts doc line, scanThresholds):
                               layered, in (0,1] (0.5)
 
 --recover-fonts recovers missing text mappings from embedded glyph names and verified font outlines.
-pdftotext is $PDFTOTEXT, else pdftotext next to this executable, else pdftotext on PATH.
+pdftotext is $PDFTOTEXT, else pdftotext next to this executable; never one from PATH.
 It must be the DocSlurp fork (-bbox-layout -wordmeta -rules -compact-layout). pdfregions
-(image extraction) is found the same way ($PDFREGIONS).
+(image extraction) is $PDFREGIONS, else pdfregions next to this executable, else on PATH.
 ";
 
 /// pdftotext's time limit, always passed: `base` seconds plus `per_page` a page of the range,
@@ -663,7 +664,13 @@ fn convert(
         }
         None => None,
     };
-    let exe = pdftotext();
+    let exe = match pdftotext() {
+        Ok(exe) => exe,
+        Err(e) => {
+            eprintln!("pdftomarkdown: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     // the facts descriptor is inherited by pdftotext only
     if let Some(f) = &facts_file
         && let Err(e) = f.set_inheritable(true)
@@ -1023,18 +1030,28 @@ fn extract_from_plan(
     }
 }
 
-/// `$PDFTOTEXT`, else `pdftotext` beside this executable, else `pdftotext` (looked up on `PATH`).
-fn pdftotext() -> PathBuf {
+/// Where release builds of Doppler (pdftomarkdown with its pdftotext) are published.
+const RELEASES_URL: &str = "https://github.com/DocSlurp/doppler/releases";
+
+/// `$PDFTOTEXT`, else `pdftotext` beside this executable. Never a `pdftotext` from `PATH`: that
+/// is usually stock Poppler, which lacks the options this program passes, and running it would
+/// fail later with a message about the document instead of the installation.
+fn pdftotext() -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os("PDFTOTEXT").filter(|p| !p.is_empty()) {
-        return PathBuf::from(p);
+        return Ok(PathBuf::from(p));
     }
     let name = format!("pdftotext{}", std::env::consts::EXE_SUFFIX);
-    if let Some(beside) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(&name)))
-        && beside.is_file()
-    {
-        return beside;
+    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(&name)));
+    match beside {
+        Some(beside) if beside.is_file() => Ok(beside),
+        beside => Err(format!(
+            "Doppler's pdftotext is not installed beside this program ({}). pdftomarkdown needs \
+             Doppler's own pdftotext and never uses one from PATH. Download a Doppler release, \
+             which has both, from {RELEASES_URL} (`cargo install` builds only pdftomarkdown and \
+             doppler-md), or set PDFTOTEXT to Doppler's pdftotext.",
+            beside.map_or_else(|| name.clone(), |b| b.display().to_string())
+        )),
     }
-    PathBuf::from(name)
 }
 
 fn usage_error(msg: &str) -> ExitCode {
