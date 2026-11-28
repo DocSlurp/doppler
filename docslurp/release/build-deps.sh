@@ -57,7 +57,7 @@ kernel_headers() {
   esac
   echo "== linux headers $KERNEL_VERSION" >&2
   if [[ ! -f "$DOWNLOADS/$file" ]]; then
-    curl -fsSL --retry 3 -o "$DOWNLOADS/$file.part" "$KERNEL_URL"
+    curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 -o "$DOWNLOADS/$file.part" "$KERNEL_URL"
     mv "$DOWNLOADS/$file.part" "$DOWNLOADS/$file"
   fi
   echo "$KERNEL_SHA256  $DOWNLOADS/$file" | sha256sum -c --quiet - >&2
@@ -92,7 +92,7 @@ export CXXFLAGS="-O2 -fPIC"
 fetch() {
   local name="$1" version="$2" file="$3" url="$4" sha="$5"
   if [[ ! -f "$DOWNLOADS/$file" ]]; then
-    curl -fsSL --retry 3 -o "$DOWNLOADS/$file.part" "$url"
+    curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 -o "$DOWNLOADS/$file.part" "$url"
     mv "$DOWNLOADS/$file.part" "$DOWNLOADS/$file"
   fi
   echo "$sha  $DOWNLOADS/$file" | sha256sum -c --quiet - >&2
