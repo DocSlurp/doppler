@@ -124,8 +124,12 @@ jobs:
           git archive --format=tar.gz --prefix="doppler-$VERSION/" -o "dist/doppler-$VERSION-src.tar.gz" HEAD
           # the same tree under the commit's name: the pin DocSlurp's builds download (release docslurp-<sha7>)
           git archive --format=tar.gz --prefix="doppler-$SHA7/" -o "pin/doppler-$SHA7-src.tar.gz" HEAD
-          tar -tzf "dist/doppler-$VERSION-src.tar.gz" | grep -qx "doppler-$VERSION/DOCSLURP.md"
-          tar -tzf "pin/doppler-$SHA7-src.tar.gz" | grep -qx "doppler-$SHA7/CMakeLists.txt"
+          # listed to a file first: grep -q closing the pipe early would fail tar under pipefail
+          tar -tzf "dist/doppler-$VERSION-src.tar.gz" > dist.list
+          grep -qx "doppler-$VERSION/DOCSLURP.md" dist.list
+          tar -tzf "pin/doppler-$SHA7-src.tar.gz" > pin.list
+          grep -qx "doppler-$SHA7/CMakeLists.txt" pin.list
+          rm -f dist.list pin.list
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: source
@@ -183,7 +187,7 @@ jobs:
   macos:
     name: build macos-arm64
     needs: plan
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     permissions:
       contents: read
@@ -278,7 +282,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-14, macos-15]
+        runner: [macos-15]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     permissions:

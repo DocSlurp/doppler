@@ -61,7 +61,7 @@ Runtime requirements:
   current Debian, Ubuntu, Fedora and Arch). Nothing else: Poppler, FreeType, fontconfig, cairo
   and the image codecs are linked into the programs, so a distribution's own Poppler is never
   loaded, whatever its version. Not for musl systems (Alpine).
-- **macOS:** macOS 14 or newer on Apple silicon. The libraries it needs are in the tarball's
+- **macOS:** macOS 15 or newer on Apple silicon. The libraries it needs are in the tarball's
   `lib/`. The programs are signed ad hoc, not notarized: a tarball downloaded with a browser is
   quarantined, so download with `curl` or run `xattr -dr com.apple.quarantine doppler-*/`.
 - **Optional, both:** fonts and a fontconfig configuration (`/etc/fonts`), used when a PDF does
