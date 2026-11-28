@@ -3,6 +3,35 @@
 Markdown from DocSlurp doppler `pdftotext -bbox-layout -wordmeta -rules` XHTML. Started as a
 byte-for-byte port of `doppler_md.py` (DocSlurp app, `performance/doppler-2026-10-26/`, v24).
 
+## Installing
+
+`doppler-md` is one part of [Doppler](https://github.com/DocSlurp/doppler), DocSlurp's fork of
+Poppler. This crate builds a library (`doppler_md`) and two programs:
+
+- **`doppler-md`** and the library work on their own. They read the XHTML that Doppler's
+  `pdftotext -bbox-layout -wordmeta -rules` writes and write Markdown; they open no PDF and run
+  no other program.
+- **`pdftomarkdown`** (PDF in, Markdown out) runs Doppler's own `pdftotext`, which is C++ and is
+  **not** built by `cargo install`. It looks for `pdftotext` beside its own executable (or at
+  `$PDFTOTEXT`) and never uses one from `PATH`: a stock Poppler `pdftotext` lacks the options it
+  needs. Without Doppler's `pdftotext` it stops with a message that says so.
+
+So, to convert PDFs, download a release from
+<https://github.com/DocSlurp/doppler/releases>: each tarball has `pdftomarkdown`, `doppler-md`,
+`pdftotext` and the other utilities together, and runs from wherever it is unpacked. There is
+also a container image, `ghcr.io/docslurp/doppler`. See
+[Releases and installing](https://github.com/DocSlurp/doppler/blob/master/DOCSLURP.md#releases-and-installing).
+
+```sh
+# the filter and the library only
+cargo install doppler-md --locked
+```
+
+`cargo install` also puts a `pdftomarkdown` in `~/.cargo/bin`; it is usable only with
+`PDFTOTEXT` set to a Doppler `pdftotext` (from a release or your own build of this repository).
+
+## Usage
+
 ```sh
 doppler-md [--html] [--math] [--markers] [--stream | --window N] [--body-pages N] [--body-size PT] [--body-color C] [--heading-levels size|rank] [--params JSON] [--report] [FILE|-]
 pdftomarkdown [--recover-fonts] [--html] [--join-page-tables] [--math] [--markers] [--page-markers] [--strict] [--stream | --window N] [--body-pages N] [--body-size PT] [--body-color C]
@@ -28,8 +57,10 @@ you already have.
 `pdftomarkdown FILE.pdf` is PDF to Markdown in one step. It runs
 `pdftotext -q -bbox-layout -wordmeta -rules -compact-layout` with `-f`, `-l`, `-opw` and `-upw`
 passed through (`--opw`/`--upw` are accepted too) and converts its XHTML as it arrives.
-pdftotext's stderr is passed through. pdftotext is `$PDFTOTEXT` if set, else a `pdftotext` next
-to the `pdftomarkdown` executable, else `pdftotext` on `PATH`; it must be the DocSlurp fork.
+pdftotext's stderr is passed through. pdftotext is `$PDFTOTEXT` if set, else the `pdftotext` next
+to the `pdftomarkdown` executable; it must be the DocSlurp fork. A `pdftotext` on `PATH` is never
+used (it is usually stock Poppler): without either, `pdftomarkdown` exits with status 1 and says
+where to download a release that has both.
 Passwords are visible in the process list, as with pdftotext. `--` ends the options.
 
 `-compact-layout` writes word coordinates at 0.001-point precision, which saves pdftotext time

@@ -3,9 +3,17 @@ name = "doppler-md"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Markdown from DocSlurp doppler `pdftotext -bbox-layout -wordmeta -rules` XHTML (port of doppler_md.py)"
+description = "PDF to Markdown: converts the XHTML that Doppler's pdftotext writes (words, boxes, rules) into Markdown with tables, headings, lists and math. Library, the doppler-md filter and the pdftomarkdown driver."
 license = "GPL-2.0-or-later"
-publish = false
+repository = "https://github.com/DocSlurp/doppler"
+homepage = "https://github.com/DocSlurp/doppler/tree/master/docslurp/doppler-md"
+documentation = "https://docs.rs/doppler-md"
+readme = "README.md"
+keywords = ["pdf", "markdown", "text-extraction", "tables", "poppler"]
+categories = ["command-line-utilities", "text-processing"]
+# The published package is the library and the two programs: tests (with their PDF and XHTML
+# fixtures), benchmarks and development scripts stay in the repository.
+exclude = ["/tests", "/examples", "/scripts", "/PERF.md", "/PERF-ALGO.md", "/.gitignore"]
 
 [lib]
 name = "doppler_md"
