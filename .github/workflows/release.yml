@@ -187,7 +187,8 @@ jobs:
   macos:
     name: build macos-arm64
     needs: plan
-    runs-on: macos-15
+    # macOS 26: the source uses floating-point std::from_chars, which Apple's libc++ provides from macOS 26 on
+    runs-on: macos-26
     timeout-minutes: 60
     permissions:
       contents: read
@@ -210,6 +211,7 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           DOPPLER_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          MACOSX_DEPLOYMENT_TARGET: "26.0"
         run: docslurp/release/build-tarball.sh "$VERSION" macos-arm64 "$PWD/dist" "$RUNNER_TEMP/doppler-release"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -282,7 +284,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15]
+        runner: [macos-26]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     permissions:
@@ -451,7 +453,7 @@ jobs:
           | --- | --- |
           | \`doppler-$VERSION-linux-x86_64.tar.gz\` | Linux x86-64, glibc 2.28 or newer |
           | \`doppler-$VERSION-linux-aarch64.tar.gz\` | Linux arm64, glibc 2.28 or newer |
-          | \`doppler-$VERSION-macos-arm64.tar.gz\` | macOS 14 or newer, Apple silicon |
+          | \`doppler-$VERSION-macos-arm64.tar.gz\` | macOS 26 or newer, Apple silicon |
           | \`doppler-$VERSION-src.tar.gz\` | the source of these binaries (GPL-2.0-or-later) |
           | \`doppler-$VERSION-third-party-src.tar.gz\` | sources of the libraries linked into the Linux binaries |
 

@@ -100,10 +100,9 @@ cp "$WORK/install/usr/local/bin/"* "$STAGE/bin/"
 # From the crate's directory, so cargo reads its .cargo/config.toml.
 # The crate links glibc statically (.cargo/config.toml). On aarch64 the release's glibc 2.28 cannot: its libc.a and
 # libpthread.a define the same symbols and the link fails. There the two programs link glibc dynamically, like the
-# C++ utilities beside them (libgcc still static, so glibc stays the only requirement); RUSTFLAGS replaces the crate's
-# setting.
+# C++ utilities beside them, and load libgcc_s; RUSTFLAGS replaces the crate's setting.
 RUST_LINK=()
-if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = aarch64 ]; then RUST_LINK=(env "RUSTFLAGS=-C target-feature=-crt-static -C link-arg=-static-libgcc"); fi
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = aarch64 ]; then RUST_LINK=(env "RUSTFLAGS=-C target-feature=-crt-static"); fi
 (cd "$ROOT/docslurp/doppler-md" && CARGO_TARGET_DIR="$WORK/cargo-target" "${RUST_LINK[@]}" cargo build --release --locked)
 cp "$WORK/cargo-target/release/doppler-md" "$WORK/cargo-target/release/pdftomarkdown" "$STAGE/bin/"
 
@@ -118,9 +117,10 @@ case "$TARGET" in
     LIBS_PREFIX="$DEPS_PREFIX"
     # glibc is linked statically into the two Rust programs, except on aarch64 (see the cargo build above)
     [ "$(uname -m)" = aarch64 ] || NOTICE_ARGS+=(--static-glibc)
-    # Nothing but glibc may be needed at run time.
+    # Nothing but glibc may be needed at run time (and libgcc_s, which the dynamically linked Rust programs on
+    # aarch64 load; it is part of every glibc system's base install).
     for exe in "$STAGE/bin/"*; do
-      needed="$(readelf -d "$exe" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | grep -Ev '^(libc|libm|libdl|libpthread|librt|ld-linux-[a-z0-9-]+)\.so\.[0-9]+$' || true)"
+      needed="$(readelf -d "$exe" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | grep -Ev '^(libc|libm|libdl|libpthread|librt|libgcc_s|ld-linux-[a-z0-9-]+)\.so\.[0-9]+$' || true)"
       [[ -z "$needed" ]] || { echo "$exe needs shared libraries that are not glibc: $needed" >&2; exit 1; }
     done
     ;;
