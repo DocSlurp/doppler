@@ -6,7 +6,7 @@ Poppler, a PDF rendering library
 > `pdftotext` use is deprecated here; `pdftomarkdown` runs it internally. See
 > [DOCSLURP.md](DOCSLURP.md#pdf-to-markdown).
 >
-> **Install:** download a release (Linux and macOS tarballs, container image
+> **Install:** download a release (Linux tarballs, container image
 > `ghcr.io/docslurp/doppler`): see
 > [Releases and installing](DOCSLURP.md#releases-and-installing).
 

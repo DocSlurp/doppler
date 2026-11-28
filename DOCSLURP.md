@@ -62,7 +62,8 @@ Runtime requirements:
   and the image codecs are linked into the programs, so a distribution's own Poppler is never
   loaded, whatever its version. On arm64, `doppler-md` and `pdftomarkdown` also load `libgcc_s.so.1`,
   which every glibc distribution installs by default. Not for musl systems (Alpine).
-- **macOS:** macOS 26 or newer on Apple silicon. The libraries it needs are in the tarball's
+- **macOS:** not in releases yet: the tree does not build on macOS, so use the container image there.
+  When it does: macOS 26 or newer on Apple silicon. The libraries it needs are in the tarball's
   `lib/`. The programs are signed ad hoc, not notarized: a tarball downloaded with a browser is
   quarantined, so download with `curl` or run `xattr -dr com.apple.quarantine doppler-*/`.
 - **Optional, both:** fonts and a fontconfig configuration (`/etc/fonts`), used when a PDF does
