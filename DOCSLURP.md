@@ -27,6 +27,95 @@ ctest --test-dir build -j 8 --output-on-failure
 Binaries land in `build/utils/` (`pdftotext`, `pdftoppm`, `pdfimages`, `pdfinfo`, ...) and run
 from the build tree without installing.
 
+## Releases and installing
+
+Releases are on <https://github.com/DocSlurp/doppler/releases>. A release `vX.Y.Z` has:
+
+| File | What it is |
+| --- | --- |
+| `doppler-X.Y.Z-linux-x86_64.tar.gz`, `doppler-X.Y.Z-linux-aarch64.tar.gz` | the utilities for Linux |
+| `doppler-X.Y.Z-macos-arm64.tar.gz` | the utilities for macOS on Apple silicon |
+| `doppler-X.Y.Z-src.tar.gz` | the source those binaries were built from |
+| `doppler-X.Y.Z-third-party-src.tar.gz` | the sources of the libraries linked into the Linux binaries |
+| `SHA256SUMS` | checksums of all of the above |
+
+**Tarballs.** Unpack one anywhere and run the programs in `bin/`; nothing is installed and no
+`LD_LIBRARY_PATH` is needed. Keep the folder together: `pdftomarkdown` runs the `pdftotext`
+beside it.
+
+```bash
+curl -fsSLO https://github.com/DocSlurp/doppler/releases/download/v0.1.0/doppler-0.1.0-linux-x86_64.tar.gz
+tar -xzf doppler-0.1.0-linux-x86_64.tar.gz
+doppler-0.1.0-linux-x86_64/bin/pdftomarkdown report.pdf > report.md
+```
+
+Each has `pdftomarkdown`, `doppler-md`, `pdftotext`, `pdfinfo`, `pdftoppm`, `pdfimages`,
+`pdfregions`, `pdfpagecount`, `pdfpagefacts` and the other Poppler utilities, with `COPYING`,
+`SOURCE` (the commit and the source tarball) and `THIRD-PARTY-NOTICES`. Check a download with
+`sha256sum -c SHA256SUMS --ignore-missing` or
+`gh attestation verify doppler-0.1.0-linux-x86_64.tar.gz --repo DocSlurp/doppler`.
+
+Runtime requirements:
+
+- **Linux:** glibc 2.28 or newer (Debian 10, Ubuntu 18.10, RHEL 8, and anything later, including
+  current Debian, Ubuntu, Fedora and Arch). Nothing else: Poppler, FreeType, fontconfig, cairo
+  and the image codecs are linked into the programs, so a distribution's own Poppler is never
+  loaded, whatever its version. Not for musl systems (Alpine).
+- **macOS:** macOS 14 or newer on Apple silicon. The libraries it needs are in the tarball's
+  `lib/`. The programs are signed ad hoc, not notarized: a tarball downloaded with a browser is
+  quarantined, so download with `curl` or run `xattr -dr com.apple.quarantine doppler-*/`.
+- **Optional, both:** fonts and a fontconfig configuration (`/etc/fonts`), used when a PDF does
+  not embed a font it draws with (rendering with `pdftoppm` or `pdfregions`, and
+  `--recover-fonts`); and the `poppler-data` package in `/usr/share/poppler`, for Chinese,
+  Japanese and Korean documents that rely on predefined CMaps. Plain text extraction from PDFs
+  with embedded fonts needs neither.
+
+**Container image.** `ghcr.io/docslurp/doppler:X.Y.Z` (and `:latest`), for linux/amd64 and
+linux/arm64: Debian slim with the Linux tarball in `/opt/doppler`, its `bin/` on `PATH`, fonts
+and `poppler-data` installed. It runs as a non-root user (uid 10001) in `/work` and has no
+entrypoint, so name the tool:
+
+```bash
+docker run --rm -v "$PWD":/work ghcr.io/docslurp/doppler pdftomarkdown report.pdf > report.md
+```
+
+**Rust crate.** `cargo install doppler-md --locked` builds `doppler-md` (the XHTML to Markdown
+filter) and the `doppler_md` library, which work on their own. It also builds `pdftomarkdown`,
+but not the `pdftotext` it runs: that is this repository's C++, which `cargo` cannot build.
+`pdftomarkdown` uses only the `pdftotext` beside its own executable (or `$PDFTOTEXT`), never
+one from `PATH`, and says so when there is none. To convert PDFs, use a tarball or the image.
+
+**Source (GPL).** Doppler is licensed under GPL-2.0-or-later. The complete corresponding source
+of a release's binaries is `doppler-X.Y.Z-src.tar.gz` on the same release (also the tag
+`vX.Y.Z` of this repository); every tarball and the image carry `SOURCE`, which names it, and
+`COPYING`. The libraries linked into the Linux binaries are listed, with their licenses, in
+`THIRD-PARTY-NOTICES`, and their sources are in `doppler-X.Y.Z-third-party-src.tar.gz`.
+
+### Cutting a release
+
+1. Set `version` in `docslurp/doppler-md/Cargo.toml` (and `Cargo.lock`: `cargo update -p
+   doppler-md`), and merge that to `master`.
+2. Tag that commit and push the tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`.
+
+`.github/workflows/release.yml` does the rest. It fails if the tag and the crate version
+differ or the commit is not on `master`; builds the tarballs (`docslurp/release/`); runs them
+in clean Arch, Fedora, Debian, Ubuntu and AlmaLinux 8 containers and on macOS; then publishes
+the GitHub release, the image and, when the `release` environment has a `CARGO_REGISTRY_TOKEN`
+secret, the crate. To rehearse, run the workflow by hand ("Run workflow", `dry_run` checked): it
+builds and tests everything and publishes nothing.
+
+Every release also creates the tag and release `docslurp-<sha7>` on the same commit, with
+`doppler-<sha7>-src.tar.gz` (the same source under the prefix `doppler-<sha7>/`): the source
+pin DocSlurp's own builds download. For a commit that is not a release, make that tarball by
+hand: `git archive --format=tar.gz --prefix=doppler-<sha7>/ -o doppler-<sha7>-src.tar.gz <commit>`.
+
+To build a Linux tarball locally (needs docker; about ten minutes the first time):
+`docslurp/release/build-linux.sh 0.1.0`, then
+`docslurp/release/smoke-test.sh dist/doppler-0.1.0-linux-x86_64.tar.gz some.pdf`. The Linux
+build runs in an old-glibc image (manylinux_2_28) and links everything but glibc statically,
+from the pinned sources in `docslurp/release/build-deps.sh`; update the versions and checksums
+there to pick up library fixes.
+
 ## PDF to Markdown
 
 **Use `pdftomarkdown` for text extraction, not `pdftotext`.** Calling `pdftotext` directly

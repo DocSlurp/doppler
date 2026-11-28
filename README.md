@@ -5,6 +5,10 @@ Poppler, a PDF rendering library
 > ([docslurp/doppler-md](docslurp/doppler-md/README.md)) instead of `pdftotext`. Direct
 > `pdftotext` use is deprecated here; `pdftomarkdown` runs it internally. See
 > [DOCSLURP.md](DOCSLURP.md#pdf-to-markdown).
+>
+> **Install:** download a release (Linux and macOS tarballs, container image
+> `ghcr.io/docslurp/doppler`): see
+> [Releases and installing](DOCSLURP.md#releases-and-installing).
 
 This is Poppler, a library for rendering PDF files, and examining or
 modifying their structure.  Poppler originally came from the XPDF
