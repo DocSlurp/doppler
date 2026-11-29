@@ -1,7 +1,7 @@
 # DocSlurp development notes
 
-This repository is DocSlurp's fork of poppler (`private` = github.com/DocSlurp/doppler,
-`old` = upstream gitlab.freedesktop.org/poppler/poppler). Work lands on `master` through PRs.
+This repository, github.com/DocSlurp/doppler, is DocSlurp's fork of poppler (upstream:
+gitlab.freedesktop.org/poppler/poppler). Work lands on `master` through PRs.
 
 ## Toolchain
 
@@ -10,8 +10,8 @@ This repository is DocSlurp's fork of poppler (`private` = github.com/DocSlurp/d
   cairo, glib2, nss, gpgme, lcms2, curl, qt6-base).
 - cmake, ninja and ccache come from mise (`mise use -g cmake ninja ccache`); in a non-login
   shell run `eval "$(mise env -s bash)"` first.
-- ccache is configured with `base_dir=/home/dan`, so worktrees under `~/worktrees/poppler/*`
-  share cache hits with the main checkout.
+- To share ccache hits between several checkouts or worktrees, set ccache's `base_dir` to a
+  directory that contains all of them.
 - Test data: `git clone --depth 1 https://gitlab.freedesktop.org/poppler/test.git ../poppler-test`.
 
 ## Build and test
@@ -284,5 +284,4 @@ with a `CMakeLists.txt` is picked up automatically; register a case with
 
 The machine is often loaded, so compare user CPU time (not wall time), interleave baseline
 and candidate runs, and report the median of at least five runs. Useful inputs:
-`/usr/share/doc/ghostscript/Ghostscript.pdf` (477 pages) and the DocSlurp samples in
-`~/.cache/docslurp/pricing-samples-2026-10-21/`.
+`/usr/share/doc/ghostscript/Ghostscript.pdf` (477 pages) and the PDFs in the poppler test data.
