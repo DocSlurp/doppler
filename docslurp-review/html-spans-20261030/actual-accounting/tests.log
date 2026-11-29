@@ -1,4 +1,4 @@
-   Compiling doppler-md v0.1.0 (/home/dan/code/oss/poppler/docslurp/doppler-md)
+   Compiling doppler-md v0.1.0 (/home/user/code/oss/poppler/docslurp/doppler-md)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
      Running unittests src/lib.rs (docslurp/doppler-md/target/debug/deps/doppler_md-d99893787432cc89)
 

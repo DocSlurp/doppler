@@ -1,4 +1,4 @@
-Test project /home/dan/code/oss/poppler/build
+Test project /home/user/code/oss/poppler/build
     Start 119: docslurp-table-scorer
 1/1 Test #119: docslurp-table-scorer ............   Passed    4.16 sec
 

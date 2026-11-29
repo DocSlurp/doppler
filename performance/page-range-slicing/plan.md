@@ -4,7 +4,7 @@
 
 - User-visible operation and goal: make `pdftotext -f FIRST -l LAST` fast and memory-efficient when a short range starts late in a large PDF.
 - Scope / preserved behavior: identical extracted output and page-tree error behavior; no trusting forged `/Count` values; no public API break.
-- Time / spend: one local session, no paid or remote work. Artifacts live in `/home/dan/tmp/agents/poppler-page-range`.
+- Time / spend: one local session, no paid or remote work. Artifacts live in `/home/user/tmp/agents/poppler-page-range`.
 - Stop rule: integrate only a correctness-preserving candidate with a meaningful CPU or peak-RSS gain; otherwise keep the baseline and record the diagnosis.
 - Project priority: correctness first, then peak RSS and user CPU for equal-length late ranges.
 

@@ -19,7 +19,7 @@ The PDF tests ran with PDFTOTEXT pointing to this checkout's build/utils/pdftote
 
 ## Reproduction
 
-Set PATH=$HOME/.cargo/bin:$PATH and TMPDIR, TMP, TEMP to /home/dan/tmp/agents.
+Set PATH=$HOME/.cargo/bin:$PATH and TMPDIR, TMP, TEMP to /home/user/tmp/agents.
 Build private/master with git archive into an mktemp directory there and build its
 Rust release converter. Put that directory in baseline-path.txt. No worktree is
 needed. Build the candidate release converter in this checkout.

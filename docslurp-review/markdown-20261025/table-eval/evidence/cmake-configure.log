@@ -25,7 +25,7 @@ Building Poppler with support for:
   use lcms2:            yes
   command line utils:   yes
   fuzz target:          no
-  test data dir:        /home/dan/code/oss/poppler-test
+  test data dir:        /home/user/code/oss/poppler-test
 -- Configuring done (2.9s)
 -- Generating done (1.3s)
--- Build files have been written to: /home/dan/code/oss/poppler/build
+-- Build files have been written to: /home/user/code/oss/poppler/build

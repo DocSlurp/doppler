@@ -1229,7 +1229,7 @@ for the measured baseline and scoring coverage.
 - `python3 -I scripts/check_pipeline.py --pdftotext /path/to/pdftotext --converter target/release/doppler-md`:
   check producer rule completeness through the real XHTML-to-Markdown pipeline.
 - `scripts/parity.sh [GOLDEN_DIR [SET]]`: byte-identical output against `doppler_md.py` on the
-  258 golden inputs (default `/home/dan/data/docslurp-evals/doppler-md-golden`, set
+  258 golden inputs (directory from the argument or `DOPPLER_GOLDEN`; set
   `golden-v24`).
 - `python3 -I scripts/difffuzz.py --py PATH/doppler_md.py --seed N --count 1000`: seeded
   differential fuzz against the Python reference (Unicode case and final sigma, entities, line

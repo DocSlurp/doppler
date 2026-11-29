@@ -1,4 +1,4 @@
-   Compiling doppler-md v0.1.0 (/home/dan/code/oss/poppler/docslurp/doppler-md)
+   Compiling doppler-md v0.1.0 (/home/user/code/oss/poppler/docslurp/doppler-md)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.45s
      Running tests/html_tables.rs (docslurp/doppler-md/target/debug/deps/html_tables-3e18569d4315e363)
 

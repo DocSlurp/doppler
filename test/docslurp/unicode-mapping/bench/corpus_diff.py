@@ -30,7 +30,7 @@ def main():
     ap.add_argument("--base", required=True)
     ap.add_argument("--new", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--glob", default="/home/dan/tmp/docslurp-*/**/*.pdf", help="recursive glob of PDFs")
+    ap.add_argument("--glob", required=True, help="recursive glob of PDFs")
     ap.add_argument("-j", type=int, default=3)
     args, extra = ap.parse_known_args()
     pdfs = sorted(glob.glob(args.glob, recursive=True))

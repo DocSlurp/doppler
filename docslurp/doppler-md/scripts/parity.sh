@@ -4,19 +4,19 @@
 #   scripts/parity.sh [GOLDEN_DIR [SET]]
 #
 # GOLDEN_DIR holds raw/<name>.raw (doppler XHTML) and SET/<name>.md (Python output, pages
-# joined by form feeds). GOLDEN_DIR defaults to the durable copy in the DocSlurp eval data
-# store; SET defaults to golden-v24, the output of the current doppler_md.py (golden-v23 and
+# joined by form feeds). GOLDEN_DIR may also be given as
+# DOPPLER_GOLDEN; it has no default, because the inputs are kept outside this repository. SET defaults to golden-v24, the output of the current doppler_md.py (golden-v23 and
 # golden/, the version first ported, are kept for comparison). Prints identical/total and, for
 # each failure, the first differing page.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
-dir=${1:-${DOPPLER_GOLDEN:-/home/dan/data/docslurp-evals/doppler-md-golden}}
+dir=${1:-${DOPPLER_GOLDEN:?pass GOLDEN_DIR or set DOPPLER_GOLDEN}}
 set_name=${2:-${DOPPLER_GOLDEN_SET:-golden-v24}}
 bin="$here/target/release/doppler-md"
 [[ -x $bin ]] || { echo "build first: cargo build --release" >&2; exit 2; }
 
-scratch=$(mktemp -d "${TMPDIR:-/home/dan/tmp/agents}/doppler-md-parity.XXXXXX")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/doppler-md-parity.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 
 ok=0 total=0 failed=()

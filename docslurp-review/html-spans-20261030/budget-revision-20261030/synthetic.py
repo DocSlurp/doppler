@@ -2,7 +2,7 @@
 from pathlib import Path
 import json, subprocess, resource, statistics, os
 D=Path(__file__).resolve().parent
-R=Path('/home/dan/code/oss/poppler')
+R=Path('/home/user/code/oss/poppler')
 PT=R/'build/utils/pdftotext'
 BASE=Path((D/'baseline-path.txt').read_text().strip())/'docslurp/doppler-md/target/release/doppler-md'
 CAND=R/'docslurp/doppler-md/target/release/doppler-md'

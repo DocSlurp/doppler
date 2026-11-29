@@ -5,12 +5,12 @@ D = Path(__file__).parent
 spec = importlib.util.spec_from_file_location('judge36', D / 'judge36.py'); judge = importlib.util.module_from_spec(spec); spec.loader.exec_module(judge)
 judge.COMPONENTS.update(tol_tables='tableTolerantScore', subst='substitutionRate')
 W = judge.DATASET
-PT = '/home/dan/code/oss/poppler/build/utils/pdftotext'
-DM = '/home/dan/code/oss/poppler/docslurp/doppler-md/target/release/doppler-md'
+PT = '/home/user/code/oss/poppler/build/utils/pdftotext'
+DM = '/home/user/code/oss/poppler/docslurp/doppler-md/target/release/doppler-md'
 BASE = (D / 'baseline-path.txt').read_text().strip() + '/docslurp/doppler-md/target/release/doppler-md'
 ARMS = {'baseline-gfm': (['-compact-layout'], []), 'baseline-html': (['-compact-layout'], ['--html']), 'candidate-html': (['-compact-layout'], ['--html'])}
 cat = judge.catalog()
-ids = sorted(p.stem for p in Path('/home/dan/data/docslurp-evals/doppler-md-golden/raw').glob('*.raw'))
+ids = sorted(p.stem for p in Path('/home/user/data/docslurp-evals/doppler-md-golden/raw').glob('*.raw'))
 ids = [i for i in ids if i in cat and judge.gold_pages(cat[i])]
 assert len(ids) == 254, len(ids)
 def one(cid):

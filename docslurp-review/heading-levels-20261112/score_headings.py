@@ -11,7 +11,7 @@ from pathlib import Path
 D = Path(__file__).parent
 spec = importlib.util.spec_from_file_location('judge36', D.parent / 'html-spans-20261030' / 'judge36.py'); judge = importlib.util.module_from_spec(spec); spec.loader.exec_module(judge)
 DM, OUT = sys.argv[1], sys.argv[2]
-RAW = Path(os.environ.get('DOPPLER_GOLDEN', '/home/dan/data/docslurp-evals/doppler-md-golden')) / 'raw'
+RAW = Path(os.environ.get('DOPPLER_GOLDEN', '/home/user/data/docslurp-evals/doppler-md-golden')) / 'raw'
 ARMS = {
     'size': [],
     'rank': ['--heading-levels', 'rank'],

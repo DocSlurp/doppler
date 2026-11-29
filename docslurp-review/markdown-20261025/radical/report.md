@@ -242,7 +242,7 @@ pipe table -> HTML table (rich) -> SVG fragment (rich) -> cropped raster asset -
 
 ```sh
 R=docslurp-review/markdown-20261025/radical
-export TMPDIR=${TMPDIR:-/home/dan/tmp/agents}; B=$(mktemp -d "$TMPDIR/radical-build.XXXXXX")
+export TMPDIR=${TMPDIR:-/home/user/tmp/agents}; B=$(mktemp -d "$TMPDIR/radical-build.XXXXXX")
 g++ -std=c++20 -O2 -DSTYLE_CACHE -I/usr/include/poppler $R/src/recorder.cc -o $B/rec -lpoppler
 python3 -I $R/src/make_fixture.py $B/s.pdf && $B/rec full $B/s.pdf $B/s.jsonl
 python3 -I $R/src/render_md.py $B/s.jsonl rich

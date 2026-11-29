@@ -4,8 +4,8 @@
 # Library sources used for the recorded results: checkout at e658c5562 (poppler/goo/fofi/splash/utils are
 # byte-identical at 4ca703c55; `git diff --stat e658c5562 HEAD -- poppler goo utils fofi splash` is empty).
 set -eu
-export TMPDIR=${TMPDIR:-/home/dan/tmp/agents}
-R=${1:-/home/dan/code/oss/poppler}
+export TMPDIR=${TMPDIR:-/home/user/tmp/agents}
+R=${1:-/home/user/code/oss/poppler}
 H=$(cd "$(dirname "$0")/.." && pwd)
 W=$(mktemp -d "$TMPDIR/pp-perf.XXXXXX")
 cmake -S "$R" -B "$W/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_QT5=OFF -DENABLE_QT6=OFF -DENABLE_GLIB=OFF \

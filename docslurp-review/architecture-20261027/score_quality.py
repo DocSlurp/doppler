@@ -5,19 +5,19 @@ import multiprocessing
 import subprocess
 from pathlib import Path
 
-ROOT = Path('/home/dan/code/oss/poppler')
+ROOT = Path('/home/user/code/oss/poppler')
 OUT = ROOT / 'docslurp-review/architecture-20261027'
-SCORE = Path('/home/dan/code/17th-street-labs/docslurp-app/performance/doppler-2026-10-26/score.py')
+SCORE = Path('/home/user/code/docslurp-app/performance/doppler-2026-10-26/score.py')
 spec = importlib.util.spec_from_file_location('frozen_score', SCORE)
 judge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(judge)
 judge.COMPONENTS.update(tolerant_tables='tableTolerantScore', tolerant_table_content='tableTolerantContentF1')
 cat = judge.catalog()
-raws = sorted(Path('/home/dan/data/docslurp-evals/doppler-md-golden/raw').glob('*.raw'))
+raws = sorted(Path('/home/user/data/docslurp-evals/doppler-md-golden/raw').glob('*.raw'))
 excluded = [{'id': p.stem, 'reason': 'real PDF without a generator-authored Markdown reference'} for p in raws if p.stem not in cat or not judge.gold_pages(cat[p.stem])]
 raws = [p for p in raws if p.stem in cat and judge.gold_pages(cat[p.stem])]
 assert len(raws) == 254, len(raws)
-arms = {'baseline': '/home/dan/worktrees/poppler/doppler-md/docslurp/doppler-md/target/release/doppler-md',
+arms = {'baseline': '/home/user/worktrees/poppler/doppler-md/docslurp/doppler-md/target/release/doppler-md',
         'candidate': str(ROOT / 'docslurp/doppler-md/target/release/doppler-md')}
 result = {'judge_path': str(SCORE), 'reference': 'wild-v2 generator-authored liveMarkdown, frozen judge v3.5', 'cases':len(raws), 'excluded':excluded, 'arms': {}}
 def score_pair(raw):

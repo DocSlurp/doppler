@@ -12,13 +12,13 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 
-ROOT = Path('/home/dan/code/oss/poppler')
+ROOT = Path('/home/user/code/oss/poppler')
 OUT = ROOT / 'docslurp-review/architecture-20261027'
-BASE_CPP = '/home/dan/worktrees/poppler/bbox-logical-rtl/build/utils/pdftotext'
+BASE_CPP = '/home/user/worktrees/poppler/bbox-logical-rtl/build/utils/pdftotext'
 NEW_CPP = str(ROOT / 'build/utils/pdftotext')
-BASE_RUST = '/home/dan/worktrees/poppler/doppler-md/docslurp/doppler-md/target/release/doppler-md'
+BASE_RUST = '/home/user/worktrees/poppler/doppler-md/docslurp/doppler-md/target/release/doppler-md'
 NEW_RUST = str(ROOT / 'docslurp/doppler-md/target/release/doppler-md')
-GOLDEN = Path('/home/dan/data/docslurp-evals/doppler-md-golden/raw')
+GOLDEN = Path('/home/user/data/docslurp-evals/doppler-md-golden/raw')
 
 
 def run(cmd, data=None):
