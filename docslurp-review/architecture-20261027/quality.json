@@ -1,5 +1,5 @@
 {
-  "judge_path": "/home/dan/code/17th-street-labs/docslurp-app/performance/doppler-2026-10-26/score.py",
+  "judge_path": "/home/user/code/docslurp-app/performance/doppler-2026-10-26/score.py",
   "reference": "wild-v2 generator-authored liveMarkdown, frozen judge v3.5",
   "cases": 254,
   "arms": {
@@ -9481,9 +9481,9 @@
     }
   ],
   "judge_sha256": {
-    "/home/dan/code/17th-street-labs/docslurp-app/performance/doppler-2026-10-26/score.py": "f7be3f7ccb213aaad999e1ea2ee895ff107ea8281e7880489655a6e1f7ca1d87",
-    "/home/dan/worktrees/docslurp/scorer-neutral-inline-math/scripts/raster-eval/matrix.py": "127cd1f33ddc737f634fa5f695fb93f47999da6bd084726b09b442249ecef299",
-    "/home/dan/worktrees/docslurp/scorer-neutral-inline-math/scripts/raster-eval/preservation.py": "971c4c7fbf23e06dcde41389df0d6d16a9bc0dc48cf9b767e37d85769a4013f7",
-    "/home/dan/worktrees/docslurp/scorer-neutral-inline-math/scripts/raster-eval/tolerant_table.py": "32cf3bfaee7fed94d965ec958c53948b3c56a35e7352eb532f617bf4bc13a2b0"
+    "/home/user/code/docslurp-app/performance/doppler-2026-10-26/score.py": "f7be3f7ccb213aaad999e1ea2ee895ff107ea8281e7880489655a6e1f7ca1d87",
+    "/home/user/worktrees/docslurp/scorer-neutral-inline-math/scripts/raster-eval/matrix.py": "127cd1f33ddc737f634fa5f695fb93f47999da6bd084726b09b442249ecef299",
+    "/home/user/worktrees/docslurp/scorer-neutral-inline-math/scripts/raster-eval/preservation.py": "971c4c7fbf23e06dcde41389df0d6d16a9bc0dc48cf9b767e37d85769a4013f7",
+    "/home/user/worktrees/docslurp/scorer-neutral-inline-math/scripts/raster-eval/tolerant_table.py": "32cf3bfaee7fed94d965ec958c53948b3c56a35e7352eb532f617bf4bc13a2b0"
   }
 }

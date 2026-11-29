@@ -4,7 +4,7 @@ Observed 2026-10-25. Poppler checkout `e658c5562`; probes link to **installed li
 
 ## Reproduce
 
-Run `python3 make_fixtures.py` from any directory. Create a scratch directory with `mktemp -d /home/dan/tmp/agents/markdown-review.XXXXXX`, set TMPDIR/TMP/TEMP to `/home/dan/tmp/agents`, and compile:
+Run `python3 make_fixtures.py` from any directory. Create a scratch directory with `mktemp -d /home/user/tmp/agents/markdown-review.XXXXXX`, set TMPDIR/TMP/TEMP to `/home/user/tmp/agents`, and compile:
 
 ```sh
 g++ -std=c++20 -O2 callback_probe.cc -I/usr/include/poppler -lpoppler -o "$probe_dir/callback-probe"
@@ -35,7 +35,7 @@ The PNGs are actual rasterizations of the synthetic PDF inputs using system pdft
 
 ## DocSlurp integration inspection (read only)
 
-Adjacent checkout `/home/dan/code/oss/docslurp`, HEAD `5d4d21fc`, inspected without edits:
+Adjacent checkout `/home/user/code/oss/docslurp`, HEAD `5d4d21fc`, inspected without edits:
 
 * `worker/src/native-pdf/poppler-engine.ts:17–28`: layoutTextToMarkdown collapses whitespace and preserves lines. This eliminates table alignment; it is a plain-text fallback, not a rich layout engine.
 * `worker/src/native-pdf/types.ts:100–114`: scan() has runs, image placements and glyph totals. Extend this mechanism rather than forcing consumers to re-read the page for every artifact.
@@ -48,4 +48,4 @@ These contracts make Markdown a projection of shared page evidence a practical m
 
 ## Follow-up with newly installed perf
 
-Command: `perf record -e cpu-clock:u -F 199 -g -o scan-perf.data -- build/utils/pdfimages -f 1 -l 8 -list /home/dan/.cache/docslurp/pricing-samples-2026-10-21/scanned-document/inauguralofourfi00newy.pdf`. Completed successfully; 434 samples, zero lost. See `scan-perf-report.txt`. The measured operation lists images, not a full Markdown export. No system settings were changed.
+Command: `perf record -e cpu-clock:u -F 199 -g -o scan-perf.data -- build/utils/pdfimages -f 1 -l 8 -list /home/user/.cache/docslurp/samples-2026-10-21/scanned-document/inauguralofourfi00newy.pdf`. Completed successfully; 434 samples, zero lost. See `scan-perf-report.txt`. The measured operation lists images, not a full Markdown export. No system settings were changed.

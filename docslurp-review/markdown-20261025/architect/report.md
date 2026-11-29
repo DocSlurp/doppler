@@ -1,7 +1,7 @@
 # Architect report: Markdown export for DocSlurp from Poppler
 
 Persona: Architect (module boundaries, evidence/IR ownership, single-pass multi-output contract, semantic tags vs geometry, incremental migration).
-Date 2026-10-25. Checkout `/home/dan/code/oss/poppler` @ `e658c5562` (version 26.10.90, **no built binaries**). All runtime experiments use the **system** poppler 26.10.0 (`/usr/bin/pdftotext`, `/usr/lib/libpoppler.so.165`, private headers in `/usr/include/poppler`). No tracked file was modified. No subagents. Prior review `architecture-review-20261025-123158.html` was checked, not trusted (see §9). Coordinator notes in `../coordinator/README.md` were read after my probes; they agree with my findings and add the pattern-fill and nested-Span results (not re-run here).
+Date 2026-10-25. Checkout `/home/user/code/oss/poppler` @ `e658c5562` (version 26.10.90, **no built binaries**). All runtime experiments use the **system** poppler 26.10.0 (`/usr/bin/pdftotext`, `/usr/lib/libpoppler.so.165`, private headers in `/usr/include/poppler`). No tracked file was modified. No subagents. Prior review `architecture-review-20261025-123158.html` was checked, not trusted (see §9). Coordinator notes in `../coordinator/README.md` were read after my probes; they agree with my findings and add the pattern-fill and nested-Span results (not re-run here).
 
 Labels: **[F]** = finding reproduced here or read in source. **[S]** = speculation / estimate, not measured.
 
@@ -219,4 +219,4 @@ Cost-of-quality estimate [S]: items 1-2 recover most tagged-document fidelity at
 * `fixtures/tagged.pdf`, `untagged.pdf`, `tagged_inline_only.pdf`
 * `results/`: `bench.txt`, `named_property_list_gap.txt`, `aapl.struct-join-stats.json`, `tagged.evidence.jsonl`, `untagged.evidence.jsonl`, `tagged.gfm.md`, `tagged.rich.md`, `untagged.gfm.md`, `aapl-10k-fy2025-as-filed.{evidence.jsonl,gfm.md,rich.md}`, `USCODE-2024-title1.{evidence.jsonl,gfm.md,rich.md}`
 
-Note: the AAPL/USCODE evidence files derive from DocSlurp sample PDFs in `~/.cache/docslurp`; they are public SEC/US Code filings, but delete `results/aapl-*` and `results/USCODE-*` if you do not want corpus text kept in the repo (≈15 MB). Compiled probe binary lives in `/home/dan/tmp/agents/evidence_probe` (scratch, not preserved).
+Note: the AAPL/USCODE evidence files derive from DocSlurp sample PDFs in `~/.cache/docslurp`; they are public SEC/US Code filings, but delete `results/aapl-*` and `results/USCODE-*` if you do not want corpus text kept in the repo (≈15 MB). Compiled probe binary lives in `/home/user/tmp/agents/evidence_probe` (scratch, not preserved).

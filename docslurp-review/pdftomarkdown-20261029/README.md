@@ -9,7 +9,7 @@ build outputs by absolute path, and are not CI entry points.
   authored references, scored by the judge; writes `eval36.json` (the source of `quality.json`).
   It loads `judge36.py` from its own directory, made from the DocSlurp app harness with the v3.6
   judge directory:
-  `sed 's#^ARCHIVE = .*#ARCHIVE = Path("/home/dan/worktrees/docslurp/scorer-html-tables/scripts/raster-eval")#' docslurp-app/performance/doppler-2026-10-26/score.py > judge36.py`.
+  `sed 's#^ARCHIVE = .*#ARCHIVE = Path("/home/user/worktrees/docslurp/scorer-html-tables/scripts/raster-eval")#' docslurp-app/performance/doppler-2026-10-26/score.py > judge36.py`.
   Run with `~/.cache/docslurp/raster-eval-venv/bin/python -I score_arms.py`.
 - `table_penalties.py`: tolerant table scores, GFM vs `--html`, per case (every HTML table case
   is exactly 0.01 lower: the flat `htmlEncoding` penalty; content F1 is unchanged).

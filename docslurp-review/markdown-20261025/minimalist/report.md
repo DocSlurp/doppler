@@ -1,10 +1,10 @@
 # Ruthless Minimalist: fast Markdown export from Poppler for DocSlurp
 
-Date 2026-10-25. Checkout `/home/dan/code/oss/poppler`, master @ `e658c5562` (PACKAGE_VERSION `26.10.90`).
+Date 2026-10-25. Checkout `/home/user/code/oss/poppler`, master @ `e658c5562` (PACKAGE_VERSION `26.10.90`).
 **No checkout build exists** (`build/utils` has only CMakeFiles). All measurements use **system Poppler 26.10.0**
 (`/usr/bin/pdftotext`, `pdftohtml`, `pdfinfo`, `pdftocairo`, `pdftoppm`, `pdfimages`; Ghostscript 10.08.0 made the fixture).
 No tracked files were modified by me. `git status` shows a modified `CMakeLists.txt` and untracked `DOCSLURP.md`; neither is mine.
-There is no repo-level `AGENTS.md` in the checkout; only `/home/dan/AGENTS.md` (scratch under `/home/dan/tmp/agents`), which I followed.
+There is no repo-level `AGENTS.md` in the checkout; only `/home/user/AGENTS.md` (scratch under `/home/user/tmp/agents`), which I followed.
 
 Labels: **[F]** = verified finding (source line or a run I did). **[S]** = speculation / estimate.
 

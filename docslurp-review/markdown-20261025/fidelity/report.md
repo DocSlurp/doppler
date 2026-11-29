@@ -1,6 +1,6 @@
 # Fidelity-first Markdown export for DocSlurp — Genius Inventor / layout-fidelity proposal
 
-Date 2026-10-25 · Poppler checkout `e658c5562` (master) · all measurements use **system** poppler 26.10.0 binaries (`/usr/bin/pdftotext|pdftohtml|pdftocairo|pdfimages`); the checkout's `build/` has no built utilities, so **no checkout build was used or modified**. Nothing outside `docslurp-review/markdown-20261025/fidelity/` was written (scratch: `/home/dan/tmp/agents/mdverify.*`, venv with markdown-it-py 4.2.0, removed at end).
+Date 2026-10-25 · Poppler checkout `e658c5562` (master) · all measurements use **system** poppler 26.10.0 binaries (`/usr/bin/pdftotext|pdftohtml|pdftocairo|pdfimages`); the checkout's `build/` has no built utilities, so **no checkout build was used or modified**. Nothing outside `docslurp-review/markdown-20261025/fidelity/` was written (scratch: `/home/user/tmp/agents/mdverify.*`, venv with markdown-it-py 4.2.0, removed at end).
 
 Labels used throughout: **[F] finding** = observed/verified in source or by experiment here. **[S] speculation** = not verified. **[P] prototype defect** = known failure of my Python probe, not of the proposal.
 
@@ -177,14 +177,14 @@ Concrete merged-table exporter (implemented in the prototype): `render_table()` 
 ## 8. Reproduce
 
 ```sh
-export TMPDIR=/home/dan/tmp/agents TMP=$TMPDIR TEMP=$TMPDIR
+export TMPDIR=/home/user/tmp/agents TMP=$TMPDIR TEMP=$TMPDIR
 cd docslurp-review/markdown-20261025/fidelity
 python3 -I src/mkfixtures.py fixtures                      # 4 synthetic PDFs
 python3 src/md_proto.py fixtures/ruled_merged.pdf [--no-repair|--tables gfm|html]
 python3 src/md_proto.py fixtures/borderless.pdf ; python3 src/md_proto.py fixtures/heading_math.pdf
 python3 src/figures.py fixtures/shapes.pdf results/shapes_figs     # figure regions + crops
 python3 src/svgfrag.py fixtures/shapes.pdf results/shapes_figs 72 112 322 152 fig1   # editable SVG
-python3 src/gutter_probe.py ~/.cache/docslurp/pricing-samples-2026-10-21/sec-10k/aapl-10k-fy2025-as-filed.pdf 32
+python3 src/gutter_probe.py ~/.cache/docslurp/samples-2026-10-21/sec-10k/aapl-10k-fy2025-as-filed.pdf 32
 # CommonMark check: python3 -m venv $D/v && $D/v/bin/pip install markdown-it-py ; $D/v/bin/python src/render_check.py results/heading_math.proto.md
 ```
 Fixtures are synthetic and tiny, no private documents used; real-document probes read only the public AAPL 10-K sample from `~/.cache/docslurp` (nothing uploaded). Raw outputs are in `results/`.

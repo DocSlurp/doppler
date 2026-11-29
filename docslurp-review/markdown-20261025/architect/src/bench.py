@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 import subprocess, sys, time, os, resource, json
-S=os.path.expanduser('~/.cache/docslurp/pricing-samples-2026-10-21'); P='/home/dan/tmp/agents/evidence_probe'
+S=os.path.expanduser('~/.cache/docslurp/samples-2026-10-21'); P='/home/user/tmp/agents/evidence_probe'
 files=[S+'/sec-10k/aapl-10k-fy2025-as-filed.pdf', S+'/uscode-title/USCODE-2024-title1.pdf']
 HERE=os.path.dirname(os.path.abspath(__file__))+'/..'
 def run(cmd, env=None, n=3):

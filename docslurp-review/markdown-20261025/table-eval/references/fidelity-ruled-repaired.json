@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "fidelity-ruled-repaired",
   "source": {
-    "path": "/home/dan/code/oss/poppler/docslurp-review/markdown-20261025/fidelity/fixtures/ruled_merged.pdf",
+    "path": "/home/user/code/oss/poppler/docslurp-review/markdown-20261025/fidelity/fixtures/ruled_merged.pdf",
     "sha256": "0f20f098e44ff50be137302d76d667a989a0fd6de9af4e3e95a05f232e37b658",
     "description": "Alternative annotation: APAC text clusters split despite absent ruling; footer follows visible geometry."
   },

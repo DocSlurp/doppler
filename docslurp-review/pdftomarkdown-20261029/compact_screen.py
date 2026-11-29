@@ -1,7 +1,7 @@
 import glob, os, resource, subprocess, sys, hashlib
-pt = "/home/dan/worktrees/poppler/pdftomarkdown/build/utils/pdftotext"
-dm = "/home/dan/worktrees/poppler/pdftomarkdown/docslurp/doppler-md/target/release/doppler-md"
-pdfs = sorted(glob.glob("/home/dan/tmp/docslurp-*/docslurp-source-cache-*.pdf")) + sorted(glob.glob(os.path.expanduser("~/.cache/docslurp/pricing-samples-2026-10-21/*/*.pdf"))) + ["/usr/share/doc/ghostscript/Ghostscript.pdf"]
+pt = "/home/user/worktrees/poppler/pdftomarkdown/build/utils/pdftotext"
+dm = "/home/user/worktrees/poppler/pdftomarkdown/docslurp/doppler-md/target/release/doppler-md"
+pdfs = sorted(glob.glob("/home/user/tmp/docslurp-*/docslurp-source-cache-*.pdf")) + sorted(glob.glob(os.path.expanduser("~/.cache/docslurp/samples-2026-10-21/*/*.pdf"))) + ["/usr/share/doc/ghostscript/Ghostscript.pdf"]
 def run(pdf, extra):
     s = resource.getrusage(resource.RUSAGE_CHILDREN)
     x = subprocess.run([pt, "-q", "-bbox-layout", "-wordmeta", "-rules", *extra, pdf, "-"], capture_output=True, timeout=600)

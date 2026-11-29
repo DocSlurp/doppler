@@ -19,8 +19,8 @@ import sys
 import unicodedata
 from pathlib import Path
 
-ARCHIVE = Path('/home/dan/worktrees/docslurp/scorer-html-tables/scripts/raster-eval')
-DATASET = Path(os.environ.get('DOCSLURP_EVAL_DATASET', '/home/dan/data/docslurp-evals/pdfust-dev-v1/wild-v2'))
+ARCHIVE = Path('/home/user/worktrees/docslurp/scorer-html-tables/scripts/raster-eval')
+DATASET = Path(os.environ.get('DOCSLURP_EVAL_DATASET', '/home/user/data/docslurp-evals/pdfust-dev-v1/wild-v2'))
 TEXT_LEVELS = ['L0', 'L1', 'L2', 'L8', 'L9']
 sys.path.insert(0, str(ARCHIVE))
 from preservation import MD, extract_markdown  # noqa: E402

@@ -6,7 +6,7 @@ import json
 
 ROOT = Path(__file__).resolve().parent
 REVIEW = ROOT.parent
-AAPL = Path('/home/dan/.cache/docslurp/pricing-samples-2026-10-21/sec-10k/aapl-10k-fy2025-as-filed.pdf')
+AAPL = Path('/home/user/.cache/docslurp/samples-2026-10-21/sec-10k/aapl-10k-fy2025-as-filed.pdf')
 
 def save(name, headers, rows, source, description, spans=None, notes=''):
     path = source if isinstance(source, Path) else REVIEW / source

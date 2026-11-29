@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "aapl-products-p26",
   "source": {
-    "path": "/home/dan/.cache/docslurp/pricing-samples-2026-10-21/sec-10k/aapl-10k-fy2025-as-filed.pdf",
+    "path": "/home/user/.cache/docslurp/samples-2026-10-21/sec-10k/aapl-10k-fy2025-as-filed.pdf",
     "sha256": "3eb270b22acb7d8d8e9c32a43dc221dec3345f8e4bca02755fdbc1ee16c823de",
     "description": "PDF page26 / printed23; source layout text evidence/aapl-pages26-28.txt. Expected table presence and dimensions."
   },

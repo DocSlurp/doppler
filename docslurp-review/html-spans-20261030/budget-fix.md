@@ -42,7 +42,7 @@ See budget-revision-20261030/measured.json and corresponding Markdown.
 Existing synthetic.py, screen.py (254 cases) and chunk_screen.py were copied into
 the new revision directory and attempted. All stop because their recorded baseline
 binary no longer exists:
- /home/dan/tmp/agents/html-spans.I5sBUD/docslurp/doppler-md/target/release/doppler-md
+ /home/user/tmp/agents/html-spans.I5sBUD/docslurp/doppler-md/target/release/doppler-md
 No worktree was created and no substitute baseline was silently chosen.
 Original evidence is untouched. New logs are failures, not new quality results.
 The full comparison and regression-family reassessment remain blocked; no claim

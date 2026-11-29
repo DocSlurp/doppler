@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "fidelity-borderless",
   "source": {
-    "path": "/home/dan/code/oss/poppler/docslurp-review/markdown-20261025/fidelity/fixtures/borderless.pdf",
+    "path": "/home/user/code/oss/poppler/docslurp-review/markdown-20261025/fidelity/fixtures/borderless.pdf",
     "sha256": "91f581774c0b69881fe33f9ddce7644afe5be900fd1abd7009b1573d2e82e776",
     "description": "fidelity/src/mkfixtures.py and retained page render; wrapped description belongs to Widget beta."
   },

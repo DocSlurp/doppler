@@ -2,9 +2,9 @@
 # usage: N=5 run-baseline.sh OUT.jsonl [BINDIR]   (BINDIR empty => PATH tools = system poppler)
 # Scratch cwd is under $TMPDIR (never the repo, never /tmp); pdftoppm/pdftohtml outputs land there.
 set -u
-export TMPDIR=${TMPDIR:-/home/dan/tmp/agents}
+export TMPDIR=${TMPDIR:-/home/user/tmp/agents}
 OUT=$1; BIN=${2:+$2/}; N=${N:-5}
-S=$HOME/.cache/docslurp/pricing-samples-2026-10-21
+S=$HOME/.cache/docslurp/samples-2026-10-21
 H=$(cd "$(dirname "$0")" && pwd)
 X=$(mktemp -d "$TMPDIR/perf-run.XXXXXX")
 R(){ python3 -I "$H/bench2.py" "$OUT" "$N" "$@"; }

@@ -24,6 +24,6 @@ made; potential docslurp-review matches have not been evaluated or waived.
 See integrity-status.json and provenance.json for exact base/head and hashes.
 
 Reproduce with BASELINE_BINARY pointing to a release build of the recorded base,
-PATH including Cargo, TMPDIR/TMP/TEMP=/home/dan/tmp/agents and PDFTOTEXT pointing
+PATH including Cargo, TMPDIR/TMP/TEMP=/home/user/tmp/agents and PDFTOTEXT pointing
 to build/utils/pdftotext. Run verify.py with the raster-eval venv using -I;
 run synthetic.py with Python. Historical failed evidence remains untouched.

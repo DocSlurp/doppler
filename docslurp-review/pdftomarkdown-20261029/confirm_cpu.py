@@ -1,6 +1,6 @@
 import resource, subprocess, statistics, sys, os
-B = "/home/dan/worktrees/poppler/pdftomarkdown/docslurp/doppler-md/target/release/pdftomarkdown"
-env = dict(os.environ, PDFTOTEXT="/home/dan/worktrees/poppler/pdftomarkdown/build/utils/pdftotext")
+B = "/home/user/worktrees/poppler/pdftomarkdown/docslurp/doppler-md/target/release/pdftomarkdown"
+env = dict(os.environ, PDFTOTEXT="/home/user/worktrees/poppler/pdftomarkdown/build/utils/pdftotext")
 def cpu(args):
     s = resource.getrusage(resource.RUSAGE_CHILDREN)
     subprocess.run([B, *args], env=env, stdout=subprocess.DEVNULL, check=True)

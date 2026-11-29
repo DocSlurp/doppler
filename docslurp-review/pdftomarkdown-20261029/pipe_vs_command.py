@@ -1,6 +1,6 @@
 import resource, subprocess, statistics, sys, os
-pt = "/home/dan/code/oss/poppler/build/utils/pdftotext"
-bin = "/home/dan/worktrees/poppler/pdftomarkdown/docslurp/doppler-md/target/release/"
+pt = "/home/user/code/oss/poppler/build/utils/pdftotext"
+bin = "/home/user/worktrees/poppler/pdftomarkdown/docslurp/doppler-md/target/release/"
 pdf = sys.argv[1]
 env = dict(os.environ, PDFTOTEXT=pt)
 def cpu(cmd, shell=False):

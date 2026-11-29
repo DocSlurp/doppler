@@ -50,8 +50,8 @@ ctest --test-dir build -R '^docslurp-table-scorer$' --output-on-failure
 
 When the optional dependency is missing, configure prints an explicit skip
 message. Ordinary PDF regression tests do not acquire a Python package dependency.
-On this workstation set `TMPDIR`, `TMP`, and `TEMP` to `/home/dan/tmp/agents`
-when running tests; CLI regression tests use `tempfile` and clean their files.
+Set `TMPDIR` to choose where the tests write;
+CLI regression tests use `tempfile` and clean their files.
 
 ## Reference format
 

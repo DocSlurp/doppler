@@ -1,7 +1,7 @@
 {
   "uname": {
     "system": "Linux",
-    "node": "dev04",
+    "node": "dev-host",
     "release": "7.2.5-3-omarchy",
     "version": "#1 SMP PREEMPT_DYNAMIC Mon, 14 Sep 2026 19:55:01 +0000",
     "machine": "x86_64",
