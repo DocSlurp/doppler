@@ -60,6 +60,8 @@ pub struct Row {
     /// wrapped lines folded into the row by [`fold_wraps`], top to bottom: (the index in
     /// `cells` of the cell each continues, the continuation)
     pub wraps: Vec<(usize, Rc<Line>)>,
+    /// printed leader dots were dropped from the row, so the gap they filled looks like a gutter
+    pub leader: bool,
 }
 
 impl Row {
@@ -149,7 +151,7 @@ fn leader_range(lines: &[Rc<Line>], ids: &[usize]) -> Option<std::ops::Range<usi
         } else {
             // A dotted token has no internal word gaps to seed false columns.
             // Its width can anchor a genuine text column.
-            if dots >= 5
+            if dots >= 4
                 && i - start >= 2
                 && w.x0 >= right - 1.0
                 && (numeric(&w.text) || matches!(&*w.text, "$" | "€" | "£" | "¥"))
@@ -166,7 +168,9 @@ fn leader_range(lines: &[Rc<Line>], ids: &[usize]) -> Option<std::ops::Range<usi
 /// One visual row from its lines in baseline order.
 fn make_row(lines: &[Rc<Line>], base: f64, mut ids: Vec<usize>, p: &Params, infer_gutters: bool) -> Row {
     ids.sort_by(|&a, &b| fcmp(lines[a].x0, lines[b].x0));
+    let mut leader_dropped = false;
     let cells: Vec<Rc<Line>> = if infer_gutters && let Some(leader) = leader_range(lines, &ids) {
+        leader_dropped = true;
         let mut cells = Vec::new();
         let mut offset = 0;
         for &id in &ids {
@@ -192,7 +196,7 @@ fn make_row(lines: &[Rc<Line>], base: f64, mut ids: Vec<usize>, p: &Params, infe
     let size = median(cells.iter().map(|c| c.size()).collect());
     let long = cells.iter().filter(|c| c.words.len() as f64 >= p.long_cell_words).count();
     let multi = cells.len() >= 2 && long < 2;
-    Row { base, ids, cells, size, multi, last: base, wraps: Vec::new() }
+    Row { base, ids, cells, size, multi, last: base, wraps: Vec::new(), leader: leader_dropped }
 }
 
 /// Positions a [`RowWindow`] walks over non-kept lines or along a baseline chain before it
@@ -987,7 +991,66 @@ pub fn find_tables_within(
     body: f64,
     budget: &mut Budget,
 ) -> Option<Vec<(Vec<usize>, Table)>> {
-    let mut rows = grouped_rows(&page.lines, ids, p, true);
+    let (mut found, rejected) = find_tables_pass(page, ids, p, body, budget, true)?;
+    if rejected.is_empty() {
+        return Some(found);
+    }
+    // Runs whose leader-free gutters cut through running text were prose with leaders (a worksheet
+    // line, a wrapped contents entry), not tables: read those lines with their leaders in place.
+    let (plain, _) = find_tables_pass(page, ids, p, body, budget, false)?;
+    let touches = |t: &(Vec<usize>, Table)| rejected.iter().any(|r| t.0.iter().any(|i| r.contains(i)));
+    found.retain(|t| !touches(t));
+    found.extend(plain.into_iter().filter(|t| touches(t)));
+    found.sort_by_key(|t| t.0.first().copied());
+    Some(found)
+}
+
+/// Whether a leader-free column gutter of `run` has text of a row crossing it: the gutter is only
+/// where the removed leader dots were, so words beside it are one line's text, not two columns.
+fn leader_gutter_crossed(run: &[Row], cols: &[(f64, f64)]) -> bool {
+    run.iter().any(|r| r.leader)
+        && cols.windows(2).any(|w| {
+            let (a, b) = (w[0].1, w[1].0);
+            run.iter().flat_map(|r| r.all_words()).any(|x| x.x0 < b - 1.0 && x.x1 > a + 1.0)
+        })
+}
+
+/// Whether a one-cell row lines up with a cell of the leader rows above it (left or right edge,
+/// within a font size), as wrapped cell text does. A line standing elsewhere between the columns,
+/// such as a heading, is not that cell's text.
+fn continues_a_cell(r: &Row, run: &[Row]) -> bool {
+    let c = &r.cells[0];
+    let tol = pmax(c.size(), 1.0);
+    run.iter().flat_map(|q| q.cells.iter()).any(|a| (a.x0 - c.x0).abs() <= tol || (a.x1 - c.x1).abs() <= tol)
+}
+
+/// A form line number (`24.`, `5a.`) printed at the end of a dotted line.
+fn line_marker(t: &str) -> bool {
+    let t = strip(t);
+    let Some(n) = t.strip_suffix('.') else { return false };
+    let n = n.strip_suffix(|c: char| c.is_ascii_lowercase()).unwrap_or(n);
+    !n.is_empty() && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A grid of worksheet instructions: its only numbers are line numbers printed at the end of
+/// dotted lines (and before them), with no amounts. That is a numbered list whose entries wrap, which
+/// reads as prose, not as columns.
+fn worksheet_lines(grid: &Grid) -> bool {
+    let cells = || grid.iter().flatten().filter(|c| numeric(c));
+    let last = grid.iter().filter(|r| r.last().is_some_and(|c| line_marker(c))).count();
+    last >= 2 && cells().all(|c| line_marker(c))
+}
+
+fn find_tables_pass(
+    page: &Page,
+    ids: &[usize],
+    p: &Params,
+    body: f64,
+    budget: &mut Budget,
+    infer_gutters: bool,
+) -> Option<(Vec<(Vec<usize>, Table)>, Vec<Vec<usize>>)> {
+    let mut rejected: Vec<Vec<usize>> = Vec::new();
+    let mut rows = grouped_rows(&page.lines, ids, p, infer_gutters);
     if p.wrapped_rows {
         rows = fold_wraps(rows, p, budget)?;
     }
@@ -1002,12 +1065,16 @@ pub fn find_tables_within(
                 return false;
             }
             let cols = under_spanning_header(run, gutter_columns(run, p), p);
-            if cols.len() >= 2 {
+            if cols.len() >= 2 && leader_gutter_crossed(run, &cols) {
+                rejected.push(run.iter().flat_map(|r| r.ids.iter().copied()).collect());
+            } else if cols.len() >= 2 {
                 let mut grid = build_grid(run, &cols, p);
                 let size = median(run.iter().filter(|r| r.multi).map(|r| r.size).collect());
                 join_split_header_words(&mut grid, size, p);
                 join_spanning_header_cells(&mut grid, run);
-                if plausible(&grid.rows, p) {
+                if run.iter().any(|r| r.leader) && worksheet_lines(&grid.rows) {
+                    rejected.push(run.iter().flat_map(|r| r.ids.iter().copied()).collect());
+                } else if plausible(&grid.rows, p) {
                     found.push((run.iter().flat_map(|r| r.ids.iter().copied()).collect(), grid));
                 }
             }
@@ -1045,7 +1112,12 @@ pub fn find_tables_within(
                 return None;
             }
             run.push(r);
-        } else if !run.is_empty() && near && r.cells.len() == 1 && !section_label(&r, &run, body, p) {
+        } else if !run.is_empty()
+            && near
+            && r.cells.len() == 1
+            && !section_label(&r, &run, body, p)
+            && (!run.iter().any(|q| q.leader) || continues_a_cell(&r, &run))
+        {
             run.push(r); // wrapped cell text or a section label inside a table
         } else if !flush(&mut run, &mut found) {
             return None;
@@ -1057,7 +1129,7 @@ pub fn find_tables_within(
     if let Some(rows) = again {
         sparse_tables(&rows, &mut found, p, budget)?;
     }
-    Some(found)
+    Some((found, rejected))
 }
 
 /// Fold the wrapped lines of borderless table rows into their rows.
