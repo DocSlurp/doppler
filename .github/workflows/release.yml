@@ -284,6 +284,8 @@ jobs:
   smoke-macos:
     name: smoke test macos-arm64 (${{ matrix.runner }})
     needs: [plan, macos]
+    # Only when the macOS build produced a tarball; otherwise this job would wait for a macOS runner for nothing.
+    if: needs.macos.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -372,6 +374,12 @@ jobs:
   assemble:
     name: release files and checksums
     needs: [plan, source, linux, macos, smoke-linux, smoke-macos, image-test, crate-check]
+    # macOS is optional (see the macos job): a failed, skipped or cancelled macOS build or smoke test, including a
+    # macOS runner that never arrives, must not hold back the Linux release. Every other job must pass.
+    if: >-
+      ${{ always() && needs.plan.result == 'success' && needs.source.result == 'success'
+      && needs.linux.result == 'success' && needs.smoke-linux.result == 'success'
+      && needs.image-test.result == 'success' && needs.crate-check.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -418,7 +426,7 @@ jobs:
   release:
     name: publish the GitHub release
     needs: [plan, assemble]
-    if: needs.plan.outputs.publish == 'true'
+    if: ${{ always() && needs.assemble.result == 'success' && needs.plan.outputs.publish == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release
@@ -489,7 +497,7 @@ jobs:
   publish-image:
     name: publish the container image
     needs: [plan, release]
-    if: needs.plan.outputs.publish == 'true'
+    if: ${{ always() && needs.release.result == 'success' && needs.plan.outputs.publish == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
@@ -545,7 +553,7 @@ jobs:
   publish-crate:
     name: publish doppler-md on crates.io
     needs: [plan, release]
-    if: needs.plan.outputs.publish == 'true'
+    if: ${{ always() && needs.release.result == 'success' && needs.plan.outputs.publish == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release
