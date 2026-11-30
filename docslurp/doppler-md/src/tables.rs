@@ -999,6 +999,7 @@ pub fn find_tables_within(
     if rejected.is_empty() {
         return Some(found);
     }
+
     // Runs whose leader-free gutters cut through running text were prose with leaders (a worksheet
     // line, a wrapped contents entry), not tables: read those lines with their leaders in place.
     let (plain, _) = find_tables_pass(page, ids, p, body, budget, false)?;
@@ -1070,6 +1071,45 @@ fn title_over_leaders(r: &Row, near: impl Iterator<Item = LeaderExtent>) -> bool
 /// The tables of one pass over a region, and the line ids of the runs it rejected as prose.
 type TablePass = (Vec<(Vec<usize>, Table)>, Vec<Vec<usize>>);
 
+/// The rows without their currency signs (`$` stands in the gap between two amount columns and
+/// hides it from the gutter search).
+fn without_currency(run: &[Row]) -> Vec<Row> {
+    let sign = |w: &Word| matches!(&*w.text, "$" | "\u{20ac}" | "\u{a3}" | "\u{a5}");
+    run.iter()
+        .map(|r| {
+            let mut r = r.clone();
+            r.cells = r
+                .cells
+                .iter()
+                .filter_map(|c| {
+                    if !c.words.iter().any(sign) {
+                        return Some(c.clone());
+                    }
+                    let words: Vec<Word> = c.words.iter().filter(|w| !sign(w)).cloned().collect();
+                    (!words.is_empty()).then(|| Rc::new(Line::new(words, c.block, c.flow)))
+                })
+                .collect();
+            r
+        })
+        .collect()
+}
+
+/// Whether a leader-free grid has a cell holding several amounts (`$ 1,998 $`, `1,999 $ 2,005`):
+/// columns the leaders hid were not found, and reading the run with its leaders as before is safer.
+fn fused_amounts(grid: &Grid) -> bool {
+    // the first column may hold a range or a pair of years (`57,000 58,000`) as its label
+    grid.iter().flat_map(|r| r.iter().skip(1)).any(|c| {
+        let tokens: Vec<&str> = c.split_whitespace().collect();
+        // a footnote reference such as `(2)` after a value is not an amount
+        let marker =
+            |t: &str| t.len() == 3 && t.starts_with('(') && t.ends_with(')') && t.as_bytes()[1].is_ascii_digit();
+        let amounts =
+            tokens.iter().filter(|t| numeric(t) && !marker(t) && t.bytes().any(|b| b.is_ascii_digit())).count();
+        amounts >= 2
+            && tokens.iter().all(|t| numeric(t) || matches!(*t, "$" | "%" | "\u{2014}" | "\u{2013}" | "-" | "(" | ")"))
+    })
+}
+
 fn find_tables_pass(
     page: &Page,
     ids: &[usize],
@@ -1102,9 +1142,31 @@ fn find_tables_pass(
                 let size = median(run.iter().filter(|r| r.multi).map(|r| r.size).collect());
                 join_split_header_words(&mut grid, size, p);
                 join_spanning_header_cells(&mut grid, run);
-                if plausible(&grid.rows, p) {
-                    found.push((run.iter().flat_map(|r| r.ids.iter().copied()).collect(), grid));
+                let leaders = run.iter().any(|r| r.leader.is_some());
+                if leaders && fused_amounts(&grid.rows) {
+                    // amounts the dropped leaders left without a gutter between them: look for the
+                    // gutters again without asking the rows to line up on them
+                    let mut q = p.clone();
+                    q.narrow_align = 0.0;
+                    q.gutter_tol = 0.5;
+                    let bare = without_currency(run);
+                    let cols = under_spanning_header(&bare, gutter_columns(&bare, &q), &q);
+                    if cols.len() >= 2 {
+                        grid = build_grid(run, &cols, &q);
+                        join_split_header_words(&mut grid, size, &q);
+                        join_spanning_header_cells(&mut grid, run);
+                    }
                 }
+                if leaders && fused_amounts(&grid.rows) {
+                    rejected.push(run.iter().flat_map(|r| r.ids.iter().copied()).collect());
+                } else if plausible(&grid.rows, p) {
+                    found.push((run.iter().flat_map(|r| r.ids.iter().copied()).collect(), grid));
+                } else if leaders {
+                    // no table without the leaders, though there was one with them
+                    rejected.push(run.iter().flat_map(|r| r.ids.iter().copied()).collect());
+                }
+            } else if run.iter().any(|r| r.leader.is_some()) {
+                rejected.push(run.iter().flat_map(|r| r.ids.iter().copied()).collect());
             }
         }
         run.clear();
@@ -1834,6 +1896,56 @@ struct RuledBody {
     bottom: f64,
 }
 
+fn has_digit(t: &str) -> bool {
+    t.bytes().any(|b| b.is_ascii_digit())
+}
+
+/// Whether a row's words (sorted by column, then x) hold two numbers spaced apart in one column
+/// that are not one value.
+fn spaced_numbers(flat: &[(usize, &Word)]) -> bool {
+    let joiner = |t: &str| matches!(t, "-" | "\u{2013}" | "\u{2014}" | "\u{2212}" | "to" | "and");
+    let digits = |t: &str| t.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_string();
+    let mut last: Option<(usize, &Word)> = None;
+    let mut joined = false;
+    for &(col, w) in flat {
+        if !has_digit(&w.text) {
+            if joiner(&w.text) {
+                joined = true;
+            } else if !w.text.chars().all(|c| matches!(c, '$' | '%' | '#' | '\u{20ac}' | '\u{a3}' | '\u{a5}')) {
+                last = None;
+                joined = false;
+            }
+            continue;
+        }
+        if let Some((lcol, l)) = last
+            && lcol == col
+            && w.x0 > l.x1 + 1.0
+            && !joined
+        {
+            let (a, b) = (digits(&l.text), digits(&w.text));
+            let grouped = !a.is_empty()
+                && a.len() <= 3
+                && a.bytes().all(|c| c.is_ascii_digit())
+                && b.len() == 3
+                && b.bytes().all(|c| c.is_ascii_digit())
+                && w.x0 - l.x1 <= 4.0;
+            let marker = {
+                let t = w.text.trim();
+                (t.starts_with(['(', '[']) && t.ends_with([')', ']']))
+                    || (b.len() <= 2
+                        && b.bytes().all(|c| c.is_ascii_digit())
+                        && (w.size < 0.9 * l.size || w.y1 < l.y1 - 1.0))
+            };
+            if !grouped && !marker {
+                return true;
+            }
+        }
+        last = Some((col, w));
+        joined = false;
+    }
+    false
+}
+
 /// A stacked header can end at a separator well above the table's bottom.
 /// Continue only across physical column dividers with repeated numeric rows.
 #[allow(clippy::too_many_arguments)]
@@ -1888,51 +2000,56 @@ fn ruled_body_below(
     let rows = visual_rows(page, &members, p);
     let lookup = ColumnLookup::new(&cols);
     let mut numeric_rows = 0;
+    let mut spaced_rows = 0;
     for row in &rows {
         let mut numeric_cols = 0u64;
-        // (column, x0, x1) of the numeric words of each separately spaced cell
-        let mut spans: Vec<(usize, f64, f64)> = Vec::new();
+        // (column, word) of every word of the row, then of its wrapped lines
+        let mut flat: Vec<(usize, &Word)> = Vec::new();
         for cell in row.cells.iter().chain(row.wraps.iter().map(|(_, c)| c)) {
-            let mut seen: Vec<(usize, f64, f64, bool)> = Vec::new();
             for word in &cell.words {
                 let col = lookup.column((word.x0 + word.x1) * 0.5);
                 if word.x0 < cols[col].0 - 2.0 || word.x1 > cols[col].1 + 2.0 {
                     return Some(None);
                 }
-                let digit = word.text.bytes().any(|b| b.is_ascii_digit());
-                numeric_cols |= u64::from(digit) << col;
-                match seen.iter_mut().find(|s| s.0 == col) {
-                    Some(s) => (s.1, s.2, s.3) = (pmin(s.1, word.x0), pmax(s.2, word.x1), s.3 || digit),
-                    None => seen.push((col, word.x0, word.x1, digit)),
-                }
+                numeric_cols |= u64::from(has_digit(&word.text)) << col;
+                flat.push((col, word));
             }
-            let seen = seen.into_iter().filter(|s| s.3).map(|s| (s.0, s.1, s.2));
-            spans.extend(seen);
         }
-        // Numbers spaced apart inside one ruled column mean the dividers are not the
-        // table's columns (whitespace-aligned values between a few rules); taking them
-        // would fuse the digits of different cells. Only the first column may hold a pair,
-        // such as the bounds of a range printed as its label. Pieces that touch or
-        // overlap, such as the parts of a typeset fraction, are one value.
-        spans.sort_by(|a, b| a.0.cmp(&b.0).then(fcmp(a.1, b.1)));
-        let (mut run, mut reach) = (0u32, (usize::MAX, f64::NEG_INFINITY));
-        for &(col, x0, x1) in &spans {
-            if reach.0 != col {
-                run = 1;
-                reach = (col, x1);
-            } else if x0 > reach.1 + 1.0 {
-                run += 1;
-                if run > 2 || col > 0 {
-                    return Some(None);
-                }
-                reach.1 = x1;
-            } else {
-                reach.1 = pmax(reach.1, x1);
-            }
+        // Numbers spaced apart inside one ruled column mean the dividers are not the table's
+        // columns (whitespace-aligned values between a few rules); taking them would fuse the
+        // digits of different cells. Words are compared one by one, not per cell, since cells
+        // only split at about a font size. A footnote or parenthesised marker, the pieces of a
+        // range or of a space-grouped thousand, and parts that touch (a typeset fraction) are one
+        // value. One such row is tolerated; a meaningful share of them declines the table.
+        flat.sort_by(|a, b| a.0.cmp(&b.0).then(fcmp(a.1.x0, b.1.x0)));
+        if spaced_numbers(&flat) {
+            spaced_rows += 1;
         }
         numeric_rows += usize::from(numeric_cols.count_ones() >= 2);
     }
+    if spaced_rows >= 2 && spaced_rows * 4 >= numeric_rows.max(1) {
+        return Some(None);
+    }
     if numeric_rows < 2 || numeric_rows * 2 < rows.len() {
+        return Some(None);
+    }
+    // Rows that continue beside the table, outside its rules (the labels of a table whose label
+    // column is not boxed, or the other half of one table drawn in two ruled blocks), make this
+    // block only part of the table: leave it to the whole-row detection.
+    let beside = |l: &Line, row: &Row| {
+        (l.base() - row.base).abs() <= 0.6 * body
+            && ((l.x1 <= x0 + 2.0 && x0 - l.x1 <= 6.0 * body) || (l.x0 >= x1 - 2.0 && l.x0 - x1 <= 6.0 * body))
+    };
+    let outside: Vec<&Line> = by_mid[lo..hi]
+        .iter()
+        .map(|&(_, i)| &*page.lines[i])
+        .filter(|l| {
+            let mid = (l.x0 + l.x1) * 0.5;
+            mid < x0 - 2.0 || mid > x1 + 2.0
+        })
+        .collect();
+    let beside_rows = rows.iter().filter(|r| outside.iter().any(|l| beside(l, r))).count();
+    if beside_rows >= 2 && beside_rows * 4 >= rows.len() {
         return Some(None);
     }
     Some(Some(RuledBody { members, cols, bottom }))

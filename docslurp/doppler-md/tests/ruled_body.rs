@@ -84,6 +84,17 @@ fn word(x: usize, y: usize, text: &str) -> String {
     )
 }
 
+/// A word printed at another size (a footnote mark, a superscript), at the same baseline.
+fn small_word(x: usize, y: usize, text: &str) -> String {
+    format!(
+        r#"<block><line><word xMin="{x}" xMax="{}" yMin="{}" yMax="{}" fontSize="6" baseline="{}" spaceAfter="1">{text}</word></line></block>"#,
+        x + text.len() * 3,
+        y - 10,
+        y - 4,
+        y - 4
+    )
+}
+
 /// A ruled header band (`header_rules`) over three columns, dividers continuing down to a closing
 /// rule at 280 with no row rules, then `body` words, each as (x, y, text).
 fn ruled_page(header_rules: &[usize], words: &[(usize, usize, &str)]) -> String {
@@ -135,9 +146,19 @@ fn whitespace_aligned_numbers_in_one_ruled_cell_stay_separate_cells() {
         words.push((264, y, "9.5".into()));
     }
     let md = markdown(&with_body(&[90, 104, 120], &head, &words));
-    assert!(md.contains("| 2.0 |") || md.contains("| Gauge | 2.0 |"), "{md}");
     assert!(!md.contains("2.0 3.0") && !md.contains("2.0 3.0 4.0"), "{md}");
-    assert_eq!(md.matches("| 2.0 | 3.0 | 4.0 | 5.0 |").count(), 1, "{md}");
+    for i in 0..9 {
+        let row = format!("| 2.{i} | 3.{i} | 4.{i} | 5.{i} |");
+        assert_eq!(md.matches(&row).count(), 1, "row {i}: {md}");
+        assert!(!md.contains(&format!("2.{i} 3.{i}")), "row {i}: {md}");
+    }
+    // the same in HTML output
+    let html = Options { tables: TableFormat::Html, ..Options::default() };
+    let md = to_markdown_report_with(&with_body(&[90, 104, 120], &head, &words), &Params::default(), &html).0.join("");
+    for i in 0..9 {
+        assert!(md.contains(&format!("<td>2.{i}</td><td>3.{i}</td><td>4.{i}</td><td>5.{i}</td>")), "row {i}: {md}");
+        assert!(!md.contains(&format!("2.{i} 3.{i}")), "row {i}: {md}");
+    }
 }
 
 #[test]
@@ -179,20 +200,166 @@ fn stacked_value_lines_in_a_header_band_stay_separate_rows() {
     assert!(!md.contains("17,750 19,750") && !md.contains("1 2 |"), "{md}");
 }
 
+const HEAD: [(usize, usize, &str); 4] =
+    [(64, 101, "Over"), (164, 101, "Group"), (264, 101, "Total"), (64, 116, "Name")];
+
+/// Nine body rows whose first cell is `first` (words at the given x), then "35" and "7.0".
+fn first_column(first: &[(usize, &str)]) -> Vec<(usize, usize, String)> {
+    let mut words = Vec::new();
+    for i in 0..9 {
+        let y = 151 + 14 * i;
+        for &(x, t) in first {
+            words.push((x, y, t.to_string()));
+        }
+        words.push((164, y, "35".into()));
+        words.push((264, y, "7.0".into()));
+    }
+    words
+}
+
+fn recovered(md: &str) -> bool {
+    // the header's last line and the first body row share one table
+    md.contains("| Name |")
+        && !md.contains("| Name |\n\n")
+        && md.contains("| --- |")
+        && md.matches('\n').count() > 0
+        && md.lines().skip_while(|l| !l.contains("Name")).nth(1).is_some_and(|l| l.starts_with('|'))
+}
+
 #[test]
-fn a_range_in_the_first_column_and_fractions_do_not_block_recovery() {
-    let head = [(64, 101, "Over"), (164, 101, "Group"), (264, 101, "Total"), (64, 116, "Name")];
+fn a_dashed_range_in_the_first_column_and_fractions_do_not_block_recovery() {
+    // `58,000 – 59,000` and `58,000 to 59,000`: one value, however the gaps fall
+    for join in ["\u{2013}", "to", "-"] {
+        let words = first_column(&[(64, "58,000"), (100, join), (110, "59,000")]);
+        let md = markdown(&with_body(&[90, 104, 120], &HEAD, &words));
+        assert_eq!(md.matches(&format!("| 58,000 {join} 59,000 | 35 | 7.0 |")).count(), 9, "{md}");
+        assert!(recovered(&md), "{md}");
+    }
     let mut words: Vec<(usize, usize, String)> = Vec::new();
     for i in 0..9 {
         let y = 151 + 14 * i;
-        words.push((64, y, "58,000".into()));
-        words.push((110, y, "59,000".into()));
+        words.push((64, y, "2020".into()));
         words.push((164, y, "35".into()));
         // a typeset fraction: the numerator and denominator touch the whole number
         words.push((264, y, "2".into()));
         words.push((269, y - 4, "1".into()));
         words.push((274, y, "2".into()));
     }
-    let md = markdown(&with_body(&[90, 104, 120], &head, &words));
-    assert_eq!(md.matches("| 58,000 59,000 | 35 |").count(), 9, "{md}");
+    let md = markdown(&with_body(&[90, 104, 120], &HEAD, &words));
+    assert_eq!(md.matches("| 2020 | 35 |").count(), 9, "{md}");
+}
+
+#[test]
+fn separately_spaced_numbers_in_the_first_column_decline_recovery() {
+    // two years, or three numbers, with no dash or "to" between them: not one value
+    for first in [vec![(64, "2019"), (110, "2020")], vec![(64, "58,000"), (100, "59,000"), (136, "60,000")]] {
+        let words = first_column(&first);
+        let md = markdown(&with_body(&[90, 104, 120], &HEAD, &words));
+        for pair in ["2019 2020", "58,000 59,000", "59,000 60,000"] {
+            assert!(!md.contains(pair), "{pair}: {md}");
+        }
+        assert!(!recovered(&md), "{md}");
+        // no digits were lost on the way
+        assert_eq!(md.matches("35").count(), 9, "{md}");
+    }
+}
+
+#[test]
+fn footnote_marks_parenthesised_values_and_grouped_thousands_stay_one_value() {
+    // a value, then its footnote mark (smaller, raised), a standard error, a grouped thousand
+    let cases: [(&str, Vec<(usize, usize, String)>); 3] = [
+        ("| 2014 | 1.5 1 | 7.0 |", Vec::new()),
+        ("| 2014 | 12.5 (3.2) | 7.0 |", Vec::new()),
+        ("| 2014 | 1 234 | 7.0 |", Vec::new()),
+    ];
+    for (k, (expect, _)) in cases.iter().enumerate() {
+        let mut s = String::from(r#"<page width="500" height="700">"#);
+        for &y in &[90, 104, 120, 280] {
+            s += &rule(60, y, 360, y);
+        }
+        for x in [160, 260] {
+            s += &rule(x, 90, x, 280);
+        }
+        for &(x, y, t) in &HEAD {
+            s += &word(x, y, t);
+        }
+        for i in 0..9 {
+            let y = 151 + 14 * i;
+            s += &word(64, y, "2014");
+            match k {
+                0 => {
+                    s += &word(164, y, "1.5~");
+                    s += &small_word(181, y, "1");
+                }
+                1 => {
+                    s += &word(164, y, "12.5");
+                    s += &word(194, y, "(3.2)");
+                }
+                _ => {
+                    s += &word(164, y, "1");
+                    s += &word(170, y, "234");
+                }
+            }
+            s += &word(264, y, "7.0");
+        }
+        s += "</page>";
+        let md = markdown(&s);
+        assert_eq!(md.matches(expect).count(), 9, "case {k}: {md}");
+        assert!(recovered(&md), "case {k}: {md}");
+    }
+}
+
+#[test]
+fn a_stray_spaced_pair_does_not_decline_but_a_share_of_rows_does() {
+    let build = |stray: usize| {
+        let mut words: Vec<(usize, usize, String)> = Vec::new();
+        for i in 0..9 {
+            let y = 151 + 14 * i;
+            words.push((64, y, "Gauge".into()));
+            words.push((164, y, "1.5".into()));
+            if i < stray {
+                words.push((200, y, "2.5".into()));
+            }
+            words.push((264, y, "7.0".into()));
+        }
+        markdown(&with_body(&[90, 104, 120], &HEAD, &words))
+    };
+    // one stray row, or two of nine, stay inside the share a table may have
+    assert!(recovered(&build(1)), "{}", build(1));
+    assert!(recovered(&build(2)), "{}", build(2));
+    // three of nine do not: the dividers are not the columns, and no cell holds two numbers
+    let md = build(3);
+    assert!(!recovered(&md), "{md}");
+    assert!(!md.contains("1.5 2.5"), "{md}");
+}
+
+#[test]
+fn wrapped_header_words_join_without_a_space_before_closing_punctuation() {
+    for mark in [".", ",", ";", ":", ")"] {
+        let head = [
+            (64, 101, "Period"),
+            (164, 101, "Group"),
+            (264, 101, "Total"),
+            (164, 113, "Seasonally~"),
+            (214, 124, mark),
+        ];
+        let body = body_rows(&[("2014", "1.5", "7.0"); 9], 151);
+        let md = markdown(&with_body(&[90, 104, 130], &head, &body));
+        assert!(md.contains(&format!("Seasonally{mark}")), "{mark}: {md}");
+    }
+}
+
+#[test]
+fn rows_continuing_beside_the_ruled_block_leave_it_unrecovered() {
+    // The labels of the body rows stand outside the rules, on the same baselines: the ruled block
+    // is only part of the table, and the body is not attached to its header.
+    let mut words = first_column(&[(64, "2014")]);
+    let control = markdown(&with_body(&[90, 104, 120], &HEAD, &words));
+    assert!(recovered(&control), "{control}");
+    for i in 0..9 {
+        words.push((20, 151 + 14 * i, "Row".to_string()));
+    }
+    let md = markdown(&with_body(&[90, 104, 120], &HEAD, &words));
+    assert!(!recovered(&md), "{md}");
+    assert_eq!(md.matches("Row").count(), 9, "{md}");
 }

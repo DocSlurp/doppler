@@ -142,3 +142,66 @@ fn short_leaders_are_dropped_like_long_ones() {
     let extract = |n| to_markdown_report_with(&sample(n), &Params::default(), &Options::default()).0.join("");
     assert_eq!(extract(4), extract(0), "{}", extract(4));
 }
+
+#[test]
+fn dollar_signs_between_amount_columns_do_not_fuse_two_amounts_into_a_cell() {
+    let mut page = String::new();
+    for (i, label) in ["Revenue", "Costs", "Margin", "Tax", "Net"].into_iter().enumerate() {
+        let y = 100 + i * 14;
+        let mut words: Vec<(String, usize)> = words_at(label, 15);
+        words.extend(dots(70, 20).into_iter().map(|(d, x)| (d.to_string(), x)));
+        words.push(("$".to_string(), 190));
+        words.push((format!("{}5,100", i + 1), 198));
+        words.push(("$".to_string(), 250));
+        words.push((format!("{}4,200", i + 1), 258));
+        page += &line(&refs(&words), y);
+    }
+    let md = extract(&page);
+    for i in 0..5 {
+        assert!(!md.contains(&format!("{}5,100 $ {}4,200", i + 1, i + 1)), "{md}");
+        assert!(!md.contains(&format!("{}5,100 {}4,200", i + 1, i + 1)), "{md}");
+    }
+}
+
+#[test]
+fn a_leader_run_that_is_no_table_without_its_leaders_keeps_the_table_it_was() {
+    let mut page = String::new();
+    for (i, (label, amount)) in [
+        ("65 or older or blind", "$1,650"),
+        ("65 or older and blind", "$3,300"),
+        ("Both spouses 65 or older", "$3,300*"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut words: Vec<(String, usize)> = words_at(label, 15);
+        words.extend(dots(150, 20).into_iter().map(|(d, x)| (d.to_string(), x)));
+        words.push((amount.to_string(), 260));
+        page += &line(&refs(&words), 100 + i * 12);
+    }
+    let md = extract(&page);
+    // one cell per label and amount, or the lines as they were: never an amount without its label
+    assert!(md.contains("$1,650") && md.contains("$3,300*"), "{md}");
+    assert!(md.lines().filter(|l| l.contains("$1,650")).all(|l| l.contains("65 or older or blind")), "{md}");
+}
+
+#[test]
+fn entries_whose_leaders_leave_no_table_stay_one_row_each() {
+    // contents entries (label, leader, page): without the leaders they are no table, so each
+    // keeps its own row as before, and never run together into one paragraph
+    let mut page = String::new();
+    for (i, (label, number)) in
+        [("Chicago; Smith v.", "1115"), ("Chief Judge; Kaufman v.", "1280"), ("Chicago Comm'n; Little v.", "1036")]
+            .into_iter()
+            .enumerate()
+    {
+        let mut words: Vec<(String, usize)> = words_at(label, 20);
+        words.extend(dots(160, 20).into_iter().map(|(d, x)| (d.to_string(), x)));
+        words.push((number.to_string(), 270));
+        page += &line(&refs(&words), 100 + i * 12);
+    }
+    let md = extract(&page);
+    for n in ["1115", "1280", "1036"] {
+        assert!(!md.contains(&format!("{n} Chi")), "{md}");
+    }
+}
