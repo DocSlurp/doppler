@@ -60,8 +60,9 @@ pub struct Row {
     /// wrapped lines folded into the row by [`fold_wraps`], top to bottom: (the index in
     /// `cells` of the cell each continues, the continuation)
     pub wraps: Vec<(usize, Rc<Line>)>,
-    /// printed leader dots were dropped from the row, so the gap they filled looks like a gutter
-    pub leader: bool,
+    /// the x extent of printed leader dots dropped from the row; the gap they filled looks like a
+    /// column gutter
+    pub leader: Option<(f64, f64)>,
 }
 
 impl Row {
@@ -168,9 +169,12 @@ fn leader_range(lines: &[Rc<Line>], ids: &[usize]) -> Option<std::ops::Range<usi
 /// One visual row from its lines in baseline order.
 fn make_row(lines: &[Rc<Line>], base: f64, mut ids: Vec<usize>, p: &Params, infer_gutters: bool) -> Row {
     ids.sort_by(|&a, &b| fcmp(lines[a].x0, lines[b].x0));
-    let mut leader_dropped = false;
+    let mut leader_dropped = None;
     let cells: Vec<Rc<Line>> = if infer_gutters && let Some(leader) = leader_range(lines, &ids) {
-        leader_dropped = true;
+        let mut words = ids.iter().flat_map(|&id| &lines[id].words).skip(leader.start);
+        let first = words.next().map_or(0.0, |w| w.x0);
+        let last = words.nth(leader.len().saturating_sub(2)).map_or(first, |w| w.x1);
+        leader_dropped = Some((first, last));
         let mut cells = Vec::new();
         let mut offset = 0;
         for &id in &ids {
@@ -1005,41 +1009,66 @@ pub fn find_tables_within(
     Some(found)
 }
 
-/// Whether a leader-free column gutter of `run` has text of a row crossing it: the gutter is only
-/// where the removed leader dots were, so words beside it are one line's text, not two columns.
+/// Whether the leader-free column gutters of `run` are cut by running text: the gutter is only
+/// where removed leader dots were, so lines with words standing in it belong to one entry whose
+/// last line carries the leader, not to two columns. A few such lines are tolerated (a wrapped
+/// label or a bullet beside a table); when there are as many as rows with leaders, the run is prose.
 fn leader_gutter_crossed(run: &[Row], cols: &[(f64, f64)]) -> bool {
-    run.iter().any(|r| r.leader)
-        && cols.windows(2).any(|w| {
-            let (a, b) = (w[0].1, w[1].0);
-            run.iter().flat_map(|r| r.all_words()).any(|x| x.x0 < b - 1.0 && x.x1 > a + 1.0)
-        })
+    if !run.iter().any(|r| r.leader.is_some()) {
+        return false;
+    }
+    // rows led to their amounts by dots: dropped runs of dots, or one printed dotted word
+    let leaders = run
+        .iter()
+        .filter(|r| r.leader.is_some() || r.all_words().any(|w| w.text.len() >= 5 && w.text.bytes().all(|b| b == b'.')))
+        .count();
+    // only the wide gutters where leader dots were: the ones between numeric columns are real, and
+    // a narrow one is just the space between a label and its amount
+    let wide = 3.0 * median(run.iter().map(|r| r.size).collect());
+    let gutters: Vec<(f64, f64)> = cols
+        .windows(2)
+        .map(|w| (w[0].1, w[1].0))
+        .filter(|&(a, b)| b - a >= wide && run.iter().filter_map(|r| r.leader).any(|(x0, x1)| x0 < b && x1 > a))
+        .collect();
+    // a line that reaches into a gutter and is followed by another line without leaders: the wrapped
+    // lines of one entry, which a column split would read out of order (its tail in the next
+    // column, then the entry's next line above it)
+    let crossing = run.windows(2).filter(|w| {
+        w[1].cells.len() == 1
+            && w[1].leader.is_none()
+            && gutters.iter().any(|&(a, b)| w[0].all_words().any(|x| x.x0 < b - 1.0 && x.x1 > a + 1.0))
+    });
+    crossing.count() >= leaders
 }
 
-/// Whether a one-cell row lines up with a cell of the leader rows above it (left or right edge,
-/// within a font size), as wrapped cell text does. A line standing elsewhere between the columns,
-/// such as a heading, is not that cell's text.
-fn continues_a_cell(r: &Row, run: &[Row]) -> bool {
+/// A row's leader dots (as in [`Row::leader`]) and the extent of its other words.
+type LeaderExtent = (Option<(f64, f64)>, f64, f64);
+
+fn leader_extent(r: &Row) -> LeaderExtent {
+    let words = r.cells.iter().flat_map(|c| c.words.iter());
+    let (lo, hi) = words.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), w| (pmin(lo, w.x0), pmax(hi, w.x1)));
+    (r.leader, lo, hi)
+}
+
+/// Whether a one-cell row is a title set over the leader rows around it: it stands wholly within
+/// their leader dots and is centred on their extent. Wrapped cell text and column headings do not
+/// (they sit at a column edge or over one column), and joining a title to the row's cells reads it
+/// as that row's text.
+fn title_over_leaders(r: &Row, near: impl Iterator<Item = LeaderExtent>) -> bool {
     let c = &r.cells[0];
-    let tol = pmax(c.size(), 1.0);
-    run.iter().flat_map(|q| q.cells.iter()).any(|a| (a.x0 - c.x0).abs() <= tol || (a.x1 - c.x1).abs() <= tol)
+    let (mut within, mut lo, mut hi) = (false, f64::INFINITY, f64::NEG_INFINITY);
+    for (leader, x0, x1) in near {
+        if let Some((d0, d1)) = leader {
+            within |= c.x0 >= d0 - 1.0 && c.x1 <= d1 + 1.0;
+            lo = pmin(lo, x0);
+            hi = pmax(hi, x1);
+        }
+    }
+    within && ((c.x0 + c.x1) - (lo + hi)).abs() <= 4.0 * pmax(c.size(), 1.0)
 }
 
-/// A form line number (`24.`, `5a.`) printed at the end of a dotted line.
-fn line_marker(t: &str) -> bool {
-    let t = strip(t);
-    let Some(n) = t.strip_suffix('.') else { return false };
-    let n = n.strip_suffix(|c: char| c.is_ascii_lowercase()).unwrap_or(n);
-    !n.is_empty() && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// A grid of worksheet instructions: its only numbers are line numbers printed at the end of
-/// dotted lines (and before them), with no amounts. That is a numbered list whose entries wrap, which
-/// reads as prose, not as columns.
-fn worksheet_lines(grid: &Grid) -> bool {
-    let cells = || grid.iter().flatten().filter(|c| numeric(c));
-    let last = grid.iter().filter(|r| r.last().is_some_and(|c| line_marker(c))).count();
-    last >= 2 && cells().all(|c| line_marker(c))
-}
+/// The tables of one pass over a region, and the line ids of the runs it rejected as prose.
+type TablePass = (Vec<(Vec<usize>, Table)>, Vec<Vec<usize>>);
 
 fn find_tables_pass(
     page: &Page,
@@ -1048,7 +1077,7 @@ fn find_tables_pass(
     body: f64,
     budget: &mut Budget,
     infer_gutters: bool,
-) -> Option<(Vec<(Vec<usize>, Table)>, Vec<Vec<usize>>)> {
+) -> Option<TablePass> {
     let mut rejected: Vec<Vec<usize>> = Vec::new();
     let mut rows = grouped_rows(&page.lines, ids, p, infer_gutters);
     if p.wrapped_rows {
@@ -1056,6 +1085,7 @@ fn find_tables_pass(
     }
     let mut found = Vec::new();
     let mut run: Vec<Row> = Vec::new();
+    let extents: Vec<LeaderExtent> = rows.iter().map(leader_extent).collect();
     let mut flush = |run: &mut Vec<Row>, found: &mut Vec<(Vec<usize>, Table)>| -> bool {
         while run.last().is_some_and(|r| !r.multi) {
             run.pop();
@@ -1072,9 +1102,7 @@ fn find_tables_pass(
                 let size = median(run.iter().filter(|r| r.multi).map(|r| r.size).collect());
                 join_split_header_words(&mut grid, size, p);
                 join_spanning_header_cells(&mut grid, run);
-                if run.iter().any(|r| r.leader) && worksheet_lines(&grid.rows) {
-                    rejected.push(run.iter().flat_map(|r| r.ids.iter().copied()).collect());
-                } else if plausible(&grid.rows, p) {
+                if plausible(&grid.rows, p) {
                     found.push((run.iter().flat_map(|r| r.ids.iter().copied()).collect(), grid));
                 }
             }
@@ -1084,7 +1112,7 @@ fn find_tables_pass(
     };
     // the sparse pass reads the rows again; copy them only when it runs
     let again = p.sparse_tables.then(|| rows.clone());
-    for r in rows {
+    for (k, r) in rows.into_iter().enumerate() {
         let near = run.last().is_some_and(|l| {
             let size = pmax(pmax(r.size, l.size), 1.0);
             let gap = r.base - l.last;
@@ -1116,7 +1144,14 @@ fn find_tables_pass(
             && near
             && r.cells.len() == 1
             && !section_label(&r, &run, body, p)
-            && (!run.iter().any(|q| q.leader) || continues_a_cell(&r, &run))
+            && !title_over_leaders(
+                &r,
+                run.iter()
+                    .rev()
+                    .take(3)
+                    .map(leader_extent)
+                    .chain(extents[k + 1..(k + 7).min(extents.len())].iter().copied()),
+            )
         {
             run.push(r); // wrapped cell text or a section label inside a table
         } else if !flush(&mut run, &mut found) {

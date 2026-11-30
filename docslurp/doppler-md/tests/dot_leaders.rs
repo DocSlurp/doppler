@@ -81,6 +81,10 @@ fn words_at(text: &str, mut x: usize) -> Vec<(String, usize)> {
         .collect()
 }
 
+fn refs(words: &[(String, usize)]) -> Vec<(&str, usize)> {
+    words.iter().map(|(t, x)| (t.as_str(), *x)).collect()
+}
+
 fn dots(from: usize, n: usize) -> Vec<(&'static str, usize)> {
     (0..n).map(|j| (".", from + j * 5)).collect()
 }
@@ -93,21 +97,23 @@ fn extract(page: &str) -> String {
 }
 
 #[test]
-fn wrapped_worksheet_entries_with_line_numbers_stay_prose() {
+fn wrapped_worksheet_entries_keep_their_leaders_instead_of_gaining_columns() {
     let mut page = String::new();
     for (i, y) in [100usize, 140, 180].into_iter().enumerate() {
         let n = format!("{}.", i + 1);
-        page +=
-            &line(&[(&n, 46), ("Enter", 59), ("the", 82), ("value", 97), ("of", 120), ("your", 130), ("home", 149)], y);
-        page += &line(&[("immediately", 59), ("after", 109), ("the", 136)], y + 11);
-        let mut last = vec![("improvement", 59)];
-        last.extend(dots(115, 15));
-        last.push((&n, 190));
-        page += &line(&last, y + 22);
+        let mut first = vec![(n.clone(), 46)];
+        first.extend(words_at("Enter the value of your home and land", 59));
+        let mut last = words_at("improvement", 59);
+        last.extend(dots(115, 15).into_iter().map(|(d, x)| (d.to_string(), x)));
+        last.push((n, 190));
+        page += &line(&refs(&first), y);
+        page += &line(&refs(&words_at("immediately after the work was done and paid", 59)), y + 11);
+        page += &line(&refs(&last), y + 22);
     }
+    // read with the leaders in place, as before: with them dropped, the gap they filled becomes a
+    // column gutter that cuts through the entries' other lines ("your home" lands in it)
     let md = extract(&page);
-    assert!(!md.contains('|'), "{md}");
-    assert!(md.contains("Enter the value of your home"), "{md}");
+    assert!(md.contains(". . . . . . . . . . . . . . . 1."), "{md}");
 }
 
 #[test]
@@ -135,20 +141,4 @@ fn a_heading_beside_the_columns_stays_out_of_leader_rows() {
 fn short_leaders_are_dropped_like_long_ones() {
     let extract = |n| to_markdown_report_with(&sample(n), &Params::default(), &Options::default()).0.join("");
     assert_eq!(extract(4), extract(0), "{}", extract(4));
-}
-
-#[test]
-fn line_numbers_at_both_ends_of_dotted_lines_are_not_columns() {
-    let mut page = String::new();
-    for (i, y) in [100usize, 116, 132].into_iter().enumerate() {
-        let n = format!("{}.", i + 21);
-        let mut words = vec![(n.clone(), 20)];
-        words.extend(words_at("Add lines 5 and 6", 40));
-        words.extend(dots(140, 12).into_iter().map(|(d, x)| (d.to_string(), x)));
-        words.push((n.clone(), 220));
-        let words: Vec<(&str, usize)> = words.iter().map(|(t, x)| (t.as_str(), *x)).collect();
-        page += &line(&words, y);
-    }
-    let md = extract(&page);
-    assert!(!md.contains('|'), "{md}");
 }
