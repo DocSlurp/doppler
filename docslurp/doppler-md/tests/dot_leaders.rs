@@ -352,3 +352,50 @@ fn a_side_by_side_leader_table_comes_out_whole_never_part_table_part_prose() {
     let table = md.lines().filter(|l| l.starts_with('|') && l.contains("4,841")).count();
     assert!(table == 0 || table == 5, "{md}");
 }
+
+/// Rows `label ..... a b` (and, when `second` is set, `label2 ..... c d` after them) from `y0`.
+fn leader_rows(prefix: &str, rows: usize, y0: usize, second: bool) -> String {
+    let mut page = String::new();
+    for i in 0..rows {
+        let mut words: Vec<(String, usize)> = words_at(&format!("{prefix}{i}"), 15);
+        words.extend(dots(60, 20).into_iter().map(|(d, x)| (d.to_string(), x)));
+        words.push(("1,234".to_string(), 170));
+        words.push(("5,678".to_string(), 215));
+        if second {
+            words.extend(words_at("China", 260));
+            words.extend(dots(300, 8).into_iter().map(|(d, x)| (d.to_string(), x)));
+            words.push(("9,876".to_string(), 350));
+            words.push(("5,432".to_string(), 395));
+        } else {
+            // a note, then a not-available column of dots
+            words.extend(words_at("note", 260));
+            words.extend(dots(300, 8).into_iter().map(|(d, x)| (d.to_string(), x)));
+        }
+        page += &line(&refs(&words), y0 + i * 14);
+    }
+    page
+}
+
+#[test]
+fn a_clean_leader_run_beside_a_side_by_side_run_keeps_its_clean_rows() {
+    let mut page = String::new();
+    for i in 0..8 {
+        let mut words: Vec<(String, usize)> = words_at(&format!("Clean{i}"), 15);
+        words.extend(dots(60, 20).into_iter().map(|(d, x)| (d.to_string(), x)));
+        words.push(("1,234".to_string(), 170));
+        words.push(("5,678".to_string(), 215));
+        page += &line(&refs(&words), 60 + i * 14);
+    }
+    page += &leader_rows("Pair", 8, 360, true);
+    let md = extract(&page);
+    for i in 0..8 {
+        assert!(md.contains(&format!("| Clean{i} | 1,234 | 5,678 |")), "{md}");
+    }
+}
+
+#[test]
+fn a_not_available_column_of_dots_after_a_note_keeps_its_table() {
+    let md = extract(&leader_rows("Item", 8, 100, false));
+    let rows = md.lines().filter(|l| l.starts_with('|') && l.contains("Item")).count();
+    assert_eq!(rows, 8, "{md}");
+}

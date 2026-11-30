@@ -1162,16 +1162,48 @@ fn label_tail_in_amounts(grid: &Grid) -> bool {
     })
 }
 
-/// Whether a row, after its first leader was dropped, holds a label with a leader of its own.
+/// Whether a row with a leader has running text after its first amount: another column of the
+/// page (a contents list beside prose) shares the baseline, and its words would join the cells.
+fn prose_beside(r: &Row) -> bool {
+    let dotted =
+        r.cells.iter().flat_map(|c| c.words.iter()).any(|w| w.text.len() >= 5 && w.text.bytes().all(|b| b == b'.'));
+    if r.leader.is_none() && !dotted {
+        return false;
+    }
+    let amount = |c: &Line| c.words.iter().any(|w| numeric(&w.text) && w.text.bytes().any(|b| b.is_ascii_digit()));
+    let words = |c: &Line| c.words.iter().filter(|w| w.text.chars().filter(|c| c.is_alphabetic()).count() >= 2).count();
+    // a label, then an amount, then words: (a section number before the label is not that amount)
+    let Some(label) = r.cells.iter().position(|c| words(c) >= 1) else { return false };
+    r.cells
+        .iter()
+        .skip(label + 1)
+        .position(|c| amount(c))
+        .is_some_and(|first| r.cells.iter().skip(label + 2 + first).any(|c| words(c) >= 2))
+}
+
+/// Whether a row has two `label, leader, amount` groups (two tables side by side, which the
+/// leader-free reading cannot keep whole). A leader dropped from the row counts as the first; a
+/// cell of dots after a label or note that no amount follows is a not-available mark.
 fn second_leader(r: &Row) -> bool {
-    let dots =
-        |c: &Line| c.words.iter().filter(|w| w.text.bytes().all(|b| b == b'.')).map(|w| w.text.len()).sum::<usize>();
-    let word = |c: &Line| c.words.iter().any(|w| w.text.chars().filter(|c| c.is_alphabetic()).count() >= 2);
-    // a label with dots in its own cell, or a label cell followed by a cell of nothing but dots
-    r.cells.iter().any(|c| dots(c) >= 4 && word(c))
-        || r.cells
-            .windows(2)
-            .any(|w| word(&w[0]) && dots(&w[1]) >= 8 && w[1].words.iter().all(|x| x.text.bytes().all(|b| b == b'.')))
+    let mut groups = usize::from(r.leader.is_some());
+    let (mut word, mut dots) = (false, 0usize);
+    for w in r.cells.iter().flat_map(|c| c.words.iter()) {
+        let t = &*w.text;
+        if t.contains('.') && t.bytes().all(|b| b == b'.' || b == b' ') {
+            dots += t.bytes().filter(|&b| b == b'.').count();
+        } else if numeric(t) && t.bytes().any(|b| b.is_ascii_digit()) {
+            if word && dots >= 4 {
+                groups += 1;
+            }
+            (word, dots) = (false, 0);
+        } else if t.chars().filter(|c| c.is_alphabetic()).count() >= 2 {
+            // (a label may carry its dots in the same word: `Perot. . . . .`)
+            (word, dots) = (true, t.bytes().filter(|&b| b == b'.').count());
+        } else if dots > 0 {
+            // a stray mark among the dots (`. .`): the run goes on
+        }
+    }
+    groups >= 2
 }
 
 /// Whether a leader-free grid has a cell holding several amounts (`$ 1,998 $`, `1,999 $ 2,005`):
@@ -1206,9 +1238,6 @@ fn find_tables_pass(
     let mut found = Vec::new();
     let mut run: Vec<Row> = Vec::new();
     let extents: Vec<LeaderExtent> = rows.iter().map(leader_extent).collect();
-    // a second label with its own leader after the first amounts: two tables side by side, which the
-    // leader-free reading cannot keep whole
-    let rows_have_second_leaders = rows.iter().any(|r| r.leader.is_some() && second_leader(r));
     let mut flush = |run: &mut Vec<Row>, found: &mut Vec<(Vec<usize>, Table)>| -> bool {
         while run.last().is_some_and(|r| !r.multi) {
             run.pop();
@@ -1243,7 +1272,7 @@ fn find_tables_pass(
                     }
                 }
                 if leaders
-                    && (rows_have_second_leaders
+                    && (run.iter().any(|r| second_leader(r) || prose_beside(r))
                         || fused_amounts(&grid.rows)
                         || (retried && words_in_amount_columns(&grid.rows))
                         || label_tail_in_amounts(&grid.rows))
@@ -2108,7 +2137,7 @@ fn ruled_body_below(
     let lookup = ColumnLookup::new(&cols);
     let mut numeric_rows = 0;
     let mut spaced_rows = 0usize;
-    let mut filled_rows = 0usize;
+    let mut filled: Vec<u64> = Vec::new();
     for row in &rows {
         let mut numeric_cols = 0u64;
         let mut filled_cols = 0u64;
@@ -2136,14 +2165,17 @@ fn ruled_body_below(
             spaced_rows += 1;
         }
         numeric_rows += usize::from(numeric_cols.count_ones() >= 2);
-        filled_rows += usize::from(filled_cols.count_ones() as usize == cols.len());
+        if numeric_cols.count_ones() >= 2 {
+            filled.push(filled_cols);
+        }
     }
     if spaced_rows > 0 {
         return Some(None);
     }
     // a few rows are no evidence that the dividers continue down the table's whole length
-    // (two rows are enough when both fill every ruled column)
-    let enough = numeric_rows >= 3 || (numeric_rows == 2 && filled_rows == 2 && rows.len() == 2);
+    // (two rows are enough when both leave the same ruled columns empty)
+    let enough =
+        numeric_rows >= 3 || (numeric_rows == 2 && rows.len() == 2 && filled.len() == 2 && filled[0] == filled[1]);
     if !enough || numeric_rows * 2 < rows.len() {
         return Some(None);
     }
@@ -2189,6 +2221,14 @@ fn ruled_body_below(
         }
     }
     under.sort_by(|a, b| fcmp(a.0, b.0).then(fcmp(a.1.x0, b.1.x0)));
+    // a long line of prose with numbers (a source or footnote spanning the table) right under the
+    // rule: the ordinary reading of the table and its notes is kept
+    let mut wide = std::collections::BTreeMap::<i64, (f64, f64, usize)>::new();
+    for &(base, w, _) in &under {
+        let e = wide.entry((base * 4.0) as i64).or_insert((f64::INFINITY, f64::NEG_INFINITY, 0));
+        *e = (pmin(e.0, w.x0), pmax(e.1, w.x1), e.2 + usize::from(has_digit(&w.text)));
+    }
+    let below_notes = wide.values().filter(|(a, b, n)| *n >= 2 && b - a >= 0.6 * (x1 - x0)).count();
     let mut below = 0usize;
     let mut k = 0;
     while k < under.len() {
@@ -2212,7 +2252,7 @@ fn ruled_body_below(
     }
     // (unless the next rule follows them closely: they are the next band of a table ruled in bands)
     let sectioned = strokes[start + 1..].first().is_some_and(|r| r.2 <= below_last + 4.0 * pitch);
-    if below >= 1 && !sectioned {
+    if (below >= 1 || below_notes >= 1) && !sectioned {
         return Some(None);
     }
     if !budget.spend(lines_work(&page.lines, &members)) {

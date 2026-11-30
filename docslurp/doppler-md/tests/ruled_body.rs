@@ -455,11 +455,11 @@ fn a_continuing_row_followed_closely_by_another_rule_is_the_next_band() {
 }
 
 #[test]
-fn two_rows_recover_only_when_both_fill_every_ruled_column() {
-    let page = |label: bool| {
+fn two_rows_recover_only_when_they_leave_the_same_ruled_columns_empty() {
+    let page = |label_second: bool| {
         let mut s = ruled_frame();
-        for y in [161, 175] {
-            if label {
+        for (i, y) in [161, 175].into_iter().enumerate() {
+            if label_second && i == 1 {
                 s += &word(64, y, "Gauge");
             }
             s += &word(164, y, "1.5");
@@ -467,13 +467,14 @@ fn two_rows_recover_only_when_both_fill_every_ruled_column() {
         }
         s + "</page>"
     };
-    assert!(recovered(&markdown(&page(true))), "{}", markdown(&page(true)));
-    // a label column left empty: two rows of numbers are too little evidence
-    assert!(!recovered(&markdown(&page(false))), "{}", markdown(&page(false)));
+    // the label column is empty in both rows: the same two columns carry the numbers
+    assert!(recovered(&markdown(&page(false))), "{}", markdown(&page(false)));
+    // empty in one only: two rows of numbers are too little evidence
+    assert!(!recovered(&markdown(&page(true))), "{}", markdown(&page(true)));
 }
 
 #[test]
-fn three_numeric_rows_are_the_least_that_recover_with_an_empty_column() {
+fn one_numeric_row_never_recovers_and_two_or_three_do() {
     let page = |rows: usize| {
         let mut s = ruled_frame();
         for i in 0..rows {
@@ -483,7 +484,8 @@ fn three_numeric_rows_are_the_least_that_recover_with_an_empty_column() {
         }
         s + "</page>"
     };
-    assert!(!recovered(&markdown(&page(2))), "{}", markdown(&page(2)));
+    assert!(!recovered(&markdown(&page(1))), "{}", markdown(&page(1)));
+    assert!(recovered(&markdown(&page(2))), "{}", markdown(&page(2)));
     assert!(recovered(&markdown(&page(3))), "{}", markdown(&page(3)));
 }
 
@@ -536,4 +538,46 @@ fn a_run_of_footnote_marks_after_a_value_is_one_value() {
     }
     s += "</page>";
     assert!(recovered(&markdown(&s)), "{}", markdown(&s));
+}
+
+#[test]
+fn a_wide_note_under_the_closing_rule_keeps_the_ordinary_reading() {
+    // footnotes spanning the table, with numbers, right under it: not cut off from the table by
+    // taking the ruled block alone (the notes and the next title then form odd rows)
+    let note = words_at_x(
+        "1 Includes other groups, not shown separately. 2 Source: Census Bureau, 2009 American Survey, 2011",
+        64,
+        290,
+    );
+    let md = markdown(&nine_rows(|y| word(164, y, "1.5"), &note, None));
+    assert!(!recovered(&md), "{md}");
+    // a short source line is still prose beside a recovered body
+    let short =
+        [word(64, 293, "Source:"), word(100, 293, "2019"), word(135, 293, "data"), word(170, 293, "2020")].concat();
+    assert!(recovered(&markdown(&nine_rows(|y| word(164, y, "1.5"), &short, None))));
+}
+
+/// The words of `text` laid out from `x` on one baseline, five points to a letter.
+fn words_at_x(text: &str, mut x: usize, y: usize) -> String {
+    let mut s = String::new();
+    for w in text.split(' ') {
+        s += &word(x, y, w);
+        x += w.len() * 5 + 2;
+    }
+    s
+}
+
+#[test]
+fn a_small_number_far_from_the_value_is_not_its_footnote_mark() {
+    let mut s = ruled_frame();
+    for i in 0..9 {
+        let y = 161 + 14 * i;
+        s += &word(64, y, "Gauge");
+        s += &word_f(164.0, y, "1.5", false);
+        // smaller and raised, but a clear gap away: a second number, not a mark
+        s += &word_f(196.0, y, "1", true);
+        s += &word(264, y, "7.0");
+    }
+    s += "</page>";
+    assert!(!recovered(&markdown(&s)), "{}", markdown(&s));
 }
