@@ -1804,15 +1804,24 @@ fn ruled_body_below(
         }
         // Numbers spaced apart inside one ruled column mean the dividers are not the
         // table's columns (whitespace-aligned values between a few rules); taking them
-        // would fuse the digits of different cells. Pieces that touch or overlap, such
-        // as the parts of a typeset fraction, are one value.
+        // would fuse the digits of different cells. Only the first column may hold a pair,
+        // such as the bounds of a range printed as its label. Pieces that touch or
+        // overlap, such as the parts of a typeset fraction, are one value.
         spans.sort_by(|a, b| a.0.cmp(&b.0).then(fcmp(a.1, b.1)));
-        let mut reach = (usize::MAX, f64::NEG_INFINITY);
+        let (mut run, mut reach) = (0u32, (usize::MAX, f64::NEG_INFINITY));
         for &(col, x0, x1) in &spans {
-            if reach.0 == col && x0 > reach.1 + 1.0 {
-                return Some(None);
+            if reach.0 != col {
+                run = 1;
+                reach = (col, x1);
+            } else if x0 > reach.1 + 1.0 {
+                run += 1;
+                if run > 2 || col > 0 {
+                    return Some(None);
+                }
+                reach.1 = x1;
+            } else {
+                reach.1 = pmax(reach.1, x1);
             }
-            reach = if reach.0 == col { (col, pmax(reach.1, x1)) } else { (col, x1) };
         }
         numeric_rows += usize::from(numeric_cols.count_ones() >= 2);
     }
@@ -2435,7 +2444,7 @@ pub fn ruled_tables(
                         *above = value;
                     }
                     for (text, part) in texts.iter_mut().zip(&parts) {
-                        if !text.is_empty() && !part.is_empty() {
+                        if !text.is_empty() && !part.is_empty() && !part.starts_with(['.', ',', ';', ':', ')']) {
                             text.push(' ');
                         }
                         text.push_str(part);

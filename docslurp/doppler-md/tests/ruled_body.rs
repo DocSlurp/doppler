@@ -178,3 +178,21 @@ fn stacked_value_lines_in_a_header_band_stay_separate_rows() {
     assert!(md.contains("| 2 | 19,750 |"), "{md}");
     assert!(!md.contains("17,750 19,750") && !md.contains("1 2 |"), "{md}");
 }
+
+#[test]
+fn a_range_in_the_first_column_and_fractions_do_not_block_recovery() {
+    let head = [(64, 101, "Over"), (164, 101, "Group"), (264, 101, "Total"), (64, 116, "Name")];
+    let mut words: Vec<(usize, usize, String)> = Vec::new();
+    for i in 0..9 {
+        let y = 151 + 14 * i;
+        words.push((64, y, "58,000".into()));
+        words.push((110, y, "59,000".into()));
+        words.push((164, y, "35".into()));
+        // a typeset fraction: the numerator and denominator touch the whole number
+        words.push((264, y, "2".into()));
+        words.push((269, y - 4, "1".into()));
+        words.push((274, y, "2".into()));
+    }
+    let md = markdown(&with_body(&[90, 104, 120], &head, &words));
+    assert_eq!(md.matches("| 58,000 59,000 | 35 |").count(), 9, "{md}");
+}
