@@ -44,16 +44,16 @@ Releases are on <https://github.com/DocSlurp/doppler/releases>. A release `vX.Y.
 beside it.
 
 ```bash
-curl -fsSLO https://github.com/DocSlurp/doppler/releases/download/v0.1.0/doppler-0.1.0-linux-x86_64.tar.gz
-tar -xzf doppler-0.1.0-linux-x86_64.tar.gz
-doppler-0.1.0-linux-x86_64/bin/pdftomarkdown report.pdf > report.md
+curl -fsSLO https://github.com/DocSlurp/doppler/releases/download/v0.1.1/doppler-0.1.1-linux-x86_64.tar.gz
+tar -xzf doppler-0.1.1-linux-x86_64.tar.gz
+doppler-0.1.1-linux-x86_64/bin/pdftomarkdown report.pdf > report.md
 ```
 
 Each has `pdftomarkdown`, `doppler-md`, `pdftotext`, `pdfinfo`, `pdftoppm`, `pdfimages`,
 `pdfregions`, `pdfpagecount`, `pdfpagefacts` and the other Poppler utilities, with `COPYING`,
 `SOURCE` (the commit and the source tarball) and `THIRD-PARTY-NOTICES`. Check a download with
 `sha256sum -c SHA256SUMS --ignore-missing` or
-`gh attestation verify doppler-0.1.0-linux-x86_64.tar.gz --repo DocSlurp/doppler`.
+`gh attestation verify doppler-0.1.1-linux-x86_64.tar.gz --repo DocSlurp/doppler`.
 
 Runtime requirements:
 
@@ -112,8 +112,8 @@ pin DocSlurp's own builds download. For a commit that is not a release, make tha
 hand: `git archive --format=tar.gz --prefix=doppler-<sha7>/ -o doppler-<sha7>-src.tar.gz <commit>`.
 
 To build a Linux tarball locally (needs docker; about ten minutes the first time):
-`docslurp/release/build-linux.sh 0.1.0`, then
-`docslurp/release/smoke-test.sh dist/doppler-0.1.0-linux-x86_64.tar.gz some.pdf`. The Linux
+`docslurp/release/build-linux.sh 0.1.1`, then
+`docslurp/release/smoke-test.sh dist/doppler-0.1.1-linux-x86_64.tar.gz some.pdf`. The Linux
 build runs in an old-glibc image (manylinux_2_28) and links everything but glibc statically,
 from the pinned sources in `docslurp/release/build-deps.sh`; update the versions and checksums
 there to pick up library fixes.
