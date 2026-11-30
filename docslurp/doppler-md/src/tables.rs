@@ -1162,6 +1162,18 @@ fn label_tail_in_amounts(grid: &Grid) -> bool {
     })
 }
 
+/// Whether a row, after its first leader was dropped, holds a label with a leader of its own.
+fn second_leader(r: &Row) -> bool {
+    let dots =
+        |c: &Line| c.words.iter().filter(|w| w.text.bytes().all(|b| b == b'.')).map(|w| w.text.len()).sum::<usize>();
+    let word = |c: &Line| c.words.iter().any(|w| w.text.chars().filter(|c| c.is_alphabetic()).count() >= 2);
+    // a label with dots in its own cell, or a label cell followed by a cell of nothing but dots
+    r.cells.iter().any(|c| dots(c) >= 4 && word(c))
+        || r.cells
+            .windows(2)
+            .any(|w| word(&w[0]) && dots(&w[1]) >= 8 && w[1].words.iter().all(|x| x.text.bytes().all(|b| b == b'.')))
+}
+
 /// Whether a leader-free grid has a cell holding several amounts (`$ 1,998 $`, `1,999 $ 2,005`):
 /// columns the leaders hid were not found, and reading the run with its leaders as before is safer.
 fn fused_amounts(grid: &Grid) -> bool {
@@ -1194,6 +1206,9 @@ fn find_tables_pass(
     let mut found = Vec::new();
     let mut run: Vec<Row> = Vec::new();
     let extents: Vec<LeaderExtent> = rows.iter().map(leader_extent).collect();
+    // a second label with its own leader after the first amounts: two tables side by side, which the
+    // leader-free reading cannot keep whole
+    let rows_have_second_leaders = rows.iter().any(|r| r.leader.is_some() && second_leader(r));
     let mut flush = |run: &mut Vec<Row>, found: &mut Vec<(Vec<usize>, Table)>| -> bool {
         while run.last().is_some_and(|r| !r.multi) {
             run.pop();
@@ -1228,7 +1243,8 @@ fn find_tables_pass(
                     }
                 }
                 if leaders
-                    && (fused_amounts(&grid.rows)
+                    && (rows_have_second_leaders
+                        || fused_amounts(&grid.rows)
                         || (retried && words_in_amount_columns(&grid.rows))
                         || label_tail_in_amounts(&grid.rows))
                 {
@@ -2092,8 +2108,10 @@ fn ruled_body_below(
     let lookup = ColumnLookup::new(&cols);
     let mut numeric_rows = 0;
     let mut spaced_rows = 0usize;
+    let mut filled_rows = 0usize;
     for row in &rows {
         let mut numeric_cols = 0u64;
+        let mut filled_cols = 0u64;
         // (column, word) of every word of the row, then of its wrapped lines
         let mut flat: Vec<(usize, &Word)> = Vec::new();
         for cell in row.cells.iter().chain(row.wraps.iter().map(|(_, c)| c)) {
@@ -2103,6 +2121,7 @@ fn ruled_body_below(
                     return Some(None);
                 }
                 numeric_cols |= u64::from(has_digit(&word.text)) << col;
+                filled_cols |= 1u64 << col;
                 flat.push((col, word));
             }
         }
@@ -2117,12 +2136,15 @@ fn ruled_body_below(
             spaced_rows += 1;
         }
         numeric_rows += usize::from(numeric_cols.count_ones() >= 2);
+        filled_rows += usize::from(filled_cols.count_ones() as usize == cols.len());
     }
     if spaced_rows > 0 {
         return Some(None);
     }
     // a few rows are no evidence that the dividers continue down the table's whole length
-    if numeric_rows < 3 || numeric_rows * 2 < rows.len() {
+    // (two rows are enough when both fill every ruled column)
+    let enough = numeric_rows >= 3 || (numeric_rows == 2 && filled_rows == 2 && rows.len() == 2);
+    if !enough || numeric_rows * 2 < rows.len() {
         return Some(None);
     }
     // Rows that continue beside the table, outside its rules (the labels of a table whose label
@@ -2153,24 +2175,44 @@ fn ruled_body_below(
     bases.sort_by(|a, b| fcmp(*a, *b));
     let pitch = median(bases.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).collect());
     let last = bases.last().copied().unwrap_or(bottom);
-    // digit words on the lines that follow, within a row and a half of the last row
-    let (mut below, mut below_last) = (0usize, last);
-    for &(m, i) in by_mid[hi..].iter().take_while(|&&(m, _)| m < bottom + 3.0 * body) {
-        let _ = m;
+    // rows that go on under the closing rule: words on one baseline with numbers in two ruled
+    // columns and no word of prose between them (a source or footnote line is not a row)
+    let mut under: Vec<(f64, &Word, usize)> = Vec::new();
+    let mut below_last = last;
+    for &(_, i) in by_mid[hi..].iter().take_while(|&&(m, _)| m < bottom + 3.0 * body) {
         let l = &page.lines[i];
         let mid = (l.x0 + l.x1) * 0.5;
         let step = l.base() - last;
         if mid >= x0 - 2.0 && mid <= x1 + 2.0 && step > 0.0 && step <= 1.5 * pitch {
-            below += l.words.iter().filter(|w| has_digit(&w.text)).count();
             below_last = pmax(below_last, l.base());
+            under.extend(l.words.iter().map(|w| (l.base(), w, lookup.column((w.x0 + w.x1) * 0.5))));
         }
+    }
+    under.sort_by(|a, b| fcmp(a.0, b.0).then(fcmp(a.1.x0, b.1.x0)));
+    let mut below = 0usize;
+    let mut k = 0;
+    while k < under.len() {
+        let mut e = k + 1;
+        while e < under.len() && (under[e].0 - under[k].0).abs() <= 0.5 * body {
+            e += 1;
+        }
+        let row = &under[k..e];
+        let numeric: Vec<usize> = (0..row.len()).filter(|&j| has_digit(&row[j].1.text)).collect();
+        let columns: std::collections::BTreeSet<usize> = numeric.iter().map(|&j| row[j].2).collect();
+        let prose_between = numeric.first().zip(numeric.last()).is_some_and(|(&f, &l)| {
+            row[f..l].iter().any(|(_, w, _)| w.text.chars().filter(|c| c.is_alphabetic()).count() >= 2)
+        });
+        if columns.len() >= 2 && !prose_between {
+            below += 1;
+        }
+        k = e;
     }
     if !budget.scan(below + 1) {
         return None;
     }
     // (unless the next rule follows them closely: they are the next band of a table ruled in bands)
     let sectioned = strokes[start + 1..].first().is_some_and(|r| r.2 <= below_last + 4.0 * pitch);
-    if below >= 2 && !sectioned {
+    if below >= 1 && !sectioned {
         return Some(None);
     }
     if !budget.spend(lines_work(&page.lines, &members)) {
@@ -3404,5 +3446,31 @@ mod not_table_tests {
             &["A", "12", "0.4", "3.1"],
             &["B", "9", "0.2", "2.7"]
         ])));
+    }
+}
+
+#[cfg(test)]
+mod leader_fallback_tests {
+    use super::*;
+
+    fn row(cells: &[&str]) -> Vec<String> {
+        cells.iter().map(|c| c.to_string()).collect()
+    }
+
+    #[test]
+    fn a_label_tail_among_the_amounts_is_found() {
+        // the end of a wrapped label that the leader carried into the first amount cell
+        assert!(label_tail_in_amounts(&vec![row(&["Receivable, net", "and $3,914 211,430", "174,019"])]));
+        // a plain row, a header without a label and a long label cell are not
+        assert!(!label_tail_in_amounts(&vec![row(&["Receivable", "211,430", "174,019"])]));
+        assert!(!label_tail_in_amounts(&vec![row(&["", "and the year 2008 2007", "x"])]));
+        assert!(!label_tail_in_amounts(&vec![row(&["1.", "Tax on the amount on line 3 by the 2026 schedule", "1."])]));
+    }
+
+    #[test]
+    fn fused_amounts_skip_the_first_column_and_footnote_marks() {
+        assert!(fused_amounts(&vec![row(&["Revenue", "490,998 458,610", "(77,587)"])]));
+        assert!(!fused_amounts(&vec![row(&["57,000 58,000", "31", "68"])]));
+        assert!(!fused_amounts(&vec![row(&["Revenue", "2005 (2)", "7"])]));
     }
 }

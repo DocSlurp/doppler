@@ -205,6 +205,46 @@ fn dollar_signs_between_amount_columns_do_not_fuse_two_amounts_into_a_cell() {
     }
 }
 
+/// A clean table of leader rows, a label row, then rows whose amounts have no gutter between them.
+fn clean_then_fused_page() -> String {
+    let mut page = String::new();
+    let mut y = 80;
+    for i in 0..8 {
+        let mut words: Vec<(String, usize)> = words_at(&format!("Item{i}"), 15);
+        words.extend(dots(70, 20).into_iter().map(|(d, x)| (d.to_string(), x)));
+        words.push((format!("{}1,100", i + 1), 190));
+        words.push((format!("{}2,200", i + 1), 260));
+        page += &line(&refs(&words), y);
+        y += 14;
+    }
+    page += &line(&refs(&words_at("Supplemental disclosure of cash flow information:", 15)), y);
+    y += 14;
+    for i in 0..3 {
+        let mut words: Vec<(String, usize)> = words_at(&format!("Paid{i}"), 15);
+        words.extend(dots(70, 20).into_iter().map(|(d, x)| (d.to_string(), x)));
+        words.push(("$".to_string(), 190));
+        words.push((format!("{}1,998", i + 1), 198));
+        words.push(("$".to_string(), 232));
+        words.push((format!("{}1,999", i + 1), 240));
+        words.push(("$".to_string(), 274));
+        words.push((format!("{}2,005", i + 1), 282));
+        page += &line(&refs(&words), y);
+        y += 14;
+    }
+    page
+}
+
+#[test]
+fn a_rejected_leader_run_replaces_the_tables_it_overlaps_and_no_line_is_in_two() {
+    let md = extract(&clean_then_fused_page());
+    for i in 0..8 {
+        assert_eq!(md.matches(&format!("Item{i}")).count(), 1, "Item{i}: {md}");
+    }
+    for i in 0..3 {
+        assert_eq!(md.matches(&format!("Paid{i}")).count(), 1, "Paid{i}: {md}");
+    }
+}
+
 #[test]
 fn a_rejected_leader_run_under_an_ordinary_table_loses_and_repeats_no_line() {
     // an ordinary table, then wrapped worksheet entries whose leader-free reading is rejected
@@ -228,4 +268,87 @@ fn a_rejected_leader_run_under_an_ordinary_table_loses_and_repeats_no_line() {
     for (word, times) in [("Alpha", 1), ("Delta", 1), ("improvement", 3), ("immediately", 3), ("Enter", 3)] {
         assert_eq!(md.matches(word).count(), times, "{word}: {md}");
     }
+}
+
+/// Rows `label ..... a b`, the third one wrapped: its first line ends in an amount, the second
+/// (`and $3,914`, set well to the right) carries the leader.
+fn wrapped_label_page() -> String {
+    let mut page = String::new();
+    let mut y = 100;
+    for (i, name) in
+        ["Cash", "Inventory", "Accounts receivable", "Prepaid", "Deposits", "Goodwill"].into_iter().enumerate()
+    {
+        let (mut words, dots_from) = if i == 2 {
+            page += &line(&refs(&words_at("Accounts receivable, net of allowance of $4,874", 15)), y);
+            y += 11;
+            (words_at("and $3,914", 200), 250)
+        } else {
+            (words_at(name, 15), 120)
+        };
+        words.extend((0..16).map(|j| (".".to_string(), dots_from + j * 5)));
+        words.push((format!("{}1,430", i + 1), 340));
+        words.push((format!("{}7,019", i + 1), 400));
+        page += &line(&refs(&words), y);
+        y += 14;
+    }
+    page
+}
+
+#[test]
+fn the_tail_of_a_wrapped_label_stays_out_of_the_amount_cells() {
+    let md = extract(&wrapped_label_page());
+    // no cell mixes the label's words with amounts
+    for line in md.lines().filter(|l| l.starts_with('|')) {
+        for cell in line.trim_matches('|').split('|') {
+            let words =
+                cell.split_whitespace().filter(|t| t.chars().filter(|c| c.is_alphabetic()).count() >= 2).count();
+            let amounts = cell.split_whitespace().filter(|t| t.bytes().any(|b| b.is_ascii_digit())).count();
+            assert!(words == 0 || amounts <= 1, "{cell:?} in {md}");
+        }
+    }
+    assert!(md.contains("$3,914"), "{md}");
+}
+
+#[test]
+fn a_side_by_side_leader_table_comes_out_whole_never_part_table_part_prose() {
+    // `label ..... a b  label ..... c d` on every row: no number shares a cell with the next label
+    let mut page = String::new();
+    for (i, (l, r)) in
+        [("Plates", "China"), ("Frames", "India"), ("Braces", "Japan"), ("Panels", "Korea"), ("Posts", "Italy")]
+            .into_iter()
+            .enumerate()
+    {
+        let mut words: Vec<(String, usize)> = words_at(l, 15);
+        words.extend(dots(60, 12).into_iter().map(|(d, x)| (d.to_string(), x)));
+        words.push((format!("{}4,841", i + 1), 130));
+        words.push((format!("{}9,959", i + 1), 165));
+        words.extend(words_at(r, 200));
+        words.extend(dots(240, 12).into_iter().map(|(d, x)| (d.to_string(), x)));
+        words.push((format!("{}0,656", i + 1), 310));
+        words.push((format!("{}4,681", i + 1), 350));
+        page += &line(&refs(&words), 100 + i * 14);
+    }
+    let md = extract(&page);
+    // every number once, in reading order across the rows
+    let mut from = 0;
+    for i in 0..5 {
+        for n in ["4,841", "9,959", "0,656", "4,681"] {
+            let t = format!("{}{n}", i + 1);
+            assert_eq!(md.matches(&t).count(), 1, "{t}: {md}");
+            let at = md[from..].find(&t).unwrap_or_else(|| panic!("{t} out of order in {md}"));
+            from += at + t.len();
+        }
+    }
+    // no amount shares a cell with the second label
+    for l in md.lines().filter(|l| l.starts_with('|')) {
+        for cell in l.trim_matches('|').split('|') {
+            let label = ["China", "India", "Japan", "Korea", "Italy"].iter().any(|x| cell.contains(x));
+            assert!(!(label && cell.contains("9,959")), "{l}");
+        }
+    }
+    // and no right-hand leader is left as junk cells
+    assert!(!md.contains("| . . . ."), "{md}");
+    // either all in one table or all prose, not both
+    let table = md.lines().filter(|l| l.starts_with('|') && l.contains("4,841")).count();
+    assert!(table == 0 || table == 5, "{md}");
 }

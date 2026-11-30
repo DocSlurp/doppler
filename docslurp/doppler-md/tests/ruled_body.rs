@@ -408,3 +408,132 @@ fn numeric_rows_going_on_under_the_closing_rule_leave_the_block_unrecovered() {
     assert!(!recovered(&md), "{md}");
     assert_eq!(md.matches("Gauge").count(), 11, "{md}");
 }
+
+/// A word at a fractional x, at font size 10 (or 6, raised, when `small`).
+fn word_f(x: f64, y: usize, text: &str, small: bool) -> String {
+    let (size, step, top) = if small { (6, 3.0, y - 10) } else { (10, 5.0, y - 8) };
+    let bottom = if small { y - 4 } else { y };
+    format!(
+        r#"<block><line><word xMin="{x}" xMax="{}" yMin="{top}" yMax="{bottom}" fontSize="{size}" baseline="{bottom}" spaceAfter="1">{text}</word></line></block>"#,
+        x + text.len() as f64 * step
+    )
+}
+
+/// Nine body rows (y 161..273) with the middle column built by `middle`, then `after`.
+fn nine_rows(middle: impl Fn(usize) -> String, after: &str, extra_rule: Option<usize>) -> String {
+    let mut s = ruled_frame();
+    if let Some(y) = extra_rule {
+        s += &rule(60, y, 360, y);
+    }
+    for i in 0..9 {
+        let y = 161 + 14 * i;
+        s += &word(64, y, "Gauge");
+        s += &middle(y);
+        s += &word(264, y, "7.0");
+    }
+    s + after + "</page>"
+}
+
+#[test]
+fn a_source_line_under_the_closing_rule_stays_prose_and_the_body_recovers() {
+    let source =
+        [word(64, 293, "Source:"), word(100, 293, "2019"), word(135, 293, "data"), word(170, 293, "2020")].concat();
+    let md = markdown(&nine_rows(|y| word(164, y, "1.5"), &source, None));
+    assert!(recovered(&md), "{md}");
+    assert!(md.lines().any(|l| l.contains("Source:") && !l.starts_with('|')), "{md}");
+    // a total row under the rule is a row of the table: the block is left alone
+    let total = [word(64, 291, "Total"), word(164, 291, "9.5"), word(264, 291, "9.9")].concat();
+    let md = markdown(&nine_rows(|y| word(164, y, "1.5"), &total, None));
+    assert!(!recovered(&md), "{md}");
+}
+
+#[test]
+fn a_continuing_row_followed_closely_by_another_rule_is_the_next_band() {
+    let total = [word(64, 291, "Total"), word(164, 291, "9.5"), word(264, 291, "9.9")].concat();
+    let md = markdown(&nine_rows(|y| word(164, y, "1.5"), &total, Some(301)));
+    assert!(recovered(&md), "{md}");
+}
+
+#[test]
+fn two_rows_recover_only_when_both_fill_every_ruled_column() {
+    let page = |label: bool| {
+        let mut s = ruled_frame();
+        for y in [161, 175] {
+            if label {
+                s += &word(64, y, "Gauge");
+            }
+            s += &word(164, y, "1.5");
+            s += &word(264, y, "7.0");
+        }
+        s + "</page>"
+    };
+    assert!(recovered(&markdown(&page(true))), "{}", markdown(&page(true)));
+    // a label column left empty: two rows of numbers are too little evidence
+    assert!(!recovered(&markdown(&page(false))), "{}", markdown(&page(false)));
+}
+
+#[test]
+fn three_numeric_rows_are_the_least_that_recover_with_an_empty_column() {
+    let page = |rows: usize| {
+        let mut s = ruled_frame();
+        for i in 0..rows {
+            let y = 161 + 14 * i;
+            s += &word(164, y, "1.5");
+            s += &word(264, y, "7.0");
+        }
+        s + "</page>"
+    };
+    assert!(!recovered(&markdown(&page(2))), "{}", markdown(&page(2)));
+    assert!(recovered(&markdown(&page(3))), "{}", markdown(&page(3)));
+}
+
+#[test]
+fn a_dash_abutting_one_number_joins_a_range_in_a_tab_aligned_label() {
+    // `$0 -` then a column-aligned space then `9,999`: a range; with the dash in a wide gap it is not
+    let page = |dash_x: f64| {
+        let mut s = ruled_frame();
+        for i in 0..9 {
+            let y = 161 + 14 * i;
+            s += &word_f(64.0, y, "$0", false);
+            s += &word_f(dash_x, y, "-", false);
+            s += &word_f(92.0, y, "9,999", false);
+            s += &word(164, y, "1.5");
+            s += &word(264, y, "7.0");
+        }
+        s + "</page>"
+    };
+    assert!(recovered(&markdown(&page(75.0))), "{}", markdown(&page(75.0)));
+    assert!(!recovered(&markdown(&page(80.0))), "{}", markdown(&page(80.0)));
+}
+
+#[test]
+fn a_grouped_thousand_joins_only_within_a_hair_space() {
+    let page = |gap: f64| {
+        let mut s = ruled_frame();
+        for i in 0..9 {
+            let y = 161 + 14 * i;
+            s += &word(64, y, "Gauge");
+            s += &word_f(164.0, y, "1", false);
+            s += &word_f(169.0 + gap, y, "234", false);
+            s += &word(264, y, "7.0");
+        }
+        s + "</page>"
+    };
+    assert!(recovered(&markdown(&page(1.4))), "{}", markdown(&page(1.4)));
+    assert!(!recovered(&markdown(&page(1.6))), "{}", markdown(&page(1.6)));
+}
+
+#[test]
+fn a_run_of_footnote_marks_after_a_value_is_one_value() {
+    let mut s = ruled_frame();
+    for i in 0..9 {
+        let y = 161 + 14 * i;
+        s += &word(64, y, "Gauge");
+        s += &word_f(164.0, y, "2014", false);
+        s += &word_f(184.0, y, "21,", true);
+        s += &word_f(194.8, y, "22", true);
+        s += &word(264, y, "7.0");
+    }
+    s += "</page>";
+    assert!(recovered(&markdown(&s)), "{}", markdown(&s));
+}
