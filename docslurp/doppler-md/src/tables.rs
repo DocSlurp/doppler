@@ -1783,14 +1783,36 @@ fn ruled_body_below(
     let mut numeric_rows = 0;
     for row in &rows {
         let mut numeric_cols = 0u64;
-        for word in row.all_words() {
-            let col = lookup.column((word.x0 + word.x1) * 0.5);
-            if word.x0 < cols[col].0 - 2.0 || word.x1 > cols[col].1 + 2.0 {
+        // (column, x0, x1) of the numeric words of each separately spaced cell
+        let mut spans: Vec<(usize, f64, f64)> = Vec::new();
+        for cell in row.cells.iter().chain(row.wraps.iter().map(|(_, c)| c)) {
+            let mut seen: Vec<(usize, f64, f64, bool)> = Vec::new();
+            for word in &cell.words {
+                let col = lookup.column((word.x0 + word.x1) * 0.5);
+                if word.x0 < cols[col].0 - 2.0 || word.x1 > cols[col].1 + 2.0 {
+                    return Some(None);
+                }
+                let digit = word.text.bytes().any(|b| b.is_ascii_digit());
+                numeric_cols |= u64::from(digit) << col;
+                match seen.iter_mut().find(|s| s.0 == col) {
+                    Some(s) => (s.1, s.2, s.3) = (pmin(s.1, word.x0), pmax(s.2, word.x1), s.3 || digit),
+                    None => seen.push((col, word.x0, word.x1, digit)),
+                }
+            }
+            let seen = seen.into_iter().filter(|s| s.3).map(|s| (s.0, s.1, s.2));
+            spans.extend(seen);
+        }
+        // Numbers spaced apart inside one ruled column mean the dividers are not the
+        // table's columns (whitespace-aligned values between a few rules); taking them
+        // would fuse the digits of different cells. Pieces that touch or overlap, such
+        // as the parts of a typeset fraction, are one value.
+        spans.sort_by(|a, b| a.0.cmp(&b.0).then(fcmp(a.1, b.1)));
+        let mut reach = (usize::MAX, f64::NEG_INFINITY);
+        for &(col, x0, x1) in &spans {
+            if reach.0 == col && x0 > reach.1 + 1.0 {
                 return Some(None);
             }
-            if word.text.bytes().any(|b| b.is_ascii_digit()) {
-                numeric_cols |= 1 << col;
-            }
+            reach = if reach.0 == col { (col, pmax(reach.1, x1)) } else { (col, x1) };
         }
         numeric_rows += usize::from(numeric_cols.count_ones() >= 2);
     }
@@ -2380,24 +2402,52 @@ pub fn ruled_tables(
                 if !budget.spend(words.saturating_mul(1 + cols.len() / SCAN_PER_UNIT)) {
                     return None;
                 }
-                let mut cells: Vec<Vec<Word>> = vec![Vec::new(); cols.len()];
-                for r in band_rows {
-                    for c in &r.cells {
-                        for w in &c.words {
-                            let mid = (w.x0 + w.x1) / 2.0;
-                            // a word across an inner rule (a header cell spanning columns) goes
-                            // to the first column holding a quarter of it, as a colspan is written
-                            let quarter = 0.25 * (w.x1 - w.x0);
-                            let k = cols
-                                .iter()
-                                .position(|&(ca, cb)| quarter > 1.0 && pmin(w.x1, cb) - pmax(w.x0, ca) >= quarter)
-                                .or_else(|| cols.iter().position(|&(ca, cb)| ca - 1.0 <= mid && mid <= cb + 1.0))
-                                .unwrap_or(cols.len() - 1);
-                            cells[k].push(w.clone());
+                // Wrapped header lines of a recovered body are joined by a space; stacked
+                // lines of a cell overlap in x, so no gap would separate their words.
+                let groups: Vec<Vec<&Row>> =
+                    if extended { band_rows.into_iter().map(|r| vec![r]).collect() } else { vec![band_rows] };
+                let mut texts: Vec<String> = vec![String::new(); cols.len()];
+                let mut value_above = vec![false; cols.len()];
+                let mut stacked_values = false;
+                let mut split_rows: Vec<Vec<String>> = Vec::new();
+                for group in groups {
+                    let mut cells: Vec<Vec<Word>> = vec![Vec::new(); cols.len()];
+                    for r in group {
+                        for c in &r.cells {
+                            for w in &c.words {
+                                let mid = (w.x0 + w.x1) / 2.0;
+                                // a word across an inner rule (a header cell spanning columns) goes
+                                // to the first column holding a quarter of it, as a colspan is written
+                                let quarter = 0.25 * (w.x1 - w.x0);
+                                let k = cols
+                                    .iter()
+                                    .position(|&(ca, cb)| quarter > 1.0 && pmin(w.x1, cb) - pmax(w.x0, ca) >= quarter)
+                                    .or_else(|| cols.iter().position(|&(ca, cb)| ca - 1.0 <= mid && mid <= cb + 1.0))
+                                    .unwrap_or(cols.len() - 1);
+                                cells[k].push(w.clone());
+                            }
                         }
                     }
+                    let parts: Vec<String> = cells.into_iter().map(line_text).collect();
+                    for (above, part) in value_above.iter_mut().zip(&parts) {
+                        let value = numeric(part);
+                        stacked_values |= value && *above;
+                        *above = value;
+                    }
+                    for (text, part) in texts.iter_mut().zip(&parts) {
+                        if !text.is_empty() && !part.is_empty() {
+                            text.push(' ');
+                        }
+                        text.push_str(part);
+                    }
+                    split_rows.push(parts);
                 }
-                grid.push(cells.into_iter().map(line_text).collect());
+                // Numbers on consecutive lines of one cell are separate body rows, never one cell.
+                if extended && stacked_values {
+                    grid.extend(split_rows);
+                } else {
+                    grid.push(texts);
+                }
             }
             if closed_grid {
                 // Keep empty cells between populated columns. At the outer
