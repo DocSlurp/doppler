@@ -230,7 +230,9 @@ fn recovered(md: &str) -> bool {
 fn a_dashed_range_in_the_first_column_and_fractions_do_not_block_recovery() {
     // `58,000 – 59,000` and `58,000 to 59,000`: one value, however the gaps fall
     for join in ["\u{2013}", "to", "-"] {
-        let words = first_column(&[(64, "58,000"), (100, join), (110, "59,000")]);
+        // the dash sits within a space of both numbers
+        let next = 97 + join.chars().count() * 5 + 3;
+        let words = first_column(&[(64, "58,000"), (97, join), (next, "59,000")]);
         let md = markdown(&with_body(&[90, 104, 120], &HEAD, &words));
         assert_eq!(md.matches(&format!("| 58,000 {join} 59,000 | 35 | 7.0 |")).count(), 9, "{md}");
         assert!(recovered(&md), "{md}");
@@ -264,41 +266,34 @@ fn separately_spaced_numbers_in_the_first_column_decline_recovery() {
     }
 }
 
+fn ruled_frame() -> String {
+    let mut s = String::from(r#"<page width="500" height="700">"#);
+    for &y in &[90, 104, 120, 280] {
+        s += &rule(60, y, 360, y);
+    }
+    for x in [160, 260] {
+        s += &rule(x, 90, x, 280);
+    }
+    for &(x, y, t) in &HEAD {
+        s += &word(x, y, t);
+    }
+    s
+}
+
 #[test]
-fn footnote_marks_parenthesised_values_and_grouped_thousands_stay_one_value() {
-    // a value, then its footnote mark (smaller, raised), a standard error, a grouped thousand
-    let cases: [(&str, Vec<(usize, usize, String)>); 3] = [
-        ("| 2014 | 1.5 1 | 7.0 |", Vec::new()),
-        ("| 2014 | 12.5 (3.2) | 7.0 |", Vec::new()),
-        ("| 2014 | 1 234 | 7.0 |", Vec::new()),
-    ];
-    for (k, (expect, _)) in cases.iter().enumerate() {
-        let mut s = String::from(r#"<page width="500" height="700">"#);
-        for &y in &[90, 104, 120, 280] {
-            s += &rule(60, y, 360, y);
-        }
-        for x in [160, 260] {
-            s += &rule(x, 90, x, 280);
-        }
-        for &(x, y, t) in &HEAD {
-            s += &word(x, y, t);
-        }
+fn footnote_marks_and_touching_pieces_stay_one_value() {
+    // a value, then its footnote mark (smaller, raised, abutting), or a grouped thousand
+    for (k, expect) in ["| 2014 | 1.5 1 | 7.0 |", "| 2014 | 1 234 | 7.0 |"].into_iter().enumerate() {
+        let mut s = ruled_frame();
         for i in 0..9 {
             let y = 151 + 14 * i;
             s += &word(64, y, "2014");
-            match k {
-                0 => {
-                    s += &word(164, y, "1.5~");
-                    s += &small_word(181, y, "1");
-                }
-                1 => {
-                    s += &word(164, y, "12.5");
-                    s += &word(194, y, "(3.2)");
-                }
-                _ => {
-                    s += &word(164, y, "1");
-                    s += &word(170, y, "234");
-                }
+            if k == 0 {
+                s += &word(164, y, "1.5~");
+                s += &small_word(181, y, "1");
+            } else {
+                s += &word(164, y, "1");
+                s += &word(170, y, "234");
             }
             s += &word(264, y, "7.0");
         }
@@ -309,28 +304,59 @@ fn footnote_marks_parenthesised_values_and_grouped_thousands_stay_one_value() {
     }
 }
 
+/// Nine rows with `pieces` (x, text, small) in the middle ruled column.
+fn middle_column(pieces: &[(usize, &str, bool)]) -> String {
+    let mut s = ruled_frame();
+    for i in 0..9 {
+        let y = 151 + 14 * i;
+        s += &word(64, y, "Gauge");
+        for &(x, t, small) in pieces {
+            s += &if small { small_word(x, y, t) } else { word(x, y, t) };
+        }
+        s += &word(264, y, "7.0");
+    }
+    s + "</page>"
+}
+
 #[test]
-fn a_stray_spaced_pair_does_not_decline_but_a_share_of_rows_does() {
-    let build = |stray: usize| {
-        let mut words: Vec<(usize, usize, String)> = Vec::new();
+fn separate_numbers_in_one_ruled_column_decline_whatever_they_look_like() {
+    // each pair could be read as one value if the rules were relaxed; none is one, so no digits fuse
+    let cases: [(&str, Vec<(usize, &str, bool)>); 6] = [
+        ("5 100", vec![(164, "5", false), (172, "100", false)]),
+        ("1,234 (567)", vec![(164, "1,234", false), (200, "(567)", false)]),
+        ("12.5 (3.2)", vec![(164, "12.5", false), (200, "(3.2)", false)]),
+        ("12.5 3", vec![(164, "12.5", false), (200, "3", true)]),
+        ("58,000 \u{2013} 59,000", vec![(164, "58,000", false), (212, "\u{2013}", false), (230, "59,000", false)]),
+        ("1.5 2.5", vec![(164, "1.5", false), (230, "2.5", false)]),
+    ];
+    for (label, pieces) in cases {
+        let md = markdown(&middle_column(&pieces));
+        assert!(!recovered(&md), "{label}: {md}");
+        assert!(!md.contains(&format!("| {label} |")), "{label}: {md}");
+    }
+}
+
+#[test]
+fn one_or_two_stray_rows_with_two_numbers_decline_the_whole_recovery() {
+    // `3` and `4` in one ruled column in a row or two of nine: still two numbers
+    for stray in [1, 2, 3] {
+        let mut s = ruled_frame();
         for i in 0..9 {
             let y = 151 + 14 * i;
-            words.push((64, y, "Gauge".into()));
-            words.push((164, y, "1.5".into()));
+            s += &word(64, y, "Gauge");
             if i < stray {
-                words.push((200, y, "2.5".into()));
+                s += &word(164, y, "3");
+                s += &word(230, y, "4");
+            } else {
+                s += &word(164, y, "1.5");
             }
-            words.push((264, y, "7.0".into()));
+            s += &word(264, y, "7.0");
         }
-        markdown(&with_body(&[90, 104, 120], &HEAD, &words))
-    };
-    // one stray row, or two of nine, stay inside the share a table may have
-    assert!(recovered(&build(1)), "{}", build(1));
-    assert!(recovered(&build(2)), "{}", build(2));
-    // three of nine do not: the dividers are not the columns, and no cell holds two numbers
-    let md = build(3);
-    assert!(!recovered(&md), "{md}");
-    assert!(!md.contains("1.5 2.5"), "{md}");
+        s += "</page>";
+        let md = markdown(&s);
+        assert!(!recovered(&md), "{stray}: {md}");
+        assert!(!md.contains("| 3 4 |"), "{stray}: {md}");
+    }
 }
 
 #[test]
@@ -362,4 +388,23 @@ fn rows_continuing_beside_the_ruled_block_leave_it_unrecovered() {
     let md = markdown(&with_body(&[90, 104, 120], &HEAD, &words));
     assert!(!recovered(&md), "{md}");
     assert_eq!(md.matches("Row").count(), 9, "{md}");
+}
+
+#[test]
+fn numeric_rows_going_on_under_the_closing_rule_leave_the_block_unrecovered() {
+    // the table is longer than the block the rules enclose: its last rows would be cut off
+    let page = |extra: &[usize]| {
+        let mut s = ruled_frame();
+        for y in (161..=273).step_by(14).chain(extra.iter().copied()) {
+            s += &word(64, y, "Gauge");
+            s += &word(164, y, "23");
+            s += &word(264, y, "48");
+        }
+        s + "</page>"
+    };
+    let control = markdown(&page(&[]));
+    assert!(recovered(&control), "{control}");
+    let md = markdown(&page(&[287, 301]));
+    assert!(!recovered(&md), "{md}");
+    assert_eq!(md.matches("Gauge").count(), 11, "{md}");
 }

@@ -138,70 +138,94 @@ fn a_heading_beside_the_columns_stays_out_of_leader_rows() {
 }
 
 #[test]
-fn short_leaders_are_dropped_like_long_ones() {
+fn four_dots_alone_are_kept_as_a_marker_and_under_longer_leaders_are_a_leader() {
+    // `. . . .` in a statistics table stands for "not available": a cell, not a leader
     let extract = |n| to_markdown_report_with(&sample(n), &Params::default(), &Options::default()).0.join("");
-    assert_eq!(extract(4), extract(0), "{}", extract(4));
+    assert!(extract(4).contains(". . . ."), "{}", extract(4));
+    assert_eq!(extract(5), extract(0), "{}", extract(5));
+    // where longer leaders of the same run sit, four dots are a leader too (a contents page)
+    let mut page = String::new();
+    for (i, n) in [15usize, 15, 15, 4, 4, 15].into_iter().enumerate() {
+        let y = 80 + i * 14;
+        page += "<block><line>";
+        page += &word(["Plates", "Frames", "Braces", "Panels", "Posts", "Gates"][i], 15, y);
+        for j in 0..n {
+            page += &word(".", 56 + j * 5, y);
+        }
+        page += "</line></block>";
+        for (x, value) in [(180, "45.6"), (260, "76")] {
+            page += "<block><line>";
+            page += &word(value, x, y);
+            page += "</line></block>";
+        }
+    }
+    let md = extract_page(&page);
+    assert!(!md.contains(". . . ."), "{md}");
+}
+
+fn extract_page(page: &str) -> String {
+    let options = Options { tables: TableFormat::Gfm, ..Options::default() };
+    to_markdown_report_with(&format!(r#"<page width="400" height="700">{page}</page>"#), &Params::default(), &options)
+        .0
+        .join("")
+}
+
+/// Rows of `label ..... $ a $ b`, amounts right-aligned, `$` only on some rows, under a header
+/// word that spans both amount columns.
+fn dollar_page(rows: usize) -> String {
+    let mut page = line(&[("Item", 15), ("Year-ended-December-2008-vs-2007-end", 190)], 86);
+    for i in 0..rows {
+        let y = 100 + i * 14;
+        let (a, b) = (format!("{}5,100", "1".repeat(i % 3)), format!("{}4,200", "2".repeat(i % 2)));
+        let mut words: Vec<(String, usize)> = vec![(format!("Row{i}"), 15)];
+        words.extend(dots(70, 20).into_iter().map(|(d, x)| (d.to_string(), x)));
+        if i % 3 == 0 {
+            words.push(("$".to_string(), 190));
+        }
+        words.push((a.clone(), 232 - a.len() * 3));
+        if i % 3 == 0 {
+            words.push(("$".to_string(), 250));
+        }
+        words.push((b.clone(), 292 - b.len() * 3));
+        page += &line(&refs(&words), y);
+    }
+    page
 }
 
 #[test]
 fn dollar_signs_between_amount_columns_do_not_fuse_two_amounts_into_a_cell() {
-    let mut page = String::new();
-    for (i, label) in ["Revenue", "Costs", "Margin", "Tax", "Net"].into_iter().enumerate() {
-        let y = 100 + i * 14;
-        let mut words: Vec<(String, usize)> = words_at(label, 15);
-        words.extend(dots(70, 20).into_iter().map(|(d, x)| (d.to_string(), x)));
-        words.push(("$".to_string(), 190));
-        words.push((format!("{}5,100", i + 1), 198));
-        words.push(("$".to_string(), 250));
-        words.push((format!("{}4,200", i + 1), 258));
-        page += &line(&refs(&words), y);
-    }
-    let md = extract(&page);
-    for i in 0..5 {
-        assert!(!md.contains(&format!("{}5,100 $ {}4,200", i + 1, i + 1)), "{md}");
-        assert!(!md.contains(&format!("{}5,100 {}4,200", i + 1, i + 1)), "{md}");
+    let md = extract(&dollar_page(8));
+    // the leaders are dropped (the gutters were found again), not left in the cells
+    assert!(!md.contains(". . . ."), "{md}");
+    for line in md.lines().filter(|l| l.starts_with("| Row")) {
+        for cell in line.trim_matches('|').split('|') {
+            let amounts = cell.split_whitespace().filter(|t| t.bytes().any(|b| b.is_ascii_digit())).count();
+            assert!(amounts <= 1, "{cell:?} in {md}");
+        }
     }
 }
 
 #[test]
-fn a_leader_run_that_is_no_table_without_its_leaders_keeps_the_table_it_was() {
+fn a_rejected_leader_run_under_an_ordinary_table_loses_and_repeats_no_line() {
+    // an ordinary table, then wrapped worksheet entries whose leader-free reading is rejected
     let mut page = String::new();
-    for (i, (label, amount)) in [
-        ("65 or older or blind", "$1,650"),
-        ("65 or older and blind", "$3,300"),
-        ("Both spouses 65 or older", "$3,300*"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut words: Vec<(String, usize)> = words_at(label, 15);
-        words.extend(dots(150, 20).into_iter().map(|(d, x)| (d.to_string(), x)));
-        words.push((amount.to_string(), 260));
-        page += &line(&refs(&words), 100 + i * 12);
+    for (i, name) in ["Alpha", "Beta", "Gamma", "Delta"].into_iter().enumerate() {
+        let y = 60 + i * 14;
+        page += &line(&[(name, 15), ("10.5", 180), ("77", 260)], y);
+    }
+    for (i, y) in [140usize, 180, 220].into_iter().enumerate() {
+        let n = format!("{}.", i + 1);
+        let mut first = vec![(n.clone(), 46)];
+        first.extend(words_at("Enter the value of your home and land", 59));
+        let mut last = words_at("improvement", 59);
+        last.extend(dots(115, 15).into_iter().map(|(d, x)| (d.to_string(), x)));
+        last.push((n, 190));
+        page += &line(&refs(&first), y);
+        page += &line(&refs(&words_at("immediately after the work was done and paid", 59)), y + 11);
+        page += &line(&refs(&last), y + 22);
     }
     let md = extract(&page);
-    // one cell per label and amount, or the lines as they were: never an amount without its label
-    assert!(md.contains("$1,650") && md.contains("$3,300*"), "{md}");
-    assert!(md.lines().filter(|l| l.contains("$1,650")).all(|l| l.contains("65 or older or blind")), "{md}");
-}
-
-#[test]
-fn entries_whose_leaders_leave_no_table_stay_one_row_each() {
-    // contents entries (label, leader, page): without the leaders they are no table, so each
-    // keeps its own row as before, and never run together into one paragraph
-    let mut page = String::new();
-    for (i, (label, number)) in
-        [("Chicago; Smith v.", "1115"), ("Chief Judge; Kaufman v.", "1280"), ("Chicago Comm'n; Little v.", "1036")]
-            .into_iter()
-            .enumerate()
-    {
-        let mut words: Vec<(String, usize)> = words_at(label, 20);
-        words.extend(dots(160, 20).into_iter().map(|(d, x)| (d.to_string(), x)));
-        words.push((number.to_string(), 270));
-        page += &line(&refs(&words), 100 + i * 12);
-    }
-    let md = extract(&page);
-    for n in ["1115", "1280", "1036"] {
-        assert!(!md.contains(&format!("{n} Chi")), "{md}");
+    for (word, times) in [("Alpha", 1), ("Delta", 1), ("improvement", 3), ("immediately", 3), ("Enter", 3)] {
+        assert_eq!(md.matches(word).count(), times, "{word}: {md}");
     }
 }
