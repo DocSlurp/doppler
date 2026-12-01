@@ -29,6 +29,16 @@
 #include "PDFDoc.h"
 #include "Stream.h"
 
+// LeakSanitizer (Linux): allocations made inside these system libraries are not reported, as
+// they are not this tree's: fontconfig keeps what it loads with its configuration, and cairo
+// loses a few small allocations of its own when a transparency group's pattern is destroyed
+// (about 3 KiB a document, pdfregions too). A leak whose allocation is in this code still is.
+// (defined here, not inline: one harness source includes this header per binary)
+extern "C" __attribute__((used, visibility("default"))) const char *__lsan_default_suppressions()
+{
+    return "leak:libfontconfig.so\nleak:libcairo.so\n";
+}
+
 namespace doppler_fuzz {
 
 // Work limits, so a slow input is cut short instead of showing up as a libFuzzer timeout
