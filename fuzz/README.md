@@ -93,8 +93,9 @@ and its reproducer with a neutral message and report the details privately.
 harnesses with AddressSanitizer, the doppler-md targets, seed corpora, `.options`, the dictionary
 and DejaVu fonts for font recovery) and runs every target in one batch: weekly (Mondays) for
 1500 s shared by all of them, and by hand from the Actions tab with a chosen `fuzz-seconds`.
-There is no fuzzing on pull requests. Crashes are uploaded as the run's artifacts. The corpus is
-not kept between runs (no `storage-repo`); every run starts from the seeds.
+There is no fuzzing on pull requests. Crashes are uploaded as the run's artifacts, and so is the
+corpus (ClusterFuzzLite's default store without a `storage-repo`), which the next run starts from
+along with the seeds.
 
 ## Differential check against upstream
 

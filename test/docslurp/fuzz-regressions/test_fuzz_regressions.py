@@ -66,7 +66,7 @@ if os.path.isdir(REGRESSIONS):
                 t.check(status != "timeout", "%s %s finishes" % (" ".join(argv[:2]), name))
             if harness in ("scancopy_fuzzer", "pdftotext_layout_fuzzer"):
                 jobs = copy_jobs(pdf)
-                status, _ = run(["pdfregions", "-confine", "off", pdf], jobs)
+                status, _ = run(["pdfregions", "-confine", "off", "-timeout", "60", pdf], jobs)
                 t.check(status != "timeout" and status >= 0, "pdfregions %s exits without a signal" % name, "status %s" % status)
 if cases == 0:
     print("no reproducers in fuzz/regressions")

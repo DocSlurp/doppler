@@ -24,6 +24,9 @@
 extern "C" int LLVMFuzzerInitialize(int * /*argc*/, char ***argv)
 {
     doppler_fuzz::initOnce((*argv)[0]);
+    // pdfregions' own callback: it counts errors, and a page that met one has its SVG jobs
+    // drawn one at a time
+    setErrorCallback(quietErrorCallback);
     // records are written to fd 1
     const int fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
     if (fd < 0 || dup2(fd, 1) < 0) {
@@ -53,7 +56,8 @@ static std::vector<Ref> pageImages(Page *page, size_t max)
     Dict *dict = xobjects.getDict();
     for (int i = 0; i < dict->getLength() && refs.size() < max; ++i) {
         const Object &entry = dict->getValNF(i);
-        if (entry.isRef()) {
+        // what pdfregions' parseRef accepts in a job line
+        if (entry.isRef() && entry.getRefNum() >= 1 && entry.getRefNum() <= 999999999 && entry.getRefGen() >= 0 && entry.getRefGen() <= 65535) {
             refs.push_back(entry.getRef());
         }
     }
@@ -86,13 +90,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         for (const Ref ref : pageImages(doc->getPage(page), 4)) {
             jobs.push_back(Job { "p" + std::to_string(page) + "." + std::to_string(++n), page, 0, 0, 1, 1, Mode::Copy, 0, ref });
         }
-        const double w = doc->getPageMediaWidth(page), h = doc->getPageMediaHeight(page);
-        if ((bits & 1) && std::isfinite(w) && std::isfinite(h)) {
-            jobs.push_back(Job { "p" + std::to_string(page) + ".g1", page, 0, 0, std::min(w, 2000.0), std::min(h, 2000.0), Mode::Raster, 36, Ref::INVALID() });
+        // boxes as parseJob accepts them: finite, x1 > x0, y1 > y0
+        const double w = std::min(doc->getPageMediaWidth(page), 2000.0), h = std::min(doc->getPageMediaHeight(page), 2000.0);
+        if (!(std::isfinite(w) && std::isfinite(h) && w >= 1 && h >= 1)) {
+            continue;
         }
-        if ((bits & 2) && std::isfinite(w) && std::isfinite(h)) {
-            jobs.push_back(Job { "p" + std::to_string(page) + ".g2", page, 0, 0, std::min(w, 2000.0) / 2, std::min(h, 2000.0), Mode::Svg, 0, Ref::INVALID() });
-            jobs.push_back(Job { "p" + std::to_string(page) + ".g3", page, std::min(w, 2000.0) / 2, 0, std::min(w, 2000.0), std::min(h, 2000.0), Mode::Svg, 0, Ref::INVALID() });
+        if (bits & 1) {
+            jobs.push_back(Job { "p" + std::to_string(page) + ".g1", page, 0, 0, w, h, Mode::Raster, 36, Ref::INVALID() });
+        }
+        if (bits & 2) {
+            jobs.push_back(Job { "p" + std::to_string(page) + ".g2", page, 0, 0, w / 2, h, Mode::Svg, 0, Ref::INVALID() });
+            jobs.push_back(Job { "p" + std::to_string(page) + ".g3", page, w / 2, 0, w, h, Mode::Svg, 0, Ref::INVALID() });
         }
     }
     if (jobs.empty()) {

@@ -59,8 +59,8 @@ def main():
                 except subprocess.TimeoutExpired:
                     continue
                 if b"<page" in p.stdout:
-                    # math only with -glyphs; one control byte per run keeps the corpus small
-                    add(p.stdout, (0x02 | 0x04 if i == 2 else (0x00, 0x01 | 0x10)[i % 2],))
+                    # -glyphs output: glyphs on for xhtml_parse (bit 0), --math for convert (bit 1)
+                    add(p.stdout, (0x07 if i == 2 else (0x00, 0x01 | 0x10)[i % 2],))
         print("%d seeds from pdftotext" % (len(seeds) - n), file=sys.stderr)
     for key, data in seeds.items():
         with open(os.path.join(args.outdir, key), "wb") as fh:

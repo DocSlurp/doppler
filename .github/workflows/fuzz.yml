@@ -1,7 +1,8 @@
 # Fuzzing of DocSlurp's own code with ClusterFuzzLite (.clusterfuzzlite/, harnesses in fuzz/ and
 # docslurp/doppler-md/fuzz; see fuzz/README.md). Not on pull requests, to keep CI minutes low:
 # weekly, one AddressSanitizer batch run shared by every harness, and by hand ("Run workflow").
-# Crashes are uploaded as the run's artifacts. Upstream Poppler itself is fuzzed by OSS-Fuzz.
+# Crashes, and the corpus the next run starts from, are kept as Actions artifacts. Upstream
+# Poppler itself is fuzzed by OSS-Fuzz.
 name: fuzz
 
 on:
@@ -18,8 +19,8 @@ concurrency:
   group: fuzz
   cancel-in-progress: false
 
-permissions:
-  contents: read
+# as ClusterFuzzLite's examples: reading the previous runs' corpus artifacts needs actions: read
+permissions: read-all
 
 jobs:
   batch:

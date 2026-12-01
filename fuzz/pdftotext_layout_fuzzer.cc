@@ -6,8 +6,9 @@
 // pdftomarkdown: -bbox-layout -wordmeta -rules (utils/pdftotext.cc printDocBBox and the
 // TextOutputDev additions behind it). The input's last byte picks the other options
 // pdftomarkdown can pass: -compact-layout, -glyphs, -images (and the scan-copy allow-list it
-// runs), -tagged-span-evidence, -recover-fonts and -page-facts-fd at level full. At most the
-// first four pages are written, to /dev/null.
+// runs), -tagged-span-evidence, -recover-fonts, -page-facts-fd at level full and -crop-sizes.
+// The header (document info) is read as main reads it. At most the first four pages are
+// written, to /dev/null.
 //
 // This file is licensed under the GPLv2 or later
 //
@@ -48,6 +49,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     taggedSpanEvidence = (bits & 8) != 0;
     const bool withFacts = (bits & 16) != 0;
     recoverFonts = (bits & 32) != 0;
+    cropSizes = (bits & 64) != 0; // pdftomarkdown --page-info
 
     doppler_fuzz::Input in;
     if (!doppler_fuzz::openInput(data, size, &in)) {
@@ -68,6 +70,20 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     } else {
         pageFacts = nullptr;
         setErrorFormatCallback(nullptr);
+    }
+
+    // the XHTML header, as main writes it (its reads must not rebuild the table)
+    {
+        const XRef::RepairGuard noRepair(doc->getXRef());
+        Object info = doc->getDocInfo();
+        if (info.isDict()) {
+            const UnicodeMap *uMap = globalParams->getTextEncoding();
+            for (const char *key : { "Title", "Subject", "Keywords", "Author", "Creator", "Producer" }) {
+                printInfoString(devNull, info.getDict(), key, "<", ">\n", uMap);
+            }
+            printInfoDate(devNull, info.getDict(), "CreationDate", "<", ">\n");
+            printInfoDate(devNull, info.getDict(), "ModDate", "<", ">\n");
+        }
     }
 
     const int last = std::min(doc->getNumPages(), doppler_fuzz::maxPages);

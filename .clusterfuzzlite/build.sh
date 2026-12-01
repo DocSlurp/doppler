@@ -27,7 +27,8 @@ for h in $HARNESSES; do
     | while read -r lib; do
         if [ ! -e "$OUT/lib/$(basename "$lib")" ]; then cp -L "$lib" "$OUT/lib/"; fi
       done
-  patchelf --set-rpath '$ORIGIN/lib' "$OUT/$h"
+  # DT_RPATH (not RUNPATH): it also applies to the libraries' own dependencies
+  patchelf --force-rpath --set-rpath '$ORIGIN/lib' "$OUT/$h"
 done
 cp "$SRC/doppler/fuzz/pdf.dict" "$OUT/"
 
@@ -37,7 +38,7 @@ cp /usr/share/fonts/truetype/dejavu/*.ttf "$OUT/fonts/"
 cat > "$OUT/fonts/fonts.conf" <<CONF
 <?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
-<fontconfig><dir>$OUT/fonts</dir><cachedir>/tmp/doppler-fuzz-fontconfig</cachedir></fontconfig>
+<fontconfig><dir prefix="relative">.</dir><cachedir>/tmp/doppler-fuzz-fontconfig</cachedir></fontconfig>
 CONF
 
 # seed corpora from the regression tests' generators

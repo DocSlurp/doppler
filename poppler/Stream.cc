@@ -1639,6 +1639,11 @@ void LZWStream::getRawChars(int nChars, int *buffer)
 {
     for (int i = 0; i < nChars; ++i) {
         buffer[i] = doGetRawChar();
+        if (buffer[i] == EOF) {
+            // DocSlurp: EOF is final (until a rewind), as in FlateStream::getRawChars
+            std::fill(buffer + i + 1, buffer + nChars, EOF);
+            return;
+        }
     }
 }
 

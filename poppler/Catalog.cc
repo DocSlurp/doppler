@@ -58,6 +58,8 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <algorithm>
+#include <limits>
 #include "Object.h"
 #include "PDFDoc.h"
 #include "XRef.h"
@@ -293,8 +295,7 @@ bool Catalog::initPageList()
     refPageMap.clear();
     pageTreePages = 0;
     emptySubtrees.clear();
-    subtreeMarks.assign(1, { 0, 0 });
-    pageTreeLoops = 0;
+    subtreeMarks.assign(1, subtreeMark());
     attrsList.push_back(std::make_unique<PageAttrs>(nullptr, obj.getDict()));
     pagesList = new std::vector<Object>();
     pagesList->push_back(std::move(obj));
@@ -365,10 +366,20 @@ bool Catalog::cacheSubTree()
     int kidsIdx = kidsIdxList->back();
     if (kidsIdx >= kidsArray->getLength()) {
         if (!subtreeMarks.empty()) {
-            if (subtreeMarks.back() == std::make_pair(pageTreePages, pageTreeLoops)) {
+            const SubtreeMark mark = subtreeMarks.back();
+            const std::size_t depth = subtreeMarks.size() - 1;
+            subtreeMarks.pop_back();
+            const SubtreeMark now = subtreeMark();
+            if (mark.pages == pageTreePages && mark.loopDepth >= depth && mark.generation == now.generation && mark.suppressedRepairs == now.suppressedRepairs && !xref->isRepairSuppressed()) {
+                if (emptySubtreesGeneration != now.generation) {
+                    emptySubtrees.clear();
+                    emptySubtreesGeneration = now.generation;
+                }
                 emptySubtrees.insert(pagesRefList->back());
             }
-            subtreeMarks.pop_back();
+            if (!subtreeMarks.empty()) {
+                subtreeMarks.back().loopDepth = std::min(subtreeMarks.back().loopDepth, mark.loopDepth);
+            }
         }
         pagesList->pop_back();
         pagesRefList->pop_back();
@@ -387,20 +398,23 @@ bool Catalog::cacheSubTree()
     }
 
     bool loop = false;
-    ;
+    std::size_t loopDepth = 0;
     for (const Ref &pageRef : *pagesRefList) {
         if (pageRef.num == kidRef.getRefNum()) {
             loop = true;
             break;
         }
+        ++loopDepth;
     }
     if (loop) {
         error(errSyntaxError, -1, "Loop in Pages tree");
-        ++pageTreeLoops;
+        if (!subtreeMarks.empty()) {
+            subtreeMarks.back().loopDepth = std::min(subtreeMarks.back().loopDepth, loopDepth);
+        }
         kidsIdxList->back()++;
         return true;
     }
-    if (emptySubtrees.contains(kidRef.getRef())) {
+    if (emptySubtreesGeneration == xref->getGeneration() && emptySubtrees.contains(kidRef.getRef())) {
         kidsIdxList->back()++;
         return true;
     }
@@ -436,13 +450,18 @@ bool Catalog::cacheSubTree()
         pagesRefList->push_back(kidRef.getRef());
         pagesList->push_back(std::move(kid));
         kidsIdxList->push_back(0);
-        subtreeMarks.emplace_back(pageTreePages, pageTreeLoops);
+        subtreeMarks.push_back(subtreeMark());
     } else {
         error(errSyntaxError, -1, "Kid object (page {0:uld}) is wrong type ({1:s})", pageTreePages + 1, kid.getTypeName());
         kidsIdxList->back()++;
     }
 
     return true;
+}
+
+Catalog::SubtreeMark Catalog::subtreeMark() const
+{
+    return { pageTreePages, std::numeric_limits<std::size_t>::max(), xref->getGeneration(), xref->getSuppressedRepairs() };
 }
 
 int Catalog::findPage(const Ref pageRef)

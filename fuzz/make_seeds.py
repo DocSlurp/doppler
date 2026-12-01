@@ -200,11 +200,17 @@ done
 case " $* " in
   *" -recover-fonts "*) for a in "$@"; do [ -f "$a" ] && cp "$a" "%(fonts)s/$(cksum < "$a" | tr ' ' _)" 2>/dev/null; done ;;
 esac
-case " $* " in
-  *" - "*|*" -")
-    tmp=$(mktemp) && cat > "$tmp" && cp "$tmp" "%(dir)s/stdin_$(cksum < "$tmp" | tr ' ' _)"
-    exec "%(real)s" "$@" < "$tmp" ;;
-esac
+# pdfpagefacts reads the PDF from stdin when its file is "-" (for pdftotext "-" is the output)
+if [ "%(util)s" = pdfpagefacts ]; then
+  case " $* " in
+    *" - ")
+      tmp="%(dir)s/stdin.$$"
+      cat > "$tmp"
+      saved="%(dir)s/stdin_$(cksum < "$tmp" | tr ' ' _)"
+      mv "$tmp" "$saved"
+      exec "%(real)s" "$@" < "$saved" ;;
+  esac
+fi
 exec "%(real)s" "$@"
 """
 
@@ -232,7 +238,7 @@ def from_tests(bindir, scratch, timeout):
     env = dict(os.environ, DOCSLURP_TESTLIB_DIR=TESTS, PAGE_FACTS_FUZZ_CASES="16")
     for script in sorted(scripts):
         try:
-            subprocess.run([sys.executable, "-I", script, "--bindir", wrap], env=env, cwd=scratch, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+            subprocess.run([sys.executable, "-I", script, "--bindir", wrap], env=env, cwd=scratch, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
             print("ran %s" % os.path.relpath(script, TESTS), file=sys.stderr)
         except subprocess.TimeoutExpired:
             print("timed out %s (kept what it saved)" % os.path.relpath(script, TESTS), file=sys.stderr)

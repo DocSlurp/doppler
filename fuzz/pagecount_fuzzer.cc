@@ -52,12 +52,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             return 0;
         }
     }
+    // as pdfpagecount: a walk that spent the object stream budget or failed a replay is a limit
+    // or malformed exit, whatever it counted
+    if (xref->objectStreamMemberBudgetExceeded() || xref->pageCountObjectStreamReplayFailed()) {
+        return 0;
+    }
     if (result.walk == Walk::Ok) {
         if (result.count == 0) {
             abort(); // a count is never zero (pdfpagecount reports that as malformed)
         }
         const Result again = countPages(xref, fuzzMaxPages, fuzzMaxDepth);
-        if (!reconstructed && (again.walk != result.walk || again.count != result.count)) {
+        if (!reconstructed && !xref->objectStreamMemberBudgetExceeded() && !xref->pageCountObjectStreamReplayFailed() && (again.walk != result.walk || again.count != result.count)) {
             abort(); // the walk is a function of the table
         }
     }

@@ -18,8 +18,10 @@ every PDF into one of:
   status        different exit statuses (one failed or timed out, the other did not)
   both-failed   both exit non-zero, or both time out
 A summary goes to stdout and a TSV (file, class, statuses, sizes) to --out/report.tsv.
+A side that dies by a signal or prints a sanitizer report (an ASan/UBSan build) has the status
+"crash" and is listed at the end; a fork crash makes the exit status 1.
 Differences are not failures in themselves: the fork changes text extraction on purpose (see
-DOCSLURP.md); the report is for reviewing them. A crash (a signal) on either side is flagged.
+DOCSLURP.md); the report is for reviewing them.
 """
 
 import argparse
@@ -68,13 +70,19 @@ def build_upstream(dest, jobs):
     print(os.path.join(build, "utils", "pdftotext"))
 
 
+SANITIZER_REPORTS = (b"ERROR: AddressSanitizer", b"ERROR: LeakSanitizer", b"runtime error:")
+
+
 def run(binary, pdf, pages, timeout):
+    """(status, stdout); status is "crash" for a signal or a sanitizer report."""
     cmd = [binary, "-q"] + (["-l", str(pages)] if pages else []) + [pdf, "-"]
     try:
-        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
-        return p.returncode, p.stdout
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "timeout", b""
+    if p.returncode < 0 or any(r in p.stderr for r in SANITIZER_REPORTS):
+        return "crash", p.stdout
+    return p.returncode, p.stdout
 
 
 def compare(args):
@@ -90,17 +98,17 @@ def compare(args):
         for path in files:
             fs, fo = run(args.fork, path, args.pages, args.timeout)
             us, uo = run(args.upstream, path, args.pages, args.timeout)
-            if fs == us and fo == uo:
+            if fs != 0 and us != 0 and (fs == "timeout") == (us == "timeout"):
+                cls = "both-failed"
+            elif fs == us and fo == uo:
                 cls = "same"
             elif fs == 0 and us == 0:
                 cls = "differs"
-            elif fs != 0 and us != 0 and (fs == "timeout") == (us == "timeout"):
-                cls = "both-failed"
             else:
                 cls = "status"
             for who, st in (("fork", fs), ("upstream", us)):
-                if isinstance(st, int) and st < 0:
-                    crashes.append((who, path, -st))
+                if st == "crash":
+                    crashes.append((who, path))
             counts[cls] = counts.get(cls, 0) + 1
             rel = os.path.relpath(path, args.corpus)
             report.write("%s\t%s\t%s\t%s\t%d\t%d\n" % (rel, cls, fs, us, len(fo), len(uo)))
@@ -109,10 +117,10 @@ def compare(args):
                 with open(os.path.join(args.out, rel.replace(os.sep, "__") + ".diff"), "w") as f:
                     f.writelines(diff)
     print("%d PDFs: %s" % (len(files), ", ".join("%s %d" % kv for kv in sorted(counts.items()))))
-    for who, path, sig in crashes:
-        print("CRASH: %s pdftotext died with signal %d on %s" % (who, sig, path))
+    for who, path in crashes:
+        print("CRASH: %s pdftotext died by a signal or a sanitizer report on %s" % (who, path))
     print("report: %s" % os.path.join(args.out, "report.tsv"))
-    return 1 if any(who == "fork" for who, _, _ in crashes) else 0
+    return 1 if any(who == "fork" for who, _ in crashes) else 0
 
 
 def main():
