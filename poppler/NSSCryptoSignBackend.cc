@@ -22,6 +22,7 @@
 // Copyright 2023 Ingo Klöcker <kloecker@kde.org>
 // Copyright 2025, 2026 Juraj Šarinay <juraj@sarinay.com>
 // Copyright 2026 Sune Stolborg Vuorela <sune@vuorela.dk>, work sponsored by the Direction Interministérielle du Numérique
+// Copyright 2026 John Cater <katre@henchmonkey.org>
 //
 //========================================================================
 
@@ -34,6 +35,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <optional>
 #include <span>
 #include <vector>
@@ -1060,6 +1062,9 @@ SignatureValidationStatus NSSSignatureVerification::validateSignature()
         }
 
         auto innerHashContext = HashContext::create(innerHashAlgorithm);
+        if (!innerHashContext) {
+            return SIGNATURE_GENERIC_ERROR;
+        }
         innerHashContext->updateHash(content_info_data->data, content_info_data->len);
         digest_buffer = innerHashContext->endHash();
         digest.data = digest_buffer.data();

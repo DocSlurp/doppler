@@ -29,6 +29,7 @@
 // Copyright (C) 2018 Adam Reichold <adam.reichold@t-online.de>
 // Copyright (C) 2025 g10 Code GmbH, Author: Sune Stolborg Vuorela <sune@vuorela.dk>
 // Copyright (C) 2025 Arnav V <arnav0872@gmail.com>
+// Copyright (C) 2026 Marek Kasik <mkasik@redhat.com>
 //
 // To see a description of the changes please see the Changelog file that
 // came with your tarball or type make ChangeLog if you are building from git
@@ -84,13 +85,17 @@ QPainterOutputDevType3Font::QPainterOutputDevType3Font(PDFDoc *doc, const std::s
     const char *name;
     const Dict *charProcs = font->getCharProcs();
 
-    // Storage for the rendered glyphs
-    glyphs.resize(charProcs->getLength());
-
     // Compute the code-to-GID map
     const std::array<const char *, 256> &enc = font->getEncoding();
 
     codeToGID.resize(256);
+
+    if (!charProcs) {
+        return;
+    }
+
+    // Storage for the rendered glyphs
+    glyphs.resize(charProcs->getLength());
 
     for (int i = 0; i < 256; ++i) {
         codeToGID[i] = 0;
@@ -106,6 +111,12 @@ QPainterOutputDevType3Font::QPainterOutputDevType3Font(PDFDoc *doc, const std::s
 
 const QPicture &QPainterOutputDevType3Font::getGlyph(int gid) const
 {
+    static const QPicture emptyGlyph;
+
+    if (gid >= static_cast<int>(glyphs.size())) {
+        return emptyGlyph;
+    }
+
     if (!glyphs[gid]) {
 
         // Glyph has not been rendered before: render it now
@@ -131,6 +142,9 @@ const QPicture &QPainterOutputDevType3Font::getGlyph(int gid) const
         output_dev->startPage(1, gfx->getState(), gfx->getXRef());
 
         const Dict *charProcs = m_font->getCharProcs();
+        if (!charProcs) {
+            return emptyGlyph;
+        }
         Object charProc = charProcs->getVal(gid);
         gfx->display(&charProc);
 
@@ -477,6 +491,10 @@ void QPainterOutputDev::updateFont(GfxState *state)
             qDebug() << "Font location not found!";
             return;
         }
+    }
+
+    if (!m_rawFont) {
+        return;
     }
 
     if (!m_rawFont->isValid()) {
@@ -835,6 +853,9 @@ void QPainterOutputDev::drawChar(GfxState *state, double x, double y, double /*d
 
     GfxFontType fontType = gfxFont->getType();
     if (fontType == fontType3) {
+        if (!m_currentType3Font) {
+            return;
+        }
 
         /////////////////////////////////////////////////////////////////////
         //  Draw the QPicture that contains the glyph onto the page
@@ -952,6 +973,11 @@ void QPainterOutputDev::drawImageMask(GfxState * /*state*/, Object * /*ref*/, St
 
     // TODO: Would using QImage::Format_Mono be more efficient here?
     QImage image(width, height, QImage::Format_ARGB32);
+    if (image.isNull()) {
+        error(errSyntaxWarning, -1, "Failed to allocate ImageMask");
+        imgStr->close();
+        return;
+    }
     auto *data = reinterpret_cast<unsigned int *>(image.bits());
     int stride = image.bytesPerLine() / 4;
 
@@ -997,6 +1023,11 @@ void QPainterOutputDev::drawImage(GfxState * /*state*/, Object * /*ref*/, Stream
     }
 
     image = QImage(width, height, QImage::Format_ARGB32);
+    if (image.isNull()) {
+        error(errSyntaxWarning, -1, "Failed to allocate Image");
+        imgStr->close();
+        return;
+    }
     data = reinterpret_cast<unsigned int *>(image.bits());
     stride = image.bytesPerLine() / 4;
     for (y = 0; y < height; y++) {
@@ -1061,6 +1092,10 @@ void QPainterOutputDev::drawSoftMaskedImage(GfxState *state, Object *ref, Stream
     }
 
     QImage image(width, height, QImage::Format_ARGB32);
+    if (image.isNull()) {
+        error(errSyntaxWarning, -1, "Failed to allocate SoftMaskedImage");
+        return;
+    }
     auto *data = reinterpret_cast<unsigned int *>(image.bits());
     int stride = image.bytesPerLine() / 4;
 

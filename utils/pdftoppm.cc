@@ -117,6 +117,7 @@ static GfxLCMSProfilePtr defaultcmykprofile;
 static char sep[2] = "-";
 static bool forceNum = false;
 static bool png = false;
+static char pngCompressionStr[3] = "";
 static bool jpeg = false;
 static bool jpegcmyk = false;
 static bool tiff = false;
@@ -182,6 +183,7 @@ static const ArgDesc argDesc[] = { { .arg = "-f", .kind = argInt, .val = &firstP
 #if ENABLE_LIBPNG
                                    { .arg = "-png", .kind = argFlag, .val = &png, .size = 0, .usage = "generate a PNG file" },
                                    { .arg = "-pngopt", .kind = argGooString, .val = &pngOpt, .size = 0, .usage = "png options, with format compression=<0-9> (default 6)" },
+                                   { .arg = "-pngcompression", .kind = argString, .val = pngCompressionStr, .size = sizeof(pngCompressionStr), .usage = "set PNG compression level from 0 to 9 (default is 6)" },
 #endif
 #if ENABLE_LIBJPEG
                                    { .arg = "-jpeg", .kind = argFlag, .val = &jpeg, .size = 0, .usage = "generate a JPEG file" },
@@ -442,6 +444,13 @@ int main(int argc, char *argv[])
             return 0;
         }
         return kOtherError;
+    }
+    if (pngCompressionStr[0]) {
+        if (pngCompressionStr[0] < '0' || pngCompressionStr[0] > '9' || pngCompressionStr[1] != '\0') {
+            fprintf(stderr, "Bad '-pngcompression' value. Expected a single digit from 0 to 9.\n");
+            return kOtherError;
+        }
+        pngCompression = pngCompressionStr[0] - '0';
     }
     if (argc > 1) {
         fileName = new GooString(argv[1]);

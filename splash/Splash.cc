@@ -22,7 +22,7 @@
 // Copyright (C) 2018, 2019, 2025, 2026 Stefan Brüns <stefan.bruens@rwth-aachen.de>
 // Copyright (C) 2018 Adam Reichold <adam.reichold@t-online.de>
 // Copyright (C) 2019, 2020 Oliver Sander <oliver.sander@tu-dresden.de>
-// Copyright (C) 2019 Marek Kasik <mkasik@redhat.com>
+// Copyright (C) 2019, 2026 Marek Kasik <mkasik@redhat.com>
 // Copyright (C) 2020 Tobias Deiminger <haxtibal@posteo.de>
 // Copyright (C) 2021, 2024 Even Rouault <even.rouault@spatialys.com>
 // Copyright (C) 2026 Taufeeque Sifat <entity069@protonmail.com>
@@ -37,11 +37,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <climits>
+#include <cstdint>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include "goo/gmem.h"
-#include "goo/GooLikely.h"
 #include "poppler/GfxState.h"
 #include "poppler/Error.h"
 #include "SplashErrorCodes.h"
@@ -87,6 +88,14 @@ static inline unsigned char div255(int x)
 static inline unsigned char clip255(int x)
 {
     return x < 0 ? 0 : x > 255 ? 255 : x;
+}
+
+static bool isTriangleDegenerateOrCalculationOverflow(const int x[3], const int y[3])
+{
+    int x02diff, y12diff, x12diff, y02diff;
+    int x02diffY12diff, x12diffY02diff;
+    return checkedSubtraction(x[0], x[2], &x02diff) || checkedSubtraction(y[1], y[2], &y12diff) || checkedSubtraction(x[1], x[2], &x12diff) || checkedSubtraction(y[0], y[2], &y02diff) || checkedMultiply(x02diff, y12diff, &x02diffY12diff)
+            || checkedMultiply(x12diff, y02diff, &x12diffY02diff) || x02diffY12diff == x12diffY02diff;
 }
 
 template<typename T>
@@ -1350,7 +1359,7 @@ inline void Splash::pipeIncX(SplashPipe *pipe)
 
 inline void Splash::drawPixel(SplashPipe *pipe, int x, int y, bool noClip)
 {
-    if (unlikely(y < 0)) {
+    if (y < 0) [[unlikely]] {
         return;
     }
 
@@ -2231,7 +2240,7 @@ std::unique_ptr<SplashPath> Splash::makeDashedPath(const SplashPath &path)
             lineDashStartPhase -= state->lineDash[lineDashStartIdx];
             ++lineDashStartIdx;
         }
-        if (unlikely(lineDashStartIdx == state->lineDash.size())) {
+        if (lineDashStartIdx == state->lineDash.size()) [[unlikely]] {
             return std::make_unique<SplashPath>();
         }
     }
@@ -2750,11 +2759,6 @@ void Splash::fillGlyph2(int x0, int y0, SplashGlyphBitmap *glyph, bool noClip)
 
 SplashError Splash::fillImageMask(SplashImageMaskSource src, void *srcData, int w, int h, const std::array<double, 6> &mat, bool glyphMode)
 {
-    SplashClipResult clipRes;
-    bool minorAxisZero;
-    int x0, y0, x1, y1, scaledWidth, scaledHeight;
-    int yp;
-
     if (debugMode) {
         printf("fillImageMask: w=%d h=%d mat=[%.2f %.2f %.2f %.2f %.2f %.2f]\n", w, h, mat[0], mat[1], mat[2], mat[3], mat[4], mat[5]);
     }
@@ -2768,27 +2772,25 @@ SplashError Splash::fillImageMask(SplashImageMaskSource src, void *srcData, int 
         return SplashError::SingularMatrix;
     }
 
-    minorAxisZero = mat[1] == 0 && mat[2] == 0;
+    const bool minorAxisZero = mat[1] == 0 && mat[2] == 0;
 
     // scaling only
     if (mat[0] > 0 && minorAxisZero && mat[3] > 0) {
-        x0 = imgCoordMungeLowerC(mat[4], glyphMode);
-        y0 = imgCoordMungeLowerC(mat[5], glyphMode);
-        x1 = imgCoordMungeUpperC(mat[0] + mat[4], glyphMode);
-        y1 = imgCoordMungeUpperC(mat[3] + mat[5], glyphMode);
+        const int x0 = imgCoordMungeLowerC(mat[4], glyphMode);
+        const int y0 = imgCoordMungeLowerC(mat[5], glyphMode);
+        const int x1Unadjusted = imgCoordMungeUpperC(mat[0] + mat[4], glyphMode);
+        const int y1Unadjusted = imgCoordMungeUpperC(mat[3] + mat[5], glyphMode);
         // make sure narrow images cover at least one pixel
-        if (x0 == x1) {
-            ++x1;
-        }
-        if (y0 == y1) {
-            ++y1;
-        }
-        clipRes = state->clip->testRect(x0, y0, x1 - 1, y1 - 1);
+        const int x1 = x0 == x1Unadjusted ? x1Unadjusted + 1 : x1Unadjusted;
+        const int y1 = y0 == y1Unadjusted ? y1Unadjusted + 1 : y1Unadjusted;
+        const SplashClipResult clipRes = state->clip->testRect(x0, y0, x1 - 1, y1 - 1);
         opClipRes = clipRes;
         if (clipRes != splashClipAllOutside) {
-            scaledWidth = x1 - x0;
-            scaledHeight = y1 - y0;
-            yp = h / scaledHeight;
+            int scaledWidth, scaledHeight;
+            if (checkedSubtraction(x1, x0, &scaledWidth) || checkedSubtraction(y1, y0, &scaledHeight)) {
+                return SplashError::BadArg;
+            }
+            const int yp = h / scaledHeight;
             if (yp < 0 || yp > INT_MAX - 1) {
                 return SplashError::BadArg;
             }
@@ -2798,23 +2800,21 @@ SplashError Splash::fillImageMask(SplashImageMaskSource src, void *srcData, int 
 
         // scaling plus vertical flip
     } else if (mat[0] > 0 && minorAxisZero && mat[3] < 0) {
-        x0 = imgCoordMungeLowerC(mat[4], glyphMode);
-        y0 = imgCoordMungeLowerC(mat[3] + mat[5], glyphMode);
-        x1 = imgCoordMungeUpperC(mat[0] + mat[4], glyphMode);
-        y1 = imgCoordMungeUpperC(mat[5], glyphMode);
+        const int x0 = imgCoordMungeLowerC(mat[4], glyphMode);
+        const int y0 = imgCoordMungeLowerC(mat[3] + mat[5], glyphMode);
+        const int x1Unadjusted = imgCoordMungeUpperC(mat[0] + mat[4], glyphMode);
+        const int y1Unadjusted = imgCoordMungeUpperC(mat[5], glyphMode);
         // make sure narrow images cover at least one pixel
-        if (x0 == x1) {
-            ++x1;
-        }
-        if (y0 == y1) {
-            ++y1;
-        }
-        clipRes = state->clip->testRect(x0, y0, x1 - 1, y1 - 1);
+        const int x1 = x0 == x1Unadjusted ? x1Unadjusted + 1 : x1Unadjusted;
+        const int y1 = y0 == y1Unadjusted ? y1Unadjusted + 1 : y1Unadjusted;
+        const SplashClipResult clipRes = state->clip->testRect(x0, y0, x1 - 1, y1 - 1);
         opClipRes = clipRes;
         if (clipRes != splashClipAllOutside) {
-            scaledWidth = x1 - x0;
-            scaledHeight = y1 - y0;
-            yp = h / scaledHeight;
+            int scaledWidth, scaledHeight;
+            if (checkedSubtraction(x1, x0, &scaledWidth) || checkedSubtraction(y1, y0, &scaledHeight)) {
+                return SplashError::BadArg;
+            }
+            const int yp = h / scaledHeight;
             if (yp < 0 || yp > INT_MAX - 1) {
                 return SplashError::BadArg;
             }
@@ -2835,27 +2835,18 @@ void Splash::arbitraryTransformMask(SplashImageMaskSource src, void *srcData, in
 {
     SplashClipResult clipRes, clipRes2;
     SplashPipe pipe;
-    int scaledWidth, scaledHeight, t0, t1;
-    double r00, r01, r10, r11, det, ir00, ir01, ir10, ir11;
-    double vx[4], vy[4];
+    int scaledWidth, scaledHeight;
     int xMin, yMin, xMax, yMax;
     ImageSection section[3];
     int nSections;
-    int y, xa, xb, x, i, xx, yy;
 
     // compute the four vertices of the target quadrilateral
-    vx[0] = mat[4];
-    vy[0] = mat[5];
-    vx[1] = mat[2] + mat[4];
-    vy[1] = mat[3] + mat[5];
-    vx[2] = mat[0] + mat[2] + mat[4];
-    vy[2] = mat[1] + mat[3] + mat[5];
-    vx[3] = mat[0] + mat[4];
-    vy[3] = mat[1] + mat[5];
+    const double vx[4] = { mat[4], mat[2] + mat[4], mat[0] + mat[2] + mat[4], mat[0] + mat[4] };
+    const double vy[4] = { mat[5], mat[3] + mat[5], mat[1] + mat[3] + mat[5], mat[1] + mat[5] };
 
     // make sure vx/vy fit in integers since we're transforming them to in the next lines
-    for (i = 0; i < 4; ++i) {
-        if (unlikely(vx[i] < INT_MIN || vx[i] > INT_MAX || vy[i] < INT_MIN || vy[i] > INT_MAX)) {
+    for (int i = 0; i < 4; ++i) {
+        if (vx[i] < INT_MIN || vx[i] > INT_MAX || vy[i] < INT_MIN || vy[i] > INT_MAX) [[unlikely]] {
             error(errInternal, -1, "arbitraryTransformMask vertices values don't fit in an integer");
             return;
         }
@@ -2866,8 +2857,8 @@ void Splash::arbitraryTransformMask(SplashImageMaskSource src, void *srcData, in
     xMax = imgCoordMungeUpperC(vx[0], glyphMode);
     yMin = imgCoordMungeLowerC(vy[0], glyphMode);
     yMax = imgCoordMungeUpperC(vy[0], glyphMode);
-    for (i = 1; i < 4; ++i) {
-        t0 = imgCoordMungeLowerC(vx[i], glyphMode);
+    for (int i = 1; i < 4; ++i) {
+        int t0 = imgCoordMungeLowerC(vx[i], glyphMode);
         if (t0 < xMin) {
             xMin = t0;
         }
@@ -2875,7 +2866,7 @@ void Splash::arbitraryTransformMask(SplashImageMaskSource src, void *srcData, in
         if (t0 > xMax) {
             xMax = t0;
         }
-        t1 = imgCoordMungeLowerC(vy[i], glyphMode);
+        int t1 = imgCoordMungeLowerC(vy[i], glyphMode);
         if (t1 < yMin) {
             yMin = t1;
         }
@@ -2891,28 +2882,39 @@ void Splash::arbitraryTransformMask(SplashImageMaskSource src, void *srcData, in
     }
 
     // compute the scale factors
+    int64_t t0, t1;
     if (mat[0] >= 0) {
-        t0 = imgCoordMungeUpperC(mat[0] + mat[4], glyphMode) - imgCoordMungeLowerC(mat[4], glyphMode);
+        t0 = static_cast<int64_t>(imgCoordMungeUpperC(mat[0] + mat[4], glyphMode)) - imgCoordMungeLowerC(mat[4], glyphMode);
     } else {
-        t0 = imgCoordMungeUpperC(mat[4], glyphMode) - imgCoordMungeLowerC(mat[0] + mat[4], glyphMode);
+        t0 = static_cast<int64_t>(imgCoordMungeUpperC(mat[4], glyphMode)) - imgCoordMungeLowerC(mat[0] + mat[4], glyphMode);
     }
     if (mat[1] >= 0) {
-        t1 = imgCoordMungeUpperC(mat[1] + mat[5], glyphMode) - imgCoordMungeLowerC(mat[5], glyphMode);
+        t1 = static_cast<int64_t>(imgCoordMungeUpperC(mat[1] + mat[5], glyphMode)) - imgCoordMungeLowerC(mat[5], glyphMode);
     } else {
-        t1 = imgCoordMungeUpperC(mat[5], glyphMode) - imgCoordMungeLowerC(mat[1] + mat[5], glyphMode);
+        t1 = static_cast<int64_t>(imgCoordMungeUpperC(mat[5], glyphMode)) - imgCoordMungeLowerC(mat[1] + mat[5], glyphMode);
     }
-    scaledWidth = t0 > t1 ? t0 : t1;
+    const int64_t scaledWidth64 = std::max(t0, t1);
+    if (scaledWidth64 > std::numeric_limits<int>::max()) [[unlikely]] {
+        error(errInternal, -1, "arbitraryTransformMask scale width exceeds integer range");
+        return;
+    }
+    scaledWidth = static_cast<int>(scaledWidth64);
     if (mat[2] >= 0) {
-        t0 = imgCoordMungeUpperC(mat[2] + mat[4], glyphMode) - imgCoordMungeLowerC(mat[4], glyphMode);
+        t0 = static_cast<int64_t>(imgCoordMungeUpperC(mat[2] + mat[4], glyphMode)) - imgCoordMungeLowerC(mat[4], glyphMode);
     } else {
-        t0 = imgCoordMungeUpperC(mat[4], glyphMode) - imgCoordMungeLowerC(mat[2] + mat[4], glyphMode);
+        t0 = static_cast<int64_t>(imgCoordMungeUpperC(mat[4], glyphMode)) - imgCoordMungeLowerC(mat[2] + mat[4], glyphMode);
     }
     if (mat[3] >= 0) {
-        t1 = imgCoordMungeUpperC(mat[3] + mat[5], glyphMode) - imgCoordMungeLowerC(mat[5], glyphMode);
+        t1 = static_cast<int64_t>(imgCoordMungeUpperC(mat[3] + mat[5], glyphMode)) - imgCoordMungeLowerC(mat[5], glyphMode);
     } else {
-        t1 = imgCoordMungeUpperC(mat[5], glyphMode) - imgCoordMungeLowerC(mat[3] + mat[5], glyphMode);
+        t1 = static_cast<int64_t>(imgCoordMungeUpperC(mat[5], glyphMode)) - imgCoordMungeLowerC(mat[3] + mat[5], glyphMode);
     }
-    scaledHeight = t0 > t1 ? t0 : t1;
+    const int64_t scaledHeight64 = std::max(t0, t1);
+    if (scaledHeight64 > std::numeric_limits<int>::max()) [[unlikely]] {
+        error(errInternal, -1, "arbitraryTransformMask scale height exceeds integer range");
+        return;
+    }
+    scaledHeight = static_cast<int>(scaledHeight64);
     if (scaledWidth == 0) {
         scaledWidth = 1;
     }
@@ -2921,19 +2923,19 @@ void Splash::arbitraryTransformMask(SplashImageMaskSource src, void *srcData, in
     }
 
     // compute the inverse transform (after scaling) matrix
-    r00 = mat[0] / scaledWidth;
-    r01 = mat[1] / scaledWidth;
-    r10 = mat[2] / scaledHeight;
-    r11 = mat[3] / scaledHeight;
-    det = r00 * r11 - r01 * r10;
+    const double r00 = mat[0] / scaledWidth;
+    const double r01 = mat[1] / scaledWidth;
+    const double r10 = mat[2] / scaledHeight;
+    const double r11 = mat[3] / scaledHeight;
+    const double det = r00 * r11 - r01 * r10;
     if (splashAbs(det) < 1e-6) {
         // this should be caught by the singular matrix check in fillImageMask
         return;
     }
-    ir00 = r11 / det;
-    ir01 = -r01 / det;
-    ir10 = -r10 / det;
-    ir11 = r00 / det;
+    const double ir00 = r11 / det;
+    const double ir01 = -r01 / det;
+    const double ir10 = -r10 / det;
+    const double ir11 = r00 / det;
 
     // scale the input image
     const std::unique_ptr<SplashBitmap> scaledMask = scaleMask(src, srcData, srcWidth, srcHeight, scaledWidth, scaledHeight);
@@ -2943,74 +2945,74 @@ void Splash::arbitraryTransformMask(SplashImageMaskSource src, void *srcData, in
     }
 
     // construct the three sections
-    i = (vy[2] <= vy[3]) ? 2 : 3;
-    if (vy[1] <= vy[i]) {
-        i = 1;
+    int vertexIndex = (vy[2] <= vy[3]) ? 2 : 3;
+    if (vy[1] <= vy[vertexIndex]) {
+        vertexIndex = 1;
     }
-    if (vy[0] < vy[i] || (i != 3 && vy[0] == vy[i])) {
-        i = 0;
+    if (vy[0] < vy[vertexIndex] || (vertexIndex != 3 && vy[0] == vy[vertexIndex])) {
+        vertexIndex = 0;
     }
-    if (vy[i] == vy[(i + 1) & 3]) {
-        section[0].y0 = imgCoordMungeLowerC(vy[i], glyphMode);
-        section[0].y1 = imgCoordMungeUpperC(vy[(i + 2) & 3], glyphMode) - 1;
-        if (vx[i] < vx[(i + 1) & 3]) {
-            section[0].ia0 = i;
-            section[0].ia1 = (i + 3) & 3;
-            section[0].ib0 = (i + 1) & 3;
-            section[0].ib1 = (i + 2) & 3;
+    if (vy[vertexIndex] == vy[(vertexIndex + 1) & 3]) {
+        section[0].y0 = imgCoordMungeLowerC(vy[vertexIndex], glyphMode);
+        section[0].y1 = imgCoordMungeUpperC(vy[(vertexIndex + 2) & 3], glyphMode) - 1;
+        if (vx[vertexIndex] < vx[(vertexIndex + 1) & 3]) {
+            section[0].ia0 = vertexIndex;
+            section[0].ia1 = (vertexIndex + 3) & 3;
+            section[0].ib0 = (vertexIndex + 1) & 3;
+            section[0].ib1 = (vertexIndex + 2) & 3;
         } else {
-            section[0].ia0 = (i + 1) & 3;
-            section[0].ia1 = (i + 2) & 3;
-            section[0].ib0 = i;
-            section[0].ib1 = (i + 3) & 3;
+            section[0].ia0 = (vertexIndex + 1) & 3;
+            section[0].ia1 = (vertexIndex + 2) & 3;
+            section[0].ib0 = vertexIndex;
+            section[0].ib1 = (vertexIndex + 3) & 3;
         }
         nSections = 1;
     } else {
-        section[0].y0 = imgCoordMungeLowerC(vy[i], glyphMode);
-        section[2].y1 = imgCoordMungeUpperC(vy[(i + 2) & 3], glyphMode) - 1;
-        section[0].ia0 = section[0].ib0 = i;
-        section[2].ia1 = section[2].ib1 = (i + 2) & 3;
-        if (vx[(i + 1) & 3] < vx[(i + 3) & 3]) {
-            section[0].ia1 = section[2].ia0 = (i + 1) & 3;
-            section[0].ib1 = section[2].ib0 = (i + 3) & 3;
+        section[0].y0 = imgCoordMungeLowerC(vy[vertexIndex], glyphMode);
+        section[2].y1 = imgCoordMungeUpperC(vy[(vertexIndex + 2) & 3], glyphMode) - 1;
+        section[0].ia0 = section[0].ib0 = vertexIndex;
+        section[2].ia1 = section[2].ib1 = (vertexIndex + 2) & 3;
+        if (vx[(vertexIndex + 1) & 3] < vx[(vertexIndex + 3) & 3]) {
+            section[0].ia1 = section[2].ia0 = (vertexIndex + 1) & 3;
+            section[0].ib1 = section[2].ib0 = (vertexIndex + 3) & 3;
         } else {
-            section[0].ia1 = section[2].ia0 = (i + 3) & 3;
-            section[0].ib1 = section[2].ib0 = (i + 1) & 3;
+            section[0].ia1 = section[2].ia0 = (vertexIndex + 3) & 3;
+            section[0].ib1 = section[2].ib0 = (vertexIndex + 1) & 3;
         }
-        if (vy[(i + 1) & 3] < vy[(i + 3) & 3]) {
-            section[1].y0 = imgCoordMungeLowerC(vy[(i + 1) & 3], glyphMode);
-            section[2].y0 = imgCoordMungeUpperC(vy[(i + 3) & 3], glyphMode);
-            if (vx[(i + 1) & 3] < vx[(i + 3) & 3]) {
-                section[1].ia0 = (i + 1) & 3;
-                section[1].ia1 = (i + 2) & 3;
-                section[1].ib0 = i;
-                section[1].ib1 = (i + 3) & 3;
+        if (vy[(vertexIndex + 1) & 3] < vy[(vertexIndex + 3) & 3]) {
+            section[1].y0 = imgCoordMungeLowerC(vy[(vertexIndex + 1) & 3], glyphMode);
+            section[2].y0 = imgCoordMungeUpperC(vy[(vertexIndex + 3) & 3], glyphMode);
+            if (vx[(vertexIndex + 1) & 3] < vx[(vertexIndex + 3) & 3]) {
+                section[1].ia0 = (vertexIndex + 1) & 3;
+                section[1].ia1 = (vertexIndex + 2) & 3;
+                section[1].ib0 = vertexIndex;
+                section[1].ib1 = (vertexIndex + 3) & 3;
             } else {
-                section[1].ia0 = i;
-                section[1].ia1 = (i + 3) & 3;
-                section[1].ib0 = (i + 1) & 3;
-                section[1].ib1 = (i + 2) & 3;
+                section[1].ia0 = vertexIndex;
+                section[1].ia1 = (vertexIndex + 3) & 3;
+                section[1].ib0 = (vertexIndex + 1) & 3;
+                section[1].ib1 = (vertexIndex + 2) & 3;
             }
         } else {
-            section[1].y0 = imgCoordMungeLowerC(vy[(i + 3) & 3], glyphMode);
-            section[2].y0 = imgCoordMungeUpperC(vy[(i + 1) & 3], glyphMode);
-            if (vx[(i + 1) & 3] < vx[(i + 3) & 3]) {
-                section[1].ia0 = i;
-                section[1].ia1 = (i + 1) & 3;
-                section[1].ib0 = (i + 3) & 3;
-                section[1].ib1 = (i + 2) & 3;
+            section[1].y0 = imgCoordMungeLowerC(vy[(vertexIndex + 3) & 3], glyphMode);
+            section[2].y0 = imgCoordMungeUpperC(vy[(vertexIndex + 1) & 3], glyphMode);
+            if (vx[(vertexIndex + 1) & 3] < vx[(vertexIndex + 3) & 3]) {
+                section[1].ia0 = vertexIndex;
+                section[1].ia1 = (vertexIndex + 1) & 3;
+                section[1].ib0 = (vertexIndex + 3) & 3;
+                section[1].ib1 = (vertexIndex + 2) & 3;
             } else {
-                section[1].ia0 = (i + 3) & 3;
-                section[1].ia1 = (i + 2) & 3;
-                section[1].ib0 = i;
-                section[1].ib1 = (i + 1) & 3;
+                section[1].ia0 = (vertexIndex + 3) & 3;
+                section[1].ia1 = (vertexIndex + 2) & 3;
+                section[1].ib0 = vertexIndex;
+                section[1].ib1 = (vertexIndex + 1) & 3;
             }
         }
         section[0].y1 = section[1].y0 - 1;
         section[1].y1 = section[2].y0 - 1;
         nSections = 3;
     }
-    for (i = 0; i < nSections; ++i) {
+    for (int i = 0; i < nSections; ++i) {
         section[i].xa0 = vx[section[i].ia0];
         section[i].ya0 = vy[section[i].ia0];
         section[i].xa1 = vx[section[i].ia1];
@@ -3043,11 +3045,11 @@ void Splash::arbitraryTransformMask(SplashImageMaskSource src, void *srcData, in
     }
 
     // scan all pixels inside the target region
-    for (i = 0; i < nSections; ++i) {
-        for (y = section[i].y0; y <= section[i].y1; ++y) {
-            xa = imgCoordMungeLowerC(section[i].xa0 + (static_cast<double>(y) + 0.5 - section[i].ya0) * section[i].dxdya, glyphMode);
-            xb = imgCoordMungeUpperC(section[i].xb0 + (static_cast<double>(y) + 0.5 - section[i].yb0) * section[i].dxdyb, glyphMode);
-            if (unlikely(xa < 0)) {
+    for (int i = 0; i < nSections; ++i) {
+        for (int y = section[i].y0; y <= section[i].y1; ++y) {
+            int xa = imgCoordMungeLowerC(section[i].xa0 + (static_cast<double>(y) + 0.5 - section[i].ya0) * section[i].dxdya, glyphMode);
+            int xb = imgCoordMungeUpperC(section[i].xb0 + (static_cast<double>(y) + 0.5 - section[i].yb0) * section[i].dxdyb, glyphMode);
+            if (xa < 0) [[unlikely]] {
                 xa = 0;
             }
             // make sure narrow images cover at least one pixel
@@ -3059,23 +3061,23 @@ void Splash::arbitraryTransformMask(SplashImageMaskSource src, void *srcData, in
             } else {
                 clipRes2 = clipRes;
             }
-            for (x = xa; x < xb; ++x) {
+            for (int x = xa; x < xb; ++x) {
                 // map (x+0.5, y+0.5) back to the scaled image
-                xx = splashFloor((static_cast<double>(x) + 0.5 - mat[4]) * ir00 + (static_cast<double>(y) + 0.5 - mat[5]) * ir10);
-                yy = splashFloor((static_cast<double>(x) + 0.5 - mat[4]) * ir01 + (static_cast<double>(y) + 0.5 - mat[5]) * ir11);
+                int xx = splashFloor((static_cast<double>(x) + 0.5 - mat[4]) * ir00 + (static_cast<double>(y) + 0.5 - mat[5]) * ir10);
+                int yy = splashFloor((static_cast<double>(x) + 0.5 - mat[4]) * ir01 + (static_cast<double>(y) + 0.5 - mat[5]) * ir11);
                 // xx should always be within bounds, but floating point
                 // inaccuracy can cause problems
-                if (unlikely(xx < 0)) {
+                if (xx < 0) [[unlikely]] {
                     xx = 0;
                     clipRes2 = splashClipPartial;
-                } else if (unlikely(xx >= scaledWidth)) {
+                } else if (xx >= scaledWidth) [[unlikely]] {
                     xx = scaledWidth - 1;
                     clipRes2 = splashClipPartial;
                 }
-                if (unlikely(yy < 0)) {
+                if (yy < 0) [[unlikely]] {
                     yy = 0;
                     clipRes2 = splashClipPartial;
-                } else if (unlikely(yy >= scaledHeight)) {
+                } else if (yy >= scaledHeight) [[unlikely]] {
                     yy = scaledHeight - 1;
                     clipRes2 = splashClipPartial;
                 }
@@ -3129,13 +3131,13 @@ void Splash::scaleMaskYdownXdown(SplashImageMaskSource src, void *srcData, int s
 
     // allocate buffers
     lineBuf = static_cast<unsigned char *>(gmalloc_checkoverflow(srcWidth));
-    if (unlikely(!lineBuf)) {
+    if (!lineBuf) [[unlikely]] {
         error(errInternal, -1, "Couldn't allocate memory for lineBuf in Splash::scaleMaskYdownXdown");
         return;
     }
 
     pixBuf = static_cast<unsigned int *>(gmallocn_checkoverflow(srcWidth, sizeof(int)));
-    if (unlikely(!pixBuf)) {
+    if (!pixBuf) [[unlikely]] {
         error(errInternal, -1, "Couldn't allocate memory for pixBuf in Splash::scaleMaskYdownXdown");
         gfree(lineBuf);
         return;
@@ -3166,8 +3168,15 @@ void Splash::scaleMaskYdownXdown(SplashImageMaskSource src, void *srcData, int s
 
         // init x scale Bresenham
         xt = 0;
-        d0 = (255 << 23) / (yStep * xp);
-        d1 = (255 << 23) / (yStep * (xp + 1));
+        int denom0, denom1;
+        if (checkedMultiply(yStep, xp, &denom0) || denom0 == 0 || checkedMultiply(yStep, xp + 1, &denom1) || denom1 == 0) [[unlikely]] {
+            error(errInternal, -1, "Integer overflow in Splash::scaleMaskYdownXdown");
+            gfree(pixBuf);
+            gfree(lineBuf);
+            return;
+        }
+        d0 = (255 << 23) / denom0;
+        d1 = (255 << 23) / denom1;
 
         xx = 0;
         for (x = 0; x < scaledWidth; ++x) {
@@ -3224,13 +3233,13 @@ void Splash::scaleMaskYdownXup(SplashImageMaskSource src, void *srcData, int src
 
     // allocate buffers
     lineBuf = static_cast<unsigned char *>(gmalloc_checkoverflow(srcWidth));
-    if (unlikely(!lineBuf)) {
+    if (!lineBuf) [[unlikely]] {
         error(errInternal, -1, "Couldn't allocate memory for lineBuf in Splash::scaleMaskYdownXup");
         return;
     }
 
     pixBuf = static_cast<unsigned int *>(gmallocn_checkoverflow(srcWidth, sizeof(int)));
-    if (unlikely(!pixBuf)) {
+    if (!pixBuf) [[unlikely]] {
         error(errInternal, -1, "Couldn't allocate memory for pixBuf in Splash::scaleMaskYdownXup");
         gfree(lineBuf);
         return;
@@ -3312,7 +3321,7 @@ void Splash::scaleMaskYupXdown(SplashImageMaskSource src, void *srcData, int src
 
     // allocate buffers
     lineBuf = static_cast<unsigned char *>(gmalloc_checkoverflow(srcWidth));
-    if (unlikely(!lineBuf)) {
+    if (!lineBuf) [[unlikely]] {
         error(errInternal, -1, "Couldn't allocate memory for lineBuf in Splash::scaleMaskYupXdown");
         return;
     }
@@ -3386,7 +3395,7 @@ void Splash::scaleMaskYupXup(SplashImageMaskSource src, void *srcData, int srcWi
         return;
     }
 
-    if (unlikely(srcWidth <= 0 || srcHeight <= 0)) {
+    if (srcWidth <= 0 || srcHeight <= 0) [[unlikely]] {
         error(errSyntaxError, -1, "srcWidth <= 0 || srcHeight <= 0 in Splash::scaleMaskYupXup");
         gfree(dest->takeData());
         return;
@@ -3402,7 +3411,7 @@ void Splash::scaleMaskYupXup(SplashImageMaskSource src, void *srcData, int srcWi
 
     // allocate buffers
     lineBuf = static_cast<unsigned char *>(gmalloc_checkoverflow(srcWidth));
-    if (unlikely(!lineBuf)) {
+    if (!lineBuf) [[unlikely]] {
         error(errInternal, -1, "Couldn't allocate memory for lineBuf in Splash::scaleMaskYupXup");
         return;
     }
@@ -3513,11 +3522,7 @@ void Splash::blitMask(const SplashBitmap &src, int xDest, int yDest, SplashClipR
 SplashError Splash::drawImage(SplashImageSource src, SplashICCTransform tf, void *srcData, SplashColorMode srcMode, bool srcAlpha, int w, int h, const std::array<double, 6> &mat, bool interpolate, bool tilingPattern)
 {
     bool ok;
-    SplashClipResult clipRes;
-    bool minorAxisZero;
-    int x0, y0, x1, y1, scaledWidth, scaledHeight;
     int nComps;
-    int yp;
 
     if (debugMode) {
         printf("drawImage: srcMode=%d srcAlpha=%d w=%d h=%d mat=[%.2f %.2f %.2f %.2f %.2f %.2f]\n", srcMode, srcAlpha, w, h, mat[0], mat[1], mat[2], mat[3], mat[4], mat[5]);
@@ -3565,14 +3570,14 @@ SplashError Splash::drawImage(SplashImageSource src, SplashICCTransform tf, void
         return SplashError::SingularMatrix;
     }
 
-    minorAxisZero = mat[1] == 0 && mat[2] == 0;
+    const bool minorAxisZero = mat[1] == 0 && mat[2] == 0;
 
     // scaling only
     if (mat[0] > 0 && minorAxisZero && mat[3] > 0) {
-        x0 = imgCoordMungeLower(mat[4]);
-        y0 = imgCoordMungeLower(mat[5]);
-        x1 = imgCoordMungeUpper(mat[0] + mat[4]);
-        y1 = imgCoordMungeUpper(mat[3] + mat[5]);
+        int x0 = imgCoordMungeLower(mat[4]);
+        int y0 = imgCoordMungeLower(mat[5]);
+        int x1 = imgCoordMungeUpper(mat[0] + mat[4]);
+        int y1 = imgCoordMungeUpper(mat[3] + mat[5]);
         // make sure narrow images cover at least one pixel
         if (x0 == x1) {
             ++x1;
@@ -3580,16 +3585,17 @@ SplashError Splash::drawImage(SplashImageSource src, SplashICCTransform tf, void
         if (y0 == y1) {
             ++y1;
         }
-        clipRes = state->clip->testRect(x0, y0, x1 - 1, y1 - 1);
+        const SplashClipResult clipRes = state->clip->testRect(x0, y0, x1 - 1, y1 - 1);
         opClipRes = clipRes;
         if (clipRes != splashClipAllOutside) {
+            int scaledWidth, scaledHeight;
             if (checkedSubtraction(x1, x0, &scaledWidth)) {
                 return SplashError::BadArg;
             }
             if (checkedSubtraction(y1, y0, &scaledHeight)) {
                 return SplashError::BadArg;
             }
-            yp = h / scaledHeight;
+            const int yp = h / scaledHeight;
             if (yp < 0 || yp > INT_MAX - 1) {
                 return SplashError::BadArg;
             }
@@ -3605,10 +3611,10 @@ SplashError Splash::drawImage(SplashImageSource src, SplashICCTransform tf, void
 
         // scaling plus vertical flip
     } else if (mat[0] > 0 && minorAxisZero && mat[3] < 0) {
-        x0 = imgCoordMungeLower(mat[4]);
-        y0 = imgCoordMungeLower(mat[3] + mat[5]);
-        x1 = imgCoordMungeUpper(mat[0] + mat[4]);
-        y1 = imgCoordMungeUpper(mat[5]);
+        int x0 = imgCoordMungeLower(mat[4]);
+        int y0 = imgCoordMungeLower(mat[3] + mat[5]);
+        int x1 = imgCoordMungeUpper(mat[0] + mat[4]);
+        int y1 = imgCoordMungeUpper(mat[5]);
         if (x0 == x1) {
             if (mat[4] + mat[0] * 0.5 < x0) {
                 --x0;
@@ -3623,12 +3629,17 @@ SplashError Splash::drawImage(SplashImageSource src, SplashICCTransform tf, void
                 ++y1;
             }
         }
-        clipRes = state->clip->testRect(x0, y0, x1 - 1, y1 - 1);
+        const SplashClipResult clipRes = state->clip->testRect(x0, y0, x1 - 1, y1 - 1);
         opClipRes = clipRes;
         if (clipRes != splashClipAllOutside) {
-            scaledWidth = x1 - x0;
-            scaledHeight = y1 - y0;
-            yp = h / scaledHeight;
+            int scaledWidth, scaledHeight;
+            if (checkedSubtraction(x1, x0, &scaledWidth)) {
+                return SplashError::BadArg;
+            }
+            if (checkedSubtraction(y1, y0, &scaledHeight)) {
+                return SplashError::BadArg;
+            }
+            const int yp = h / scaledHeight;
             if (yp < 0 || yp > INT_MAX - 1) {
                 return SplashError::BadArg;
             }
@@ -3706,17 +3717,17 @@ SplashError Splash::arbitraryTransformImage(SplashImageSource src, SplashICCTran
 
     // compute the scale factors
     if (splashAbs(mat[0]) >= splashAbs(mat[1])) {
-        if (unlikely(checkedSubtraction(xMax, xMin, &scaledWidth))) {
+        if (checkedSubtraction(xMax, xMin, &scaledWidth)) [[unlikely]] {
             return SplashError::BadArg;
         }
-        if (unlikely(checkedSubtraction(yMax, yMin, &scaledHeight))) {
+        if (checkedSubtraction(yMax, yMin, &scaledHeight)) [[unlikely]] {
             return SplashError::BadArg;
         }
     } else {
-        if (unlikely(checkedSubtraction(yMax, yMin, &scaledWidth))) {
+        if (checkedSubtraction(yMax, yMin, &scaledWidth)) [[unlikely]] {
             return SplashError::BadArg;
         }
-        if (unlikely(checkedSubtraction(xMax, xMin, &scaledHeight))) {
+        if (checkedSubtraction(xMax, xMin, &scaledHeight)) [[unlikely]] {
             return SplashError::BadArg;
         }
     }
@@ -3916,7 +3927,7 @@ SplashError Splash::arbitraryTransformImage(SplashImageSource src, SplashICCTran
     for (i = 0; i < nSections; ++i) {
         for (y = section[i].y0; y <= section[i].y1; ++y) {
             xa = imgCoordMungeLower(section[i].xa0 + (static_cast<double>(y) + 0.5 - section[i].ya0) * section[i].dxdya);
-            if (unlikely(xa < 0)) {
+            if (xa < 0) [[unlikely]] {
                 xa = 0;
             }
             xb = imgCoordMungeUpper(section[i].xb0 + (static_cast<double>(y) + 0.5 - section[i].yb0) * section[i].dxdyb);
@@ -3924,7 +3935,7 @@ SplashError Splash::arbitraryTransformImage(SplashImageSource src, SplashICCTran
             if (xa == xb) {
                 ++xb;
             }
-            if (unlikely(clipRes == splashClipAllInside && xb > bitmap->getWidth())) {
+            if (clipRes == splashClipAllInside && xb > bitmap->getWidth()) [[unlikely]] {
                 xb = bitmap->getWidth();
             }
             if (clipRes != splashClipAllInside) {
@@ -4005,7 +4016,7 @@ std::unique_ptr<SplashBitmap> Splash::scaleImage(SplashImageSource src, void *sr
                 }
             }
         }
-        if (unlikely(!success)) {
+        if (!success) [[unlikely]] {
             return {};
         }
     } else {
@@ -4036,24 +4047,24 @@ bool Splash::scaleImageYdownXdown(SplashImageSource src, void *srcData, SplashCo
 
     // allocate buffers
     lineBuf = static_cast<unsigned char *>(gmallocn_checkoverflow(srcWidth, nComps));
-    if (unlikely(!lineBuf)) {
+    if (!lineBuf) [[unlikely]] {
         return false;
     }
     pixBuf = static_cast<unsigned int *>(gmallocn_checkoverflow(srcWidth, nComps * sizeof(int)));
-    if (unlikely(!pixBuf)) {
+    if (!pixBuf) [[unlikely]] {
         gfree(lineBuf);
         return false;
     }
     if (srcAlpha) {
         alphaLineBuf = static_cast<unsigned char *>(gmalloc_checkoverflow(srcWidth));
-        if (unlikely(!alphaLineBuf)) {
+        if (!alphaLineBuf) [[unlikely]] {
             error(errInternal, -1, "Couldn't allocate memory for alphaLineBuf in Splash::scaleImageYdownXdown");
             gfree(lineBuf);
             gfree(pixBuf);
             return false;
         }
         alphaPixBuf = static_cast<unsigned int *>(gmallocn_checkoverflow(srcWidth, sizeof(int)));
-        if (unlikely(!alphaPixBuf)) {
+        if (!alphaPixBuf) [[unlikely]] {
             error(errInternal, -1, "Couldn't allocate memory for alphaPixBuf in Splash::scaleImageYdownXdown");
             gfree(lineBuf);
             gfree(pixBuf);
@@ -4099,8 +4110,17 @@ bool Splash::scaleImageYdownXdown(SplashImageSource src, void *srcData, SplashCo
 
         // init x scale Bresenham
         xt = 0;
-        d0 = (1 << 23) / (yStep * xp);
-        d1 = (1 << 23) / (yStep * (xp + 1));
+        int denom0, denom1;
+        if (checkedMultiply(yStep, xp, &denom0) || denom0 == 0 || checkedMultiply(yStep, xp + 1, &denom1) || denom1 == 0) [[unlikely]] {
+            error(errInternal, -1, "Integer overflow in Splash::scaleImageYdownXdown");
+            gfree(alphaPixBuf);
+            gfree(alphaLineBuf);
+            gfree(pixBuf);
+            gfree(lineBuf);
+            return false;
+        }
+        d0 = (1 << 23) / denom0;
+        d1 = (1 << 23) / denom1;
 
         xx = xxa = 0;
         for (x = 0; x < scaledWidth; ++x) {
@@ -4287,26 +4307,26 @@ bool Splash::scaleImageYdownXup(SplashImageSource src, void *srcData, SplashColo
 
     // allocate buffers
     pixBuf = static_cast<unsigned int *>(gmallocn_checkoverflow(srcWidth, nComps * sizeof(int)));
-    if (unlikely(!pixBuf)) {
+    if (!pixBuf) [[unlikely]] {
         error(errInternal, -1, "Splash::scaleImageYdownXup. Couldn't allocate pixBuf memory");
         return false;
     }
     lineBuf = static_cast<unsigned char *>(gmallocn_checkoverflow(srcWidth, nComps));
-    if (unlikely(!lineBuf)) {
+    if (!lineBuf) [[unlikely]] {
         error(errInternal, -1, "Splash::scaleImageYdownXup. Couldn't allocate lineBuf memory");
         gfree(pixBuf);
         return false;
     }
     if (srcAlpha) {
         alphaLineBuf = static_cast<unsigned char *>(gmalloc_checkoverflow(srcWidth));
-        if (unlikely(!alphaLineBuf)) {
+        if (!alphaLineBuf) [[unlikely]] {
             error(errInternal, -1, "Couldn't allocate memory for alphaLineBuf in Splash::scaleImageYdownXup");
             gfree(lineBuf);
             gfree(pixBuf);
             return false;
         }
         alphaPixBuf = static_cast<unsigned int *>(gmallocn_checkoverflow(srcWidth, sizeof(int)));
-        if (unlikely(!alphaPixBuf)) {
+        if (!alphaPixBuf) [[unlikely]] {
             error(errInternal, -1, "Couldn't allocate memory for alphaPixBuf in Splash::scaleImageYdownXup");
             gfree(lineBuf);
             gfree(pixBuf);
@@ -4456,13 +4476,13 @@ bool Splash::scaleImageYupXdown(SplashImageSource src, void *srcData, SplashColo
 
     // allocate buffers
     lineBuf = static_cast<unsigned char *>(gmallocn_checkoverflow(srcWidth, nComps));
-    if (unlikely(!lineBuf)) {
+    if (!lineBuf) [[unlikely]] {
         gfree(dest->takeData());
         return false;
     }
     if (srcAlpha) {
         alphaLineBuf = static_cast<unsigned char *>(gmalloc_checkoverflow(srcWidth));
-        if (unlikely(!alphaLineBuf)) {
+        if (!alphaLineBuf) [[unlikely]] {
             error(errInternal, -1, "Couldn't allocate memory for alphaLineBuf in Splash::scaleImageYupXdown");
             gfree(lineBuf);
             return false;
@@ -4621,14 +4641,14 @@ bool Splash::scaleImageYupXup(SplashImageSource src, void *srcData, SplashColorM
 
     // allocate buffers
     lineBuf = static_cast<unsigned char *>(gmallocn(srcWidth, nComps));
-    if (unlikely(!lineBuf)) {
+    if (!lineBuf) [[unlikely]] {
         error(errInternal, -1, "Couldn't allocate memory for lineBuf in Splash::scaleImageYupXup");
         return false;
     }
 
     if (srcAlpha) {
         alphaLineBuf = static_cast<unsigned char *>(gmalloc_checkoverflow(srcWidth));
-        if (unlikely(!alphaLineBuf)) {
+        if (!alphaLineBuf) [[unlikely]] {
             error(errInternal, -1, "Couldn't allocate memory for alphaLineBuf in Splash::scaleImageYupXup");
             gfree(lineBuf);
             return false;
@@ -4805,20 +4825,20 @@ bool Splash::scaleImageYupXupBilinear(SplashImageSource src, void *srcData, Spla
 
     // allocate buffers
     srcBuf = static_cast<unsigned char *>(gmallocn_checkoverflow(srcWidth + 1, nComps)); // + 1 pixel of padding
-    if (unlikely(!srcBuf)) {
+    if (!srcBuf) [[unlikely]] {
         error(errInternal, -1, "Couldn't allocate memory for srcBuf in Splash::scaleImageYupXupBilinear");
         return false;
     }
 
     lineBuf1 = static_cast<unsigned char *>(gmallocn_checkoverflow(scaledWidth, nComps));
-    if (unlikely(!lineBuf1)) {
+    if (!lineBuf1) [[unlikely]] {
         error(errInternal, -1, "Couldn't allocate memory for lineBuf1 in Splash::scaleImageYupXupBilinear");
         gfree(srcBuf);
         return false;
     }
 
     lineBuf2 = static_cast<unsigned char *>(gmallocn_checkoverflow(scaledWidth, nComps));
-    if (unlikely(!lineBuf2)) {
+    if (!lineBuf2) [[unlikely]] {
         error(errInternal, -1, "Couldn't allocate memory for lineBuf2 in Splash::scaleImageYupXupBilinear");
         gfree(srcBuf);
         gfree(lineBuf1);
@@ -4827,7 +4847,7 @@ bool Splash::scaleImageYupXupBilinear(SplashImageSource src, void *srcData, Spla
 
     if (srcAlpha) {
         alphaSrcBuf = static_cast<unsigned char *>(gmalloc_checkoverflow(srcWidth + 1)); // + 1 pixel of padding
-        if (unlikely(!alphaSrcBuf)) {
+        if (!alphaSrcBuf) [[unlikely]] {
             error(errInternal, -1, "Couldn't allocate memory for alphaSrcBuf in Splash::scaleImageYupXupBilinear");
             gfree(srcBuf);
             gfree(lineBuf1);
@@ -4836,7 +4856,7 @@ bool Splash::scaleImageYupXupBilinear(SplashImageSource src, void *srcData, Spla
         }
 
         alphaLineBuf1 = static_cast<unsigned char *>(gmalloc_checkoverflow(scaledWidth));
-        if (unlikely(!alphaLineBuf1)) {
+        if (!alphaLineBuf1) [[unlikely]] {
             error(errInternal, -1, "Couldn't allocate memory for alphaLineBuf1 in Splash::scaleImageYupXupBilinear");
             gfree(srcBuf);
             gfree(lineBuf1);
@@ -4846,7 +4866,7 @@ bool Splash::scaleImageYupXupBilinear(SplashImageSource src, void *srcData, Spla
         }
 
         alphaLineBuf2 = static_cast<unsigned char *>(gmalloc_checkoverflow(scaledWidth));
-        if (unlikely(!alphaLineBuf2)) {
+        if (!alphaLineBuf2) [[unlikely]] {
             error(errInternal, -1, "Couldn't allocate memory for alphaLineBuf2 in Splash::scaleImageYupXupBilinear");
             gfree(srcBuf);
             gfree(lineBuf1);
@@ -4964,7 +4984,7 @@ void Splash::vertFlipImage(SplashBitmap *img, int width, int height, int nComps)
     unsigned char *p0, *p1;
     int w;
 
-    if (unlikely(img->data == nullptr)) {
+    if (img->data == nullptr) [[unlikely]] {
         error(errInternal, -1, "img->data is NULL in Splash::vertFlipImage");
         return;
     }
@@ -5145,7 +5165,7 @@ SplashError Splash::composite(const SplashBitmap &src, int xSrc, int ySrc, int x
         return SplashError::ModeMismatch;
     }
 
-    if (unlikely(!bitmap->data)) {
+    if (!bitmap->data) [[unlikely]] {
         return SplashError::ZeroImage;
     }
 
@@ -5224,7 +5244,7 @@ void Splash::compositeBackground(SplashColorConstPtr color)
     unsigned char colorsp[SPOT_NCOMPS + 4], cp;
     int x, y, mask;
 
-    if (unlikely(bitmap->alpha == nullptr)) {
+    if (bitmap->alpha == nullptr) [[unlikely]] {
         error(errInternal, -1, "bitmap->alpha is NULL in Splash::compositeBackground");
         return;
     }
@@ -5484,36 +5504,8 @@ bool Splash::gouraudTriangleShadedFill(SplashGouraudColor *shading)
 
             // this here is det( T ) == 0
             // where T is the matrix to map to barycentric coordinates.
-            {
-                int x02diff;
-                if (checkedSubtraction(x[0], x[2], &x02diff)) {
-                    continue;
-                }
-                int y12diff;
-                if (checkedSubtraction(y[1], y[2], &y12diff)) {
-                    continue;
-                }
-                int x12diff;
-                if (checkedSubtraction(x[1], x[2], &x12diff)) {
-                    continue;
-                }
-                int y02diff;
-                if (checkedSubtraction(y[0], y[2], &y02diff)) {
-                    continue;
-                }
-
-                int x02diffY12diff;
-                if (checkedMultiply(x02diff, y12diff, &x02diffY12diff)) {
-                    continue;
-                }
-                int x12diffY02diff;
-                if (checkedMultiply(x12diff, y02diff, &x12diffY02diff)) {
-                    continue;
-                }
-
-                if (x02diffY12diff - x12diffY02diff == 0) {
-                    continue; // degenerate triangle.
-                }
+            if (isTriangleDegenerateOrCalculationOverflow(x, y)) {
+                continue;
             }
 
             // this here initialises the scanline generation.
@@ -5624,7 +5616,7 @@ bool Splash::gouraudTriangleShadedFill(SplashGouraudColor *shading)
                 double colorinterp = scanColorMap0 * scanLimitL + scanColorMap1;
 
                 int bitmapOff = scanLineOff + scanLimitL * colorComps;
-                if (likely(bitmapOff >= 0)) {
+                if (bitmapOff >= 0) [[likely]] {
                     for (int X = scanLimitL; X <= scanLimitR && bitmapOff + colorComps <= bitmapOffLimit; ++X, colorinterp += scanColorMap0, bitmapOff += colorComps) {
                         // FIXME : standard rectangular clipping can be done for a
                         // complete scanline which is faster
@@ -5706,8 +5698,8 @@ bool Splash::gouraudTriangleShadedFill(SplashGouraudColor *shading)
 
             // this here is det( T ) == 0
             // where T is the matrix to map to barycentric coordinates.
-            if ((x[0] - x[2]) * (y[1] - y[2]) - (x[1] - x[2]) * (y[0] - y[2]) == 0) {
-                continue; // degenerate triangle.
+            if (isTriangleDegenerateOrCalculationOverflow(x, y)) {
+                continue;
             }
 
             // this here initialises the scanline generation.
@@ -5793,7 +5785,7 @@ bool Splash::gouraudTriangleShadedFill(SplashGouraudColor *shading)
                 assert(scanLineOff == Y * rowSize);
 
                 int bitmapOff = scanLineOff + scanLimitL * colorComps;
-                if (likely(bitmapOff >= 0)) {
+                if (bitmapOff >= 0) [[likely]] {
                     for (int X = scanLimitL; X <= scanLimitR && bitmapOff + colorComps <= bitmapOffLimit; ++X, bitmapOff += colorComps) {
                         // FIXME : standard rectangular clipping can be done for a
                         // complete scanline which is faster
@@ -5862,7 +5854,7 @@ SplashError Splash::blitTransparent(const SplashBitmap &src, int xSrc, int ySrc,
         return SplashError::ModeMismatch;
     }
 
-    if (unlikely(!bitmap->data)) {
+    if (!bitmap->data) [[unlikely]] {
         return SplashError::ZeroImage;
     }
 
