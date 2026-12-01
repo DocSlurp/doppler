@@ -207,7 +207,7 @@ params! {
     /// the lines of a ruled cell read one by one and joined as a paragraph's lines are
     ruled_cell_lines: flag = true,
     /// a band of one-cell lines side by side on a baseline is a row, not a caption between tables
-    ruled_row_not_caption: flag = false,
+    ruled_row_not_caption: flag = true,
     /// split a cell holding two numbers set under two numeric columns of the other rows, and
     /// keep a bracketed citation (`[39]`) in the cell before it
     numeric_column_split: flag = true,

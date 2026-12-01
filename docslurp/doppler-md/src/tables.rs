@@ -653,6 +653,96 @@ fn under_spanning_header(run: &[Row], cols: Vec<(f64, f64)>, p: &Params) -> Vec<
     cols
 }
 
+/// A cell of a row that is a number set apart (`2.3 · 10^19`, `-0.06`, `41.29`): digits and no
+/// letter.
+fn numeric_segment(c: &Line) -> bool {
+    let mut digit = false;
+    for w in &c.words {
+        for ch in w.text.chars() {
+            if ch.is_alphabetic() {
+                return false;
+            }
+            digit |= ch.is_ascii_digit();
+        }
+    }
+    digit
+}
+
+/// Columns that each hold two numbers in many rows (`2.3 · 10^19   1.4 · 10^20` under one header
+/// spanning both): the rows' gutters missed the gap between them, because a value centred
+/// across both (a multi-column cell) or a header crosses it. A column is split at the gap that
+/// the rows with two numbers in it share (at least `narrow_gutter` font sizes wide) when at
+/// least three rows, and a third of the rows with a number there, have two, and at most a
+/// quarter of those (or one) cross the gap. Linear in the rows' cells; at most 16 splits a table.
+fn split_numeric_columns(rows: &[Row], cols: Vec<(f64, f64)>, p: &Params) -> Vec<(f64, f64)> {
+    if !p.numeric_column_split || cols.is_empty() || cols.len() > 256 {
+        return cols;
+    }
+    let lookup = ColumnLookup::new(&cols);
+    if lookup.centers.is_none() {
+        return cols;
+    }
+    let n = cols.len();
+    // per column: rows with a number there, rows with two (and the gap they share), and the
+    // extents of the numbers of the rows with one
+    let mut numbered = vec![0usize; n];
+    let mut pairs = vec![0usize; n];
+    let mut gap = vec![(f64::NEG_INFINITY, f64::INFINITY); n];
+    let mut singles: Vec<Vec<(f64, f64)>> = vec![Vec::new(); n];
+    let mut sizes: Vec<f64> = Vec::new();
+    for r in rows.iter().filter(|r| r.multi) {
+        sizes.push(r.size);
+        let mut per: Vec<Vec<&Line>> = vec![Vec::new(); n];
+        for c in r.cells.iter().filter(|c| numeric_segment(c)) {
+            per[lookup.column((c.x0 + c.x1) / 2.0)].push(c);
+        }
+        for (k, segs) in per.iter().enumerate() {
+            match segs.len() {
+                0 => {}
+                1 => {
+                    numbered[k] += 1;
+                    singles[k].push((segs[0].x0, segs[0].x1));
+                }
+                2 => {
+                    numbered[k] += 1;
+                    pairs[k] += 1;
+                    gap[k] = (pmax(gap[k].0, segs[0].x1), pmin(gap[k].1, segs[1].x0));
+                }
+                _ => numbered[k] += 1,
+            }
+        }
+    }
+    let size = pmax(median(sizes), 1.0);
+    let mut out = Vec::with_capacity(n + 16);
+    let mut splits = 0;
+    for (k, &(c0, c1)) in cols.iter().enumerate() {
+        let (g0, g1) = gap[k];
+        let ok = splits < 16
+            && pairs[k] >= 3
+            && pairs[k] * 3 >= numbered[k]
+            && g1 - g0 >= p.narrow_gutter * size
+            && singles[k].iter().filter(|&&(a, b)| a < g1 && b > g0).count() <= 1.max(numbered[k] / 4);
+        if ok {
+            out.push((c0, g0));
+            out.push((g1, c1));
+            splits += 1;
+        } else {
+            out.push((c0, c1));
+        }
+    }
+    out
+}
+
+/// A bracketed citation (`[39]`, `[3, 4]`, `[12-15]`): it stays in the cell of the name before it.
+fn citation(t: &str) -> bool {
+    let t = strip(t);
+    let Some(inner) = t.strip_prefix('[').and_then(|x| x.strip_suffix(']')) else { return false };
+    !inner.is_empty()
+        && inner.len() <= 16
+        && inner.chars().any(|c| c.is_ascii_digit())
+        && inner.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | '-' | '\u{2013}' | ' '))
+}
+
 /// Join two columns across a narrow gutter (under `narrow` slots, accepted because the rows'
 /// word edges line up on it) that the wrapped lines of more than `allowed` rows (and of two rows
 /// or more: one wrapped header line is not evidence) cross, or that
@@ -890,6 +980,13 @@ pub fn build_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Table {
     if cols.is_empty() {
         return Table::default();
     }
+    let (grid, header_row) = build_grid_full(rows, cols, p);
+    keep_filled(grid, cols, header_row)
+}
+
+/// [`build_grid`] before its empty columns are dropped: the grid over every column, and whether
+/// its first row is a stacked header.
+fn build_grid_full(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> (Grid, bool) {
     let lookup = ColumnLookup::new(cols);
     let column = |w: &Word| lookup.column((w.x0 + w.x1) / 2.0);
     let multi: Vec<&Row> = rows.iter().filter(|r| r.multi).collect();
@@ -903,8 +1000,20 @@ pub fn build_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Table {
     for r in rows {
         let mut cells: Vec<Vec<Word>> = vec![Vec::new(); cols.len()];
         for c in &r.cells {
+            let mut prev: Option<usize> = None;
+            // a number's words (`3.3 · 10^18` centred across two columns) stay together, in the
+            // column of its middle
+            let whole = (p.numeric_column_split && c.words.len() >= 2 && numeric_segment(c))
+                .then(|| lookup.column((c.x0 + c.x1) / 2.0));
             for w in &c.words {
-                cells[column(w)].push(w.clone());
+                // a citation after a name in the same cell stays with the name
+                let k = match prev {
+                    _ if whole.is_some() => whole.unwrap_or(0),
+                    Some(k) if p.numeric_column_split && citation(&w.text) => k,
+                    _ => column(w),
+                };
+                cells[k].push(w.clone());
+                prev = Some(k);
             }
         }
         let math_cells: Vec<bool> = cells.iter().map(|ws| !ws.is_empty() && ws.iter().all(|w| w.math_font)).collect();
@@ -953,7 +1062,7 @@ pub fn build_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Table {
         prev = Some(r);
     }
     let header_row = p.merge_header_rows && merge_stacked_header(&mut grid, &spans, p);
-    keep_filled(grid, cols, header_row)
+    (grid, header_row)
 }
 
 /// A header printed on several stacked lines (a cell's words centred in a tall header, or a
@@ -1333,7 +1442,7 @@ fn find_tables_pass(
             if !budget.spend(2 * row_words(run)) {
                 return false;
             }
-            let cols = under_spanning_header(run, gutter_columns(run, p), p);
+            let cols = split_numeric_columns(run, under_spanning_header(run, gutter_columns(run, p), p), p);
             if cols.len() >= 2 && leader_gutter_crossed(run, &cols) {
                 rejected.push(run.iter().flat_map(|r| r.ids.iter().copied()).collect());
             } else if cols.len() >= 2 {
@@ -2056,7 +2165,7 @@ fn table_columns(
         return Some(None);
     }
     // horizontal rules only (booktabs): the gutters, refined under a spanning header cell
-    Some(Some(under_spanning_header(rows, gutter_columns(rows, p), p)))
+    Some(Some(split_numeric_columns(rows, under_spanning_header(rows, gutter_columns(rows, p), p), p)))
 }
 
 struct Group {
@@ -2370,7 +2479,7 @@ fn ruled_header(
     x1: f64,
     p: &Params,
     budget: &mut Budget,
-) -> Option<Option<Vec<Vec<HeadCell>>>> {
+) -> Option<Option<(Vec<Vec<HeadCell>>, f64)>> {
     let nc = cols.len();
     if ys.len() < 3 || !(2..=64).contains(&nc) || rows.iter().any(|r| r.base < ys[0] - 1.0) {
         return Some(None);
@@ -2525,7 +2634,7 @@ fn ruled_header(
     for level in &mut head {
         level.sort_by_key(|c| c.col);
     }
-    Some(Some(head))
+    Some(Some((head, ys[depth])))
 }
 
 /// The cells of a multi-level header over the columns `keep` (in order) of the columns it was
@@ -3198,8 +3307,17 @@ pub fn ruled_tables(
                     }
                     split_rows.push(parts);
                 }
+                // Lines of a band that each fill the same columns (at least two, and half the
+                // table's) are rows of their own that a rule was not drawn between, not the
+                // lines of one row's cells
+                let filled = |r: &Vec<String>| r.iter().map(|c| !c.is_empty()).collect::<Vec<bool>>();
+                let full_rows = !extended
+                    && p.ruled_row_not_caption
+                    && split_rows.len() >= 2
+                    && split_rows.iter().all(|r| filled(r) == filled(&split_rows[0]))
+                    && filled(&split_rows[0]).iter().filter(|&&f| f).count() >= 2.max(cols.len().div_ceil(2));
                 // Numbers on consecutive lines of one cell are separate body rows, never one cell.
-                if extended && stacked_values {
+                if (extended && stacked_values) || full_rows {
                     grid.extend(split_rows);
                 } else {
                     grid.push(texts);
@@ -3209,7 +3327,7 @@ pub fn ruled_tables(
             let mut head = Vec::new();
             if !extended && p.ruled_header_spans {
                 let hb = ruled_header(&rows, ys, &cols, &v, &hs, x0, x1, p, budget)?;
-                if let Some(h) = hb
+                if let Some((h, _)) = hb
                     && grid.len() > h.len()
                     && grid.iter().all(|r| r.len() == cols.len())
                 {
@@ -3275,19 +3393,37 @@ pub fn ruled_tables(
                     if !budget.spend(rows.len() + row_words(&rows)) {
                         return None;
                     }
-                    under_spanning_header(&rows, gutter_columns(&rows, p), p)
+                    split_numeric_columns(&rows, under_spanning_header(&rows, gutter_columns(&rows, p), p), p)
                 } else {
                     cols
                 }
             };
-            let mut g = build_grid(&rows, &cols, p);
-            // horizontal rules only: the gutter table's header repairs apply too
-            if !crossing_v {
-                let size = median(rows.iter().filter(|r| r.multi).map(|r| r.size).collect());
-                join_split_header_words(&mut g, size, p);
-                join_spanning_header_cells(&mut g, &rows);
+            // a multi-level header over the top bands: the body below it is read from the
+            // columns, the header from the bands
+            let hb = if p.ruled_header_spans && !cols.is_empty() {
+                ruled_header(&rows, ys, &cols, &v, &hs, x0, x1, p, budget)?
+            } else {
+                None
+            };
+            if let Some((head, bottom)) = hb {
+                let body_rows: Vec<Row> = rows.iter().filter(|r| r.base > bottom + 1.0).cloned().collect();
+                let (body_grid, _) = build_grid_full(&body_rows, &cols, p);
+                let mut grid = vec![compound_header(&head, cols.len())];
+                grid.extend(body_grid);
+                let keep: Vec<usize> = (0..cols.len()).filter(|&i| grid.iter().any(|r| !r[i].is_empty())).collect();
+                let mut g = keep_filled(grid, &cols, true);
+                g.head = keep_head(head, &keep);
+                g
+            } else {
+                let mut g = build_grid(&rows, &cols, p);
+                // horizontal rules only: the gutter table's header repairs apply too
+                if !crossing_v {
+                    let size = median(rows.iter().filter(|r| r.multi).map(|r| r.size).collect());
+                    join_split_header_words(&mut g, size, p);
+                    join_spanning_header_cells(&mut g, &rows);
+                }
+                g
             }
-            g
         };
         if grid.rows.len() < 2 || grid.rows[0].len() < 2 || numbered_list(&grid.rows, p) {
             continue;
