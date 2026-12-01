@@ -517,6 +517,38 @@ nibble i at bits `4i..4i+3`, so 52 bits, exact in a JSON reader's double):
 | 11 | reserved (0) |
 | 12 | math regions (all of them, before the 64-item list cap) |
 
+**Table confidence** (`tableLayout.tables`, `full`; optional, added within `/1` and absent
+from earlier builds). Each ruled grid counted in `ruledGrids` (`kind` `grid`), each
+`vectors.ruleTables` table (`rules`) and each whitespace table (`whitespace`), top to bottom,
+at most 64 (`tablesTruncated` past that):
+
+| field | |
+|---|---|
+| `method` | `ruled` (grids and rule tables) or `whitespace` |
+| `kind` | `grid`, `rules` or `whitespace` |
+| `bbox` | its box (page points, as the other boxes) |
+| `rows`, `columns` | text rows, and columns (gutters plus one for grids; the rule or whitespace analysis's own count otherwise) |
+| `confidence` | the mean of four components in [0, 1], 4 decimals |
+
+The components, from the words inside the box split by the column gutters found among them:
+grid support (a grid with column lines 1, one whose column lines are cell borders 0.75; a rule
+table 0.5 plus half the gutter support; a whitespace table the gutter support, the rows with
+words on both sides of each gutter, averaged), column alignment (the cells whose left edge,
+right edge or centre, the best of the three per column, lies within a quarter word height and a
+point of the column's median), fill (filled cells over rows times columns) and row consistency
+(rows whose filled cells number the median count, give or take one). A router can send a page
+whose tables score low to a vision model; the score is a heuristic over geometry, not a
+calibrated probability. It is the router's view before any layout: pdftomarkdown's own
+per-table `method` and `confidence`, for the tables it writes, are in its `--markers` output and
+report (doppler-md README), from the same four components measured on the columns its layout
+chose, so the two can differ (a grid whose vertical rules are drawn row by row is `whitespace`
+here, `ruled` there).
+Shaded-row tables are counted (`shadedRowTables`) but not listed. The statistics run on a work
+budget of their own (the analysis bits never depend on them); when it runs out the remaining
+tables are listed with what was measured and `tablesTruncated` is set, as it is when the page's
+analysis budget ran out (the grids' statistics come from that analysis). pdftotext and
+pdfpagefacts write the same lines.
+
 **Validation** (in-sample: rules were revised after the first look). A table-encoding
 development corpus (56 PDFs: the same three tables through 16 encodings, plus controls): full-grid 24/24, booktabs 3/3, whitespace 6/6, shaded
 rows 3/3, raster table 6/6, outlined text 2/3, matrix-not-table 1/1,
