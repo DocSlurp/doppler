@@ -53,6 +53,7 @@
 #include <cmath>
 #include <cstring>
 #include "parseargs.h"
+#include "AddressSpaceLimit.h"
 #include "printencodings.h"
 #include "goo/GooString.h"
 #include "FontRecovery.h"
@@ -87,6 +88,7 @@
 #include <vector>
 #include <cerrno>
 #include <chrono>
+#include <new>
 #ifndef _WIN32
 #    include <fcntl.h>
 #    include <csignal>
@@ -145,6 +147,9 @@ static int pageFactsFd = -1;
 static char timeoutArg[16] = "0";
 static char timeoutPerPageArg[16] = "0";
 static char timeoutMaxArg[16] = "0";
+// -max-memory MiB: the address-space limit (RLIMIT_AS) set at start, 0 for none; an allocation
+// past it exits with code 9, as pdfpagecount and pdfpagefacts do with their code 3
+static char maxMemoryArg[32] = "4096";
 static char pageFactsLevel[16] = "basic";
 static char pageFactsInclude[128] = "";
 static bool pageFactsTiming = false;
@@ -200,6 +205,7 @@ static const ArgDesc argDesc[] = {
     { .arg = "-timeout", .kind = argString, .val = timeoutArg, .size = sizeof(timeoutArg), .usage = "wall-clock limit for the run in seconds, 0 for none (default 0; exit code 6)" },
     { .arg = "-timeout-per-page", .kind = argString, .val = timeoutPerPageArg, .size = sizeof(timeoutPerPageArg), .usage = "seconds added to -timeout per page of the range (default 0)" },
     { .arg = "-timeout-max", .kind = argString, .val = timeoutMaxArg, .size = sizeof(timeoutMaxArg), .usage = "cap on -timeout plus the per-page seconds, 0 for none (default 0)" },
+    { .arg = "-max-memory", .kind = argString, .val = maxMemoryArg, .size = sizeof(maxMemoryArg), .usage = "address-space limit in MiB, 0 for none (default 4096; exit code 9)" },
     { .arg = "-scan-max-words", .kind = argInt, .val = &scanMaxWords, .size = 0, .usage = "a page with more visible words is not a scan (page facts and -images scan=; default 20)" },
     { .arg = "-scan-min-coverage", .kind = argString, .val = scanMinCoverageArg, .size = sizeof(scanMinCoverageArg), .usage = "share of the page images must cover for a scan (default 0.85)" },
     { .arg = "-scan-layer-overlap", .kind = argString, .val = scanLayerOverlapArg, .size = sizeof(scanLayerOverlapArg), .usage = "share of the page a layer over a scan must cover (default 0.5)" },
@@ -923,6 +929,25 @@ static bool pageFactsWriteFailed = false;
 // -timeout: SIGALRM ends the run with exit code 6. A facts line being written gets 2 more
 // seconds, so the facts stay whole lines (without a run line, so a reader sees an incomplete run).
 static constexpr int exitTimeout = 6;
+// the run's decoded content budget is spent (ContentReadBudget): it stopped after that page
+static constexpr int exitContentBudget = 8;
+// an allocation failed under -max-memory (one through gmalloc aborts instead: status 134)
+static constexpr int exitOutOfMemory = 9;
+
+static void outOfMemory()
+{
+    if (!quiet) {
+        static const char msg[] = "pdftotext: out of memory\n";
+#ifndef _WIN32
+        ssize_t ignored = write(2, msg, sizeof(msg) - 1);
+        (void)ignored;
+#else
+        fputs(msg, stderr);
+#endif
+    }
+    std::_Exit(exitOutOfMemory);
+}
+
 #ifndef _WIN32
 static volatile sig_atomic_t writingFactsLine = 0;
 static volatile sig_atomic_t timeoutPassed = 0;
@@ -1113,6 +1138,18 @@ int main(int argc, char *argv[])
         error(errCommandLine, -1, "Bad '-timeout', '-timeout-per-page' or '-timeout-max' value: whole seconds, at most 86400");
         return 99;
     }
+    long long maxMemory = 0;
+    {
+        // a whole number of MiB in [0, 2^30], as pdfpagecount and pdfpagefacts take it; a value
+        // that fills its buffer may have been cut short by parseArgs: refused
+        char *end = nullptr;
+        errno = 0;
+        maxMemory = strtoll(maxMemoryArg, &end, 10);
+        if (strlen(maxMemoryArg) + 1 >= sizeof(maxMemoryArg) || maxMemoryArg[0] < '0' || maxMemoryArg[0] > '9' || errno != 0 || end == maxMemoryArg || *end != '\0' || maxMemory < 0 || maxMemory > (1LL << 30)) {
+            error(errCommandLine, -1, "Bad '-max-memory' value: whole MiB, at most 1073741824 (0 for none)");
+            return 99;
+        }
+    }
     if (scanMaxWords < 0) {
         error(errCommandLine, -1, "Bad '-scan-max-words' value");
         return 99;
@@ -1165,6 +1202,9 @@ int main(int argc, char *argv[])
         alarm(static_cast<unsigned>(timeoutBase > 0 ? timeoutLimit(0) : (timeoutMax > 0 ? timeoutMax : 86400)));
     }
 #endif
+
+    limitAddressSpace(maxMemory);
+    std::set_new_handler(outOfMemory);
 
     // read config file
     globalParams = std::make_unique<GlobalParams>();
@@ -1351,6 +1391,7 @@ int main(int argc, char *argv[])
 
     // write text file
     bool contentTruncated = false;
+    bool contentBudgetExceeded = false; // the run's content budget: it stopped after that page
     if (htmlMeta && bbox) { // htmlMeta && is superfluous but makes gcc happier
         RecoveringTextOutputDev textOut(nullptr, physLayout, fixedPitch, rawOrder, htmlMeta, discardDiag);
         if (recoverFonts) textOut.enableFontRecovery(doc->getXRef());
@@ -1378,6 +1419,7 @@ int main(int argc, char *argv[])
             }
         }
         contentTruncated = textOut.contentWasTruncated();
+        contentBudgetExceeded = textOut.contentDocumentBudgetExceeded();
         if (f != stdout) {
             fclose(f);
         }
@@ -1398,6 +1440,7 @@ int main(int argc, char *argv[])
             }
             printTSVBBox(f, doc.get(), &textOut, firstPage, lastPage);
             contentTruncated = textOut.contentWasTruncated();
+            contentBudgetExceeded = textOut.contentDocumentBudgetExceeded();
             if (f != stdout) {
                 fclose(f);
             }
@@ -1414,11 +1457,11 @@ int main(int argc, char *argv[])
                     textOut.setTextPageBreaks(false);
                 }
 
-                if ((w == 0) && (h == 0) && (x == 0) && (y == 0)) {
-                    doc->displayPages(&textOut, firstPage, lastPage, resolution, resolution, 0, true, false, false);
-                } else {
-
-                    for (int page = firstPage; page <= lastPage; ++page) {
+                // page by page, so a run past its content budget stops after the page that spent it
+                for (int page = firstPage; page <= lastPage && !textOut.contentDocumentBudgetExceeded(); ++page) {
+                    if ((w == 0) && (h == 0) && (x == 0) && (y == 0)) {
+                        doc->displayPage(&textOut, page, resolution, resolution, 0, true, false, false);
+                    } else {
                         doc->displayPageSlice(&textOut, page, resolution, resolution, 0, true, false, false, x, y, w, h);
                     }
                 }
@@ -1427,6 +1470,7 @@ int main(int argc, char *argv[])
                 return 2;
             }
             contentTruncated = textOut.contentWasTruncated();
+            contentBudgetExceeded = textOut.contentDocumentBudgetExceeded();
         }
     }
 
@@ -1454,6 +1498,14 @@ int main(int argc, char *argv[])
         }
     }
 
+    // the run stopped at the page that spent its content budget (ContentReadBudget): later
+    // pages are missing
+    if (contentBudgetExceeded) {
+        if (!quiet) {
+            fputs("pdftotext: document content budget exceeded\n", stderr);
+        }
+        return exitContentBudget;
+    }
     // A distinct status also covers quiet or plain-text paths without an XHTML marker.
     if (contentTruncated) {
         return 7;
@@ -1790,6 +1842,9 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
             fprintf(f, "    </flow>\n");
         }
         fprintf(f, "  </page>\n");
+        if (textOut->contentDocumentBudgetExceeded()) {
+            break; // the run's content budget is spent: no later page reads any content
+        }
     }
     // the table rebuilt after the last page's attributes were written (or at all): a reader
     // that has seen copyable="1" on an earlier page must not copy it
@@ -1869,6 +1924,9 @@ void printTSVBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
             }
             flowNum++;
         }
+        if (textOut->contentDocumentBudgetExceeded()) {
+            break; // the run's content budget is spent: no later page reads any content
+        }
     }
 }
 
@@ -1897,6 +1955,9 @@ void printWordBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int 
             }
         }
         fprintf(f, "  </page>\n");
+        if (textOut->contentDocumentBudgetExceeded()) {
+            break; // the run's content budget is spent: no later page reads any content
+        }
     }
     fprintf(f, "</doc>\n");
 }
