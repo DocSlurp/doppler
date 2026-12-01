@@ -540,7 +540,9 @@ point of the column's median), fill (filled cells over rows times columns) and r
 whose tables score low to a vision model; the score is a heuristic over geometry, not a
 calibrated probability. It is the router's view before any layout: pdftomarkdown's own
 per-table `method` and `confidence`, for the tables it writes, are in its `--markers` output and
-report (doppler-md README, Restitching markers), computed the same way from its own columns.
+report (doppler-md README), from the same four components measured on the columns its layout
+chose, so the two can differ (a grid whose vertical rules are drawn row by row is `whitespace`
+here, `ruled` there).
 Shaded-row tables are counted (`shadedRowTables`) but not listed. The statistics run on a work
 budget of their own (the analysis bits never depend on them); when it runs out the remaining
 tables are listed with what was measured and `tablesTruncated` is set. pdftotext and
