@@ -350,9 +350,11 @@ impl<'a> Host<'a> {
     pub fn batch(text: &'a mut dyn worker::Spawner, out: std::fs::File) -> Self {
         Host { out: Output::File(out), text, batch: true, pages: None, usage: None, spilled: false }
     }
+}
 
+impl Output {
     fn writer(&self) -> std::io::Result<Box<dyn std::io::Write>> {
-        Ok(match &self.out {
+        Ok(match self {
             Output::Stdout => Box::new(std::io::stdout().lock()),
             Output::File(f) => Box::new(f.try_clone()?),
         })
@@ -368,8 +370,8 @@ impl<'a> Host<'a> {
 
     /// The Markdown is complete: a reader of stdout sees EOF while the process goes on (a
     /// batch's file is finished by the batch).
-    fn close_output(&self) {
-        if let Output::Stdout = self.out {
+    fn close(&self) {
+        if let Output::Stdout = self {
             close_stdout();
         }
     }
@@ -834,7 +836,7 @@ fn convert(
     args.push(file.clone());
     args.push("-".into());
     let facts = facts_file.as_ref().and_then(|f| Some((f.fd()?, f.raw_fd())));
-    let writer = host.writer();
+    let writer = host.out.writer();
     let child = host.text.spawn(&exe, &args, facts, deadline);
     if let Some(f) = &facts_file
         && let Err(e) = f.set_inheritable(false)
@@ -888,8 +890,9 @@ fn convert(
         // the sample is complete: the rest of the document is not needed
         child.kill();
         let _ = child.wait();
+        drop(child);
         let (report, _) = run.finish_report();
-        return estimate_line(host, &report);
+        return estimate_line(&host.out, &report);
     }
     // the pipe is closed here: after a write error on our stdout pdftotext stops on EPIPE
     // instead of blocking, and its status no longer matters
@@ -968,7 +971,7 @@ fn convert(
             eprintln!("pdftomarkdown: {no_page}");
             return 2;
         }
-        return estimate_line(host, &report);
+        return estimate_line(&host.out, &report);
     }
     host.pages = Some(report.parse.pages);
     // a page facts file that could not be written: the Markdown stands, exit status 6
@@ -986,14 +989,14 @@ fn convert(
     // a resume range past the converted pages: nothing extracted, the folder unchanged
     let range = if extract { resume_range(images, previous, opts.first_page, report.parse.pages) } else { Ok(()) };
     if let Err(e) = range {
-        host.close_output();
+        host.out.close();
         eprintln!("pdftomarkdown: {e}");
         *out_dir = None;
         code = Some(2);
     } else if let Some(dir) = out_dir.as_mut().filter(|_| extract) {
         // the Markdown is complete and its links final: EOF on stdout says so, before the
         // images are extracted (the report and exit status still come after)
-        host.close_output();
+        host.out.close();
         let r = source_sha256(file).and_then(|sha| {
             doppler_md::extract::extract(
                 &mut report,
@@ -1032,8 +1035,8 @@ fn convert(
 }
 
 /// `--estimate-body`'s line, where the Markdown would go.
-fn estimate_line(host: &Host<'_>, report: &doppler_md::Report) -> u8 {
-    match host.write_line(&report.body_to_json()) {
+fn estimate_line(out: &Output, report: &doppler_md::Report) -> u8 {
+    match out.write_line(&report.body_to_json()) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("pdftomarkdown: {e}");

@@ -36,7 +36,9 @@ cargo install doppler-md --locked
 doppler-md [--html] [--math] [--markers] [--stream | --window N] [--body-pages N] [--body-size PT] [--body-color C] [--heading-levels size|rank] [--params JSON] [--report] [FILE|-]
 pdftomarkdown [--recover-fonts] [--html] [--join-page-tables] [--math] [--markers] [--page-markers] [--strict] [--stream | --window N] [--body-pages N] [--body-size PT] [--body-color C]
               [--heading-levels size|rank] [--report] [--params JSON] [-f N] [-l N] [--context N] [--estimate-body] [--opw PW] [--upw PW]
-              [--text-timeout S] [--text-timeout-per-page P] [--text-timeout-max M] [--images-dir DIR ...] [--] FILE.pdf
+              [--text-timeout S] [--text-timeout-per-page P] [--text-timeout-max M] [--text-max-memory MiB]
+              [--spill-pages N] [--images-dir DIR ...] [--] FILE.pdf
+pdftomarkdown [OPTIONS] --batch MANIFEST.jsonl|-
 ```
 
 Pages are written to stdout joined by form feeds. `--params` overrides the tuning parameters in
@@ -68,6 +70,64 @@ Passwords are visible in the process list, as with pdftotext. `--` ends the opti
 a layout threshold can change the output, so `--strict` drops it: `pdftomarkdown --strict
 FILE.pdf` writes the same bytes as `pdftotext -bbox-layout -wordmeta -rules FILE.pdf - |
 doppler-md`, the form the golden set and `parity.sh` use.
+
+## Batches (`--batch`)
+
+`pdftomarkdown [OPTIONS] --batch MANIFEST.jsonl` (or `--batch -` for stdin) converts many PDFs in
+one process. Each line of the manifest is a JSON object:
+
+```json
+{"input": "in/a.pdf", "output": "out/a.md"}
+{"input": "in/b.pdf", "output": "out/b.md", "html": true, "f": 2, "l": 9, "id": "b-42"}
+{"input": "in/c.pdf", "output": "out/c.md", "args": ["--stream", "--report"]}
+```
+
+The options on the command line apply to every file; a line's other keys add that file's own,
+after them. A key `k` is the option `--k` (`-k` for a single letter, `_` reads as `-`): `true` adds
+the flag, `false` and `null` leave it out, a number or a string is its value; `"args"` is a list
+of arguments taken as they are; `"id"` (any JSON value) is echoed in the result. Every option of
+a single run is accepted except `--batch`, `--page-facts-fd` and `--help`, and the input must be
+a file (not `-`).
+
+pdftotext runs as a worker (`pdftotext -worker 0`, a fork server: `utils/TextWorker.cc`). It
+starts and initialises once; each file is a fresh pdftotext process forked from that state, which
+has never opened a document, so a file costs a fork instead of an exec, dynamic linking and
+Poppler's initialisation, and nothing one file does (caches, globals, heap) can reach another's
+output. Each file keeps everything a single run has: pdftotext's time limit (`--text-timeout`
+...), its own address-space limit (`--text-max-memory`, 4096 MiB by default in a batch), its own
+converter with its own work budget and body estimate, and the worker kills a job that outlives
+the `--text-timeout-max` cap by 30 s. A job that crashes or hits a limit fails alone; a worker
+that stops (or cannot be reached) fails the file it was running and is restarted for the next
+one. A pdftotext without `-worker` leaves the batch to a process per file (the header says
+`"worker": false`).
+
+Each file's Markdown is written to a temporary file beside its output (`.NAME.PID.part`) and
+renamed over the output when it is complete (exit status 0, or 5 and 6, where the Markdown was
+written); a failed file leaves no output (an existing one is untouched), and an output that is
+the input is refused. Stdout is JSON Lines, schema `pdftomarkdown-batch/1`, flushed line by line:
+
+```json
+{"schema":"pdftomarkdown-batch/1","type":"header","version":"0.1.2","worker":true}
+{"type":"file","line":1,"input":"in/a.pdf","output":"out/a.md","status":"ok","exit_code":0,"pages":1,"timings":{"wall_ms":2.9,"text_wall_ms":1.6,"text_user_ms":0.9,"text_sys_ms":0.5,"text_max_rss_kib":11204},"messages":[]}
+{"type":"file","line":2,"id":"b-42","input":"in/b.pdf","output":"out/b.md","status":"failed","exit_code":1,"timings":{...},"messages":["pdftomarkdown: .../pdftotext could not open or decrypt in/b.pdf (status 1)"]}
+{"type":"summary","files":2,"ok":1,"failed":1,"worker":true,"worker_starts":1,"worker_lost":0,"wall_ms":9.1,"exit_code":1}
+```
+
+`status` is `ok` (exit code 0), `partial` (5 or 6: the Markdown was written, the images or page
+facts only in part), `failed` or `invalid` (a line that is not a JSON object with `input` and
+`output`, longer than 1 MiB, or with a key that is not an option name; exit code 2).
+`exit_code` is the status a single run with the same options would have exited with;
+`messages` are what it would have printed on stderr (at most 32), and `report` is its
+`--report` object. `timings` has the file's wall-clock time and, from the worker, pdftotext's
+wall, user and system time and peak RSS; `two_pass` is `true` when the file was converted in two
+passes (see [Long documents without a window](#long-documents-without-a-window)). The batch
+exits with 0 when every file's exit code is 0, 1 otherwise, and 2 for a usage error (no line is
+written then).
+
+Every file's Markdown is the bytes a single run writes: `tests/batch.rs` compares each file of
+a batch with a single run of the same options, in the manifest's order, reversed and repeated,
+with and without the worker, and with a worker that dies mid-batch; `test/docslurp/text-worker`
+checks the worker's jobs against direct pdftotext runs. Measurements: [PERF.md](PERF.md#batches-and-long-documents-2026-11-30).
 
 ## Math (`--math`)
 
@@ -606,6 +666,31 @@ instead of 69 MB; the converter alone stays at 16 MiB with a 32-page body sample
 
 With a window, pages already written stay written when pdftotext later fails: the exit
 status, not the output, says whether the conversion finished.
+
+### Long documents without a window
+
+Without `--window` or `--stream` every page waits for the last one, and held pages cost about
+60 KB each (a 3,816-page manual peaked at 221 MB). `pdftomarkdown` therefore holds at most
+`--spill-pages` pages (64 by default; also at most 64 MiB of pdftotext output): past that, it
+copies pdftotext's output to an unnamed temporary file in `$TMPDIR` (created `0600` and
+unlinked at once) and converts in two passes. The first pass reads each page as the converter
+would (pictures dropped without `--markers`, page-local watermarks stripped, math rewritten),
+adds its margin lines, repeated watermark words and backdrop pictures to the whole document's
+repetition counts and its words to the body estimate, and drops it. The second pass reads the
+copy again and writes each page as soon as it is read, with those counts and that body: exactly
+what holding every page decides, so the Markdown and the `--report` line are the same bytes
+(the library API is `DocStatsPass` and `Converter::with_doc_stats`). Memory stays flat: the
+counts, one page, and the parser's buffer. The cost is parsing the XHTML twice (pdftotext runs
+once), and the copy's size on disk (about 90 KB a page; at most 16 GiB, past which the
+conversion fails with exit status 1 before any Markdown is written). When the temporary file
+cannot be created the pages stay held, with the same output. `--spill-pages 0` always holds
+them. `doppler-md` takes `--spill-pages N` too (default 0, hold), which is how the golden set
+checks identity: `doppler-md --spill-pages 1 RAW` against `doppler-md RAW`.
+
+This keeps the whole-document furniture decisions, unlike `--window`: a furniture window by
+default would change running heads, footers and the body estimate on long documents (see the
+measurements in [FURNITURE.md](FURNITURE.md)), and is still the choice when the first page
+should arrive before pdftotext finishes.
 
 ### Heading levels (`--heading-levels size|rank`)
 

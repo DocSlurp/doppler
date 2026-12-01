@@ -168,6 +168,24 @@ impl Text<'_> {
     }
 }
 
+impl Drop for Text<'_> {
+    /// A run given up without [`Text::wait`] (an early return) is still ended and collected: a
+    /// process is killed and reaped, a job's result is read, so the next job's is not taken
+    /// for it.
+    fn drop(&mut self) {
+        match self {
+            Text::Process(c) => {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            Text::Job { status: None, .. } => {
+                let _ = self.wait();
+            }
+            Text::Job { .. } => {}
+        }
+    }
+}
+
 /// The batch's worker, restarted when it stops; a process per run when none can start.
 #[derive(Default)]
 pub struct Pool {
