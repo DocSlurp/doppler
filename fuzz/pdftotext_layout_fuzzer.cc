@@ -6,7 +6,8 @@
 // pdftomarkdown: -bbox-layout -wordmeta -rules (utils/pdftotext.cc printDocBBox and the
 // TextOutputDev additions behind it). The input's last byte picks the other options
 // pdftomarkdown can pass: -compact-layout, -glyphs, -images (and the scan-copy allow-list it
-// runs), -tagged-span-evidence, -recover-fonts, -page-facts-fd at level full and -crop-sizes.
+// runs), -tagged-span-evidence, -recover-fonts, -page-facts-fd at level full, -crop-sizes and
+// -records (binary records instead of XHTML).
 // The header (document info) is read as main reads it. At most the first four pages are
 // written, to /dev/null.
 //
@@ -50,6 +51,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     const bool withFacts = (bits & 16) != 0;
     recoverFonts = (bits & 32) != 0;
     cropSizes = (bits & 64) != 0; // pdftomarkdown --page-info
+    // binary records instead of XHTML (pdftomarkdown's handoff); main refuses it with -glyphs or
+    // -tagged-span-evidence
+    recordsOutput = (bits & 128) != 0 && !glyphRecords && !taggedSpanEvidence;
 
     doppler_fuzz::Input in;
     if (!doppler_fuzz::openInput(data, size, &in)) {
