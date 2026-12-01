@@ -563,7 +563,8 @@ fn join_column_break(
 }
 
 /// Two prose paragraphs in a row, the first ending in a letter and a hyphen and the second
-/// starting in lowercase on the next line of the first one's column, in the same print size:
+/// starting in lowercase on the next line of the first one's column, both in body print or
+/// both in small print:
 /// one paragraph that the layout broke at the hyphen (see [`crate::hyphens`]). Only neighbouring text blocks: never across a table, a
 /// picture or a rendered region, never into a heading, a caption or a list item.
 fn join_hyphen_breaks(blocks: &mut Vec<Block>, p: &Params) {
@@ -572,49 +573,54 @@ fn join_hyphen_breaks(blocks: &mut Vec<Block>, p: &Params) {
     }
     // (a paragraph broken at a hyphen is one that something interrupted)
     let interrupted = p.join_interrupted_paragraphs;
-    let mut i = 0;
-    while i + 1 < blocks.len() {
-        let joins = match (&blocks[i], &blocks[i + 1]) {
+    let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
+    for mut b in std::mem::take(blocks) {
+        let Some(a) = out.last_mut() else {
+            out.push(b);
+            continue;
+        };
+        let joins = match (&*a, &b) {
             (
-                Block::Text { text: a, heading: 0, caption: false, small: sa, src: src_a, .. },
-                Block::Text { text: b, heading: 0, caption: false, list: false, small: sb, src: src_b, .. },
+                Block::Text { text: ta, heading: 0, caption: false, small: sa, src: src_a, .. },
+                Block::Text { text: tb, heading: 0, caption: false, list: false, small: sb, src: src_b, .. },
             ) => {
                 interrupted
                     && sa == sb
-                    && crate::prose::ends_hyphenated_letter(rstrip(a))
-                    && strip(b).chars().next().is_some_and(crate::pyc::is_lower)
+                    && crate::prose::ends_hyphenated_letter(rstrip(ta))
+                    && strip(tb).chars().next().is_some_and(crate::pyc::is_lower)
                     && next_line_below(src_a, src_b)
             }
             _ => false,
         };
         if !joins {
-            run_in_heading(blocks, i, p);
-            i += 1;
+            run_in_heading(a, &mut b, p);
+            out.push(b);
             continue;
         }
-        if let Block::Text { text: b, lines: nb, src: sb, .. } = blocks.remove(i + 1)
-            && let Block::Text { text, lines, src, .. } = &mut blocks[i]
+        if let Block::Text { text: tb, lines: nb, src: sb, .. } = b
+            && let Block::Text { text, lines, src, .. } = a
         {
             let keep = rstrip(text).len();
             text.truncate(keep);
-            crate::prose::append_prose_line(text, strip(&b), p);
+            crate::prose::append_prose_line(text, strip(&tb), p);
             *lines += nb;
             src.extend(sb);
         }
     }
+    *blocks = out;
 }
 
 /// A bold run-in heading broken at a hyphen (`How this publication is ar-`) whose last word
 /// goes on in bold at the start of the paragraph below (`ranged. Pub. 17 ...`): those bold
 /// words move into the heading, the paragraph keeps the rest.
-fn run_in_heading(blocks: &mut [Block], i: usize, p: &Params) {
-    let k = match (&blocks[i], blocks.get(i + 1)) {
+fn run_in_heading(a: &mut Block, b: &mut Block, p: &Params) {
+    let k = match (&*a, &*b) {
         (
-            Block::Text { text: a, heading, caption: false, src: src_a, .. },
-            Some(Block::Text { text: b, heading: 0, caption: false, list: false, src: src_b, .. }),
+            Block::Text { text: ta, heading, caption: false, src: src_a, .. },
+            Block::Text { text: tb, heading: 0, caption: false, list: false, src: src_b, .. },
         ) if *heading != 0
-            && crate::prose::ends_hyphenated_letter(rstrip(a))
-            && strip(b).chars().next().is_some_and(crate::pyc::is_lower)
+            && crate::prose::ends_hyphenated_letter(rstrip(ta))
+            && strip(tb).chars().next().is_some_and(crate::pyc::is_lower)
             && src_a.last().is_some_and(|l| l.words.iter().all(|w| w.bold))
             && next_line_below(src_a, src_b) =>
         {
@@ -622,26 +628,19 @@ fn run_in_heading(blocks: &mut [Block], i: usize, p: &Params) {
             let k = fb.words.iter().take_while(|w| w.bold).count();
             // the bold words, as the line's text has them, open the paragraph's text
             let head = Line::new(fb.words[..k].to_vec(), fb.block, fb.flow);
-            (k > 0 && k < fb.words.len() && strip(b).starts_with(strip(head.text()))).then_some(k)
+            (k > 0 && k < fb.words.len() && strip(tb).starts_with(strip(head.text()))).then_some(k)
         }
         _ => None,
     };
     let Some(k) = k else { return };
-    let (moved, rest_line) = match &blocks[i + 1] {
-        Block::Text { src, .. } => {
-            let fb = &src[0];
-            (Line::new(fb.words[..k].to_vec(), fb.block, fb.flow), Line::new(fb.words[k..].to_vec(), fb.block, fb.flow))
-        }
-        _ => return,
-    };
+    let Block::Text { text: tb, src: src_b, .. } = b else { return };
+    let fb = src_b[0].clone();
+    let moved = Line::new(fb.words[..k].to_vec(), fb.block, fb.flow);
     let fragment = strip(moved.text()).to_string();
-    if let Block::Text { text, src, .. } = &mut blocks[i + 1] {
-        let rest = strip(text).strip_prefix(&*fragment).map(|r| r.trim_start().to_string());
-        let Some(rest) = rest else { return };
-        *text = rest;
-        src[0] = Rc::new(rest_line);
-    }
-    if let Block::Text { text, src, .. } = &mut blocks[i] {
+    let Some(rest) = strip(tb).strip_prefix(&*fragment).map(|r| r.trim_start().to_string()) else { return };
+    *tb = rest;
+    src_b[0] = Rc::new(Line::new(fb.words[k..].to_vec(), fb.block, fb.flow));
+    if let Block::Text { text, src, .. } = a {
         let keep = rstrip(text).len();
         text.truncate(keep);
         crate::prose::append_prose_line(text, &fragment, p);
@@ -672,7 +671,9 @@ fn next_line_below(a: &[Rc<Line>], b: &[Rc<Line>]) -> bool {
         return false;
     }
     let size = pmax(la.size(), 1.0);
-    let left = left_of(a);
+    // the column's left edge from the paragraph's last lines (a bounded look, however long it
+    // has grown)
+    let left = left_of(&a[a.len().saturating_sub(8)..]);
     fb.y0 > la.y0
         && fb.base() - la.base() <= 2.5 * size
         && fb.x0 >= left - size

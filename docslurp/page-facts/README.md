@@ -558,11 +558,13 @@ regions), do not change a bit. On the corpus (494 files, 7,994 pages) no honest 
 
 ### `filledFields` (any level)
 
-The page's filled form fields: the same count as `forms.filled`, written at every level and
-only when it is not zero (pages without filled fields have the same line as before), so a
-router can tell a page whose Markdown includes form data: `pdftomarkdown` writes the values of
-the visible ones (`pdftotext -annots`; never a password field's). Values are never written in
-the facts.
+The page's filled form fields: the same count as `forms.filled` (by `/V`: hidden and password
+fields count, a check box shown on without a value does not), written at every level and only
+when it is not zero, so pages without filled fields have the same line as before. It tells a
+router that a page has form data; `pdftomarkdown` writes the values of the fields that are shown
+and not password fields, and check box state by `/AS` (`pdftotext -annots`). Past the document's
+form budget the count stops (at the `forms` family, `forms.truncated` says so). Values are never
+written in the facts.
 
 ### `forms` (`forms`)
 

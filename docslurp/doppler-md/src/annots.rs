@@ -20,9 +20,12 @@
 //! producer marks them `widget="1"`). Values are document data, written as content only.
 //!
 //! Work is bounded: at most [`crate::model::MAX_PAGE_LINKS`] links and
-//! [`crate::model::MAX_PAGE_FIELDS`] fields a page (the
-//! parser's caps), and [`MAX_PAGE_WORK`] word visits a page for each of the two; past it the
-//! rest of the page's links are not applied and its remaining fields go on lines of their own.
+//! [`crate::model::MAX_PAGE_FIELDS`] fields a page (the parser's caps), and [`MAX_PAGE_WORK`]
+//! word visits a page for each of the two; past it the page's links are not applied and its
+//! remaining fields go on lines of their own after its other lines.
+//!
+//! A line that starts with a word `[x]` or `[ ]` opens a list item: the marks this module writes
+//! (a PDF's own `[x]` at the start of a line does too).
 
 use std::rc::Rc;
 
@@ -251,25 +254,29 @@ pub(crate) fn place_fields(page: &mut Page) -> usize {
     let mut fields = std::mem::take(&mut page.fields);
     fields.sort_by(|a, b| fcmp(a.y0, b.y0).then(fcmp(a.x0, b.x0)));
     let mut work = 0usize;
+    // past the work cap the rest go after the page's lines, without a search
+    let mut late: Vec<Word> = Vec::new();
     for f in &fields {
         work = work.saturating_add(page.lines.len());
         let room = work <= MAX_PAGE_WORK;
-        match &f.value {
-            FieldValue::Text(v) => {
-                if room && place_value(page, f, v) {
-                    continue;
-                }
-                push_lone(page, lone_word(v, f));
-            }
+        let (text, placed) = match &f.value {
+            FieldValue::Text(v) => (&**v, room && place_value(page, f, v)),
             FieldValue::Check(on) => {
                 let mark = if *on { "[x]" } else { "[ ]" };
-                if room && place_check(page, f, mark) {
-                    continue;
-                }
-                push_lone(page, lone_word(mark, f));
+                (mark, room && place_check(page, f, mark))
             }
+        };
+        if placed {
+            continue;
+        }
+        if room {
+            push_lone(page, lone_word(text, f));
+        } else {
+            late.push(lone_word(text, f));
         }
     }
+    let (block, flow) = page.lines.last().map_or((-1, -1), |l| (l.block, l.flow));
+    page.lines.extend(late.into_iter().map(|w| Rc::new(Line::new(vec![w], block, flow))));
     let n = fields.len();
     page.fields = fields;
     n
@@ -367,7 +374,7 @@ fn place_check(page: &mut Page, f: &FieldBox, mark: &str) -> bool {
     let Some((_, li)) = best else { return false };
     let l = page.lines[li].clone();
     let k = l.words.iter().take_while(|w| (w.x0 + w.x1) / 2.0 < (f.x0 + f.x1) / 2.0).count();
-    let like = &l.words[k.min(l.words.len() - 1)];
+    let Some(like) = l.words.get(k.min(l.words.len().saturating_sub(1))) else { return false };
     let mut ws = l.words.clone();
     if k > 0 {
         ws[k - 1].space = true;

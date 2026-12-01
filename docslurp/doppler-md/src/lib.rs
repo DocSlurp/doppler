@@ -1094,6 +1094,11 @@ impl<'p> Converter<'p> {
     }
 
     fn written_with_notes(&mut self, number: u32, notes: std::ops::Range<usize>, md: String) -> String {
+        // superscript and subscript tags (scripts.rs), before anything looks at the text
+        let md = match scripts::tags(&md) {
+            std::borrow::Cow::Borrowed(_) => md,
+            std::borrow::Cow::Owned(t) => t,
+        };
         let md = if self.o.page_markers {
             self.report.page_numbers.get_or_insert_with(Vec::new).push(number);
             let m = format!("<!-- doppler{}:page {number} -->", self.seal);

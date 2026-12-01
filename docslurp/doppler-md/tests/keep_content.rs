@@ -116,6 +116,35 @@ fn html_tables_keep_script_tags() {
 }
 
 #[test]
+fn a_pdfs_own_script_tags_stay_text_in_html_tables() {
+    let mut body = String::new();
+    for i in 0..3 {
+        let base = 100.0 + 14.0 * i as f64;
+        body += &line(&[
+            ("row", 72.0, 90.0, 10.0, base, true),
+            ("&lt;sup&gt;x&lt;/sup&gt;", 200.0, 240.0, 10.0, base, true),
+            ("42", 320.0, 330.0, 10.0, base, true),
+        ]);
+    }
+    let md = convert_with(&page(&body, ""), &Options { tables: TableFormat::Html, ..Options::default() });
+    assert!(md.contains("&lt;sup&gt;x&lt;/sup&gt;"), "{md}");
+    assert!(!md.contains("<sup>"), "{md}");
+}
+
+#[test]
+fn many_glued_hyphen_breaks_stay_linear() {
+    // 20,000 lines `ab-` in one paragraph: each join is one word longer
+    let mut body = String::new();
+    for i in 0..20_000 {
+        body += &line(&[("ab-", 72.0, 87.0, 10.0, 100.0 + 0.01 * i as f64 + 12.0 * i as f64, true)]);
+    }
+    let t = std::time::Instant::now();
+    let md = convert(&page(&body, ""));
+    assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+    assert!(!md.is_empty());
+}
+
+#[test]
 fn hyphen_broken_paragraphs_join() {
     // a list item whose wrapped line the layout made a paragraph of its own
     let a = text_line("- Benefits under a dependent-care assis-", 100.0);

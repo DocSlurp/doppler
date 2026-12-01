@@ -13,7 +13,8 @@
 //! - a script of a script (the `model` of R^{d_model}) nests, two levels at most;
 //! - a run whose characters all have Unicode superscript or subscript forms (digits, `+ - − = ( )`)
 //!   is written with them (`10²⁰`, `x₁`); any other run as `<sup>...</sup>` or
-//!   `<sub>...</sub>` (HTML table cells keep those four tags, see [`unescape_script_tags`]);
+//!   `<sub>...</sub>` (kept as control characters while the page is laid out, written as tags
+//!   in the Markdown and in HTML table cells, see [`tags`]);
 //! - the space after the run follows the gap at the base word's size, not pdftotext's
 //!   `spaceAfter` at the script's size.
 //!
@@ -29,6 +30,14 @@ use crate::pyc::{pmax, pmin};
 
 /// The longest word (in characters) read as a script; longer ones are text of their own.
 const MAX_SCRIPT_CHARS: usize = 64;
+/// The tags of a run, as control characters while the page is laid out (word text never holds
+/// one: the parser drops C0 controls), so a PDF's own `<sup>` text stays text; [`tags`] writes
+/// them as `<sup>`, `</sup>`, `<sub>`, `</sub>` in the Markdown.
+const SUP_OPEN: char = '\u{1}';
+const SUP_CLOSE: char = '\u{2}';
+const SUB_OPEN: char = '\u{3}';
+const SUB_CLOSE: char = '\u{4}';
+
 /// The largest baseline shift of a script, in sizes of the word it is attached to.
 const MAX_SHIFT: f64 = 0.65;
 /// Nesting kept: a script, and a script of that script.
@@ -119,17 +128,17 @@ impl Run {
             return;
         }
         let (open, close) = match self.kind {
-            Kind::Sup => ("<sup>", "</sup>"),
-            Kind::Sub => ("<sub>", "</sub>"),
+            Kind::Sup => (SUP_OPEN, SUP_CLOSE),
+            Kind::Sub => (SUB_OPEN, SUB_CLOSE),
         };
-        out.push_str(open);
+        out.push(open);
         for p in &self.parts {
             match p {
                 Part::Text(t) => out.push_str(t),
                 Part::Run(r) => r.render(out),
             }
         }
-        out.push_str(close);
+        out.push(close);
     }
 }
 
@@ -252,10 +261,13 @@ fn rewrite_line(line: &Line, p: &Params) -> Option<Line> {
                     outer.parts.push(Part::Run(run));
                 }
                 let (run, _) = open.last_mut().expect("open run");
+                // words of a run keep the spaces between them, at the run's own size
+                let space = if gap > 0.15 * pmax(w.size, 1.0) { " " } else { "" };
                 if let Some(Part::Text(t)) = run.parts.last_mut() {
+                    t.push_str(space);
                     t.push_str(&w.text);
                 } else {
-                    run.parts.push(Part::Text(w.text.to_string()));
+                    run.parts.push(Part::Text(format!("{space}{}", w.text)));
                 }
                 if let Some(last) = out.last_mut() {
                     last.x1 = pmax(last.x1, w.x1);
@@ -415,27 +427,29 @@ pub(crate) fn rewrite_page(page: &mut Page, p: &Params) -> usize {
     n
 }
 
-/// A table cell's text escaped for HTML (`&`, `<`, `>`, `"`), with the four script tags this
-/// pass writes kept as tags.
-pub(crate) fn html_cell(x: &str) -> String {
-    let e = x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
-    match unescape_script_tags(&e) {
-        std::borrow::Cow::Borrowed(_) => e,
-        std::borrow::Cow::Owned(o) => o,
+/// `md` with the run tags written out (see [`SUP_OPEN`]).
+pub(crate) fn tags(md: &str) -> std::borrow::Cow<'_, str> {
+    if !md.contains([SUP_OPEN, SUP_CLOSE, SUB_OPEN, SUB_CLOSE]) {
+        return std::borrow::Cow::Borrowed(md);
     }
+    let mut out = String::with_capacity(md.len() + 16);
+    for c in md.chars() {
+        match c {
+            SUP_OPEN => out.push_str("<sup>"),
+            SUP_CLOSE => out.push_str("</sup>"),
+            SUB_OPEN => out.push_str("<sub>"),
+            SUB_CLOSE => out.push_str("</sub>"),
+            c => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
-/// In an escaped HTML table cell, the four script tags this pass writes come back as tags.
-pub(crate) fn unescape_script_tags(cell: &str) -> std::borrow::Cow<'_, str> {
-    if !cell.contains("&lt;su") && !cell.contains("&lt;/su") {
-        return std::borrow::Cow::Borrowed(cell);
-    }
-    std::borrow::Cow::Owned(
-        cell.replace("&lt;sup&gt;", "<sup>")
-            .replace("&lt;/sup&gt;", "</sup>")
-            .replace("&lt;sub&gt;", "<sub>")
-            .replace("&lt;/sub&gt;", "</sub>"),
-    )
+/// A table cell's text escaped for HTML (`&`, `<`, `>`, `"`), with this pass's run tags written
+/// as tags (a PDF's own `<sup>` text stays escaped).
+pub(crate) fn html_cell(x: &str) -> String {
+    let e = x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    tags(&e).into_owned()
 }
 
 #[cfg(test)]
@@ -467,7 +481,7 @@ mod tests {
     fn text(words: Vec<Word>) -> String {
         let line = Line::new(words, 0, 0);
         match rewrite_line(&line, &Params::default()) {
-            Some(l) => l.text().to_string(),
+            Some(l) => tags(l.text()).into_owned(),
             None => line.text().to_string(),
         }
     }
@@ -528,6 +542,16 @@ mod tests {
     }
 
     #[test]
+    fn words_of_a_run_keep_their_spaces() {
+        let t = text(vec![
+            word("see", 100.0, 115.0, 10.0, 100.0, false),
+            word("[1,", 115.0, 122.0, 7.0, 96.4, true),
+            word("2]", 124.5, 130.0, 7.0, 96.4, true),
+        ]);
+        assert_eq!(t, "see<sup>[1, 2]</sup>");
+    }
+
+    #[test]
     fn footnote_marker_attaches() {
         let t = text(vec![
             word("gradients", 174.3, 210.8, 10.0, 613.0, true),
@@ -560,6 +584,6 @@ mod tests {
 
     #[test]
     fn html_cells_keep_script_tags_only() {
-        assert_eq!(unescape_script_tags("d&lt;sub&gt;k&lt;/sub&gt; &lt;b&gt;"), "d<sub>k</sub> &lt;b&gt;");
+        assert_eq!(html_cell("d\u{3}k\u{4} <sub>x</sub>"), "d<sub>k</sub> &lt;sub&gt;x&lt;/sub&gt;");
     }
 }

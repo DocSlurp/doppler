@@ -1144,6 +1144,9 @@ pub fn parse_with(xhtml: &str, report: &mut ParseReport, glyphs: bool) -> Vec<Pa
 struct ParseState {
     glyphs: bool,
     glyph_target: bool,
+    /// the glyph records that follow belong to a word left out (`widget="1"`): skipped, not
+    /// counted as dropped
+    widget_glyphs: bool,
     line_glyphs: Vec<Glyph>,
     doc_glyphs: usize,
     page_glyphs: usize,
@@ -1169,6 +1172,7 @@ impl Default for ParseState {
         ParseState {
             glyphs: false,
             glyph_target: false,
+            widget_glyphs: false,
             line_glyphs: Vec::new(),
             doc_glyphs: 0,
             page_glyphs: 0,
@@ -1221,6 +1225,7 @@ impl ParseState {
             report,
             glyphs,
             glyph_target,
+            widget_glyphs,
             line_glyphs,
             doc_glyphs,
             page_glyphs,
@@ -1262,6 +1267,7 @@ impl ParseState {
             let have_page = page.is_some();
             if !matches!(tag, Tag::Glyph(_)) {
                 *glyph_target = false;
+                *widget_glyphs = false;
             }
             match tag {
                 Tag::Extra(attrs) => {
@@ -1298,6 +1304,9 @@ impl ParseState {
                     *doc_glyphs += 1;
                 }
                 Tag::Glyph(attrs) => {
+                    if *widget_glyphs {
+                        continue;
+                    }
                     let Some(word) = words.last_mut().filter(|_| *glyph_target && *in_line) else {
                         report.glyphs_skipped += 1;
                         if let Some(pg) = page.as_mut() {
@@ -1634,6 +1643,7 @@ impl ParseState {
                     // drawn by a form field's appearance: the field's record carries its value
                     if a.0[WIDGET] == Some("1") {
                         report.words_widget += 1;
+                        *widget_glyphs = true;
                         continue;
                     }
                     let (Some(x0), Some(y0), Some(x1), Some(y1), Some(size), Some(base)) = (

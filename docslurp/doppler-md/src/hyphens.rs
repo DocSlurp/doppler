@@ -7,8 +7,9 @@
 //! - with the hyphen kept (`dependent-care`) when the hyphenated form appears as a word
 //!   elsewhere within the furniture window (the whole document without one): the document's
 //!   own spelling, no dictionary;
-//! - with the hyphen and a space kept (`public- and private-sector`) when the next word is a
-//!   conjunction: a suspended hyphen, not a break;
+//! - with the hyphen and a space kept (`public- and private-sector`, `Ein- und Ausgang`) when
+//!   the next word is a conjunction followed by a hyphenated or capitalised word: a suspended
+//!   hyphen, not a break;
 //! - else without the hyphen (`computing`).
 //!
 //! Two prose paragraphs of one page that follow each other in reading order are one when the
@@ -104,14 +105,39 @@ pub(crate) enum Join {
     Suspended,
 }
 
+/// The last word of `text` (after its last whitespace), when it is at most [`MAX_WORD_CHARS`]
+/// characters: found from the end, so a paragraph of many glued fragments costs the same.
+fn last_word(text: &str) -> Option<&str> {
+    let mut start = text.len();
+    for (n, (i, c)) in text.char_indices().rev().enumerate() {
+        if c.is_whitespace() {
+            break;
+        }
+        if n >= MAX_WORD_CHARS {
+            return None;
+        }
+        start = i;
+    }
+    Some(&text[start..])
+}
+
 pub(crate) fn decide(text: &str, next: &str, ev: Option<&Evidence>) -> Join {
-    let first = next.split_whitespace().next().unwrap_or("");
+    let mut words = next.split_whitespace();
+    let first = words.next().unwrap_or("");
     let word = trim_punct(first);
-    if CONJUNCTIONS.contains(&&*pyc::py_lower(word)) {
-        return Join::Suspended;
+    // a conjunction, then a word that is hyphenated itself or a capitalised noun: "public- and
+    // private-sector", "Ein- und Ausgang" (a word that ends in a conjunction's letters, "col-"
+    // "or", goes on in lowercase)
+    if CONJUNCTIONS.contains(&&*pyc::py_lower(word)) && first.len() == word.len() {
+        let after = words.next().unwrap_or("");
+        let hyphenated = key(after).is_some();
+        let noun = after.chars().find(|c| c.is_alphanumeric()).is_some_and(|c| c.is_uppercase());
+        if hyphenated || noun {
+            return Join::Suspended;
+        }
     }
     let Some(ev) = ev else { return Join::Word };
-    let head = text.rsplit(char::is_whitespace).next().unwrap_or("");
+    let Some(head) = last_word(text) else { return Join::Word };
     let head = head.trim_start_matches(|c: char| !c.is_alphanumeric());
     if head.is_empty() || word.is_empty() {
         return Join::Word;
@@ -139,8 +165,14 @@ mod tests {
         ev.borrow_mut().insert("dependent-care".into(), 1);
         assert_eq!(decide("a dependent-", "care program.", Some(&ev)), Join::Hyphen);
         assert_eq!(decide("of com-", "puting", Some(&ev)), Join::Word);
-        assert_eq!(decide("public-", "and private", Some(&ev)), Join::Suspended);
+        assert_eq!(decide("public-", "and private-sector", Some(&ev)), Join::Suspended);
         assert_eq!(decide("Medien-", "oder Kanäle", None), Join::Suspended);
+        // a word that ends in a conjunction's letters
+        assert_eq!(decide("the col-", "or of", Some(&ev)), Join::Word);
+        assert_eq!(decide("le mark-", "et share", Some(&ev)), Join::Word);
+        // a very long glued token: no evidence lookup, no quadratic scan
+        let long = "ab".repeat(5000) + "-";
+        assert_eq!(decide(&long, "cd", Some(&ev)), Join::Word);
         assert_eq!(decide("a (dependent-", "care) program", Some(&ev)), Join::Hyphen);
         assert_eq!(decide("of com-", "puting", None), Join::Word);
     }

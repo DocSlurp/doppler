@@ -1211,8 +1211,8 @@ scripts as LaTeX itself). Everything else is unchanged.
   below (`script_shift`), starting within 0.3 of that size after it (`script_gap`), joins that
   word: `10²⁰`, `O(n² · d)`, `x₁`, `gradients⁴.` when every character has a Unicode superscript or
   subscript form (digits, `+ - − = ( )`), else `d<sub>model</sub>`, `W<sub>i</sub><sup>Q</sup>`,
-  `R<sup>d<sub>model</sub></sup>` (nested two levels at most; HTML table cells keep these four
-  tags). The space after a run follows the gap at the base word's size (no more `dk ,`). A line's
+  `R<sup>d<sub>model</sub></sup>` (nested two levels at most; written as tags in HTML table
+  cells too, while a PDF's own `<sup>` text stays escaped there). The space after a run follows the gap at the base word's size (no more `dk ,`). A line's
   first word is never a script; a run that pdftotext split onto a line of its own is moved back
   only when it is digits and signs right after a word ending in a letter or digit. The line keeps
   its size and baseline, so paragraphs, headings and tables are decided as before.
@@ -1231,17 +1231,20 @@ scripts as LaTeX itself). Everything else is unchanged.
   on a line below the nearest line just above it, else on a line of its own where the field is.
   A check box or radio button is `[x]` (on: its `/AS` is not Off) or `[ ]` at its place in its
   row; before a label to its right it opens a list item, one per widget
-  (`- [x] I agree to the terms`). The words the field's appearance drew are dropped (pdftotext
-  marks them `widget="1"`). Values are document data and are written as content only; password
-  fields, hidden fields, push buttons and signatures are not written. At most 1,000 links and
+  (`- [x] I agree to the terms`; a PDF's own word `[x]` at the start of a line does the same).
+  The words the field's appearance drew are dropped (pdftotext marks them `widget="1"`). Values
+  are document data and are written as content only; password fields, fields that are not shown
+  (hidden, no view, optional content off, an empty or off-page box), push buttons and
+  signatures are not written. At most 1,000 links and
   1,000 fields a page; past 4 million word visits a page the page's links are not applied and
-  its fields go on lines of their own. Page facts count filled fields (`filledFields`), never
-  their values.
+  its fields go on lines of their own after its other lines. Page facts count filled fields
+  (`filledFields`, the same count as `forms.filled`), never their values.
 - **Line-end hyphens.** A prose line ending in a letter and a hyphen before a line starting in
   lowercase is one word broken by the layout: joined with the hyphen kept when the hyphenated
   form appears as a word elsewhere within the furniture window (the whole document without
   one: `dependent-care`, `position-wise`), with the hyphen and a space before a conjunction
-  (`public- and private-sector`), else without it (`computing`). The evidence is the document's
+  followed by a hyphenated or capitalised word (`public- and private-sector`, `Ein- und
+  Ausgang`), else without it (`computing`, `color`). The evidence is the document's
   own words (at most 4,096 hyphenated words a page, 64 characters each), never a dictionary.
   Two prose paragraphs in a row are one when the first ends that way and the second starts in
   lowercase on the next line of its column (a list item's wrapped line, a paragraph the layout

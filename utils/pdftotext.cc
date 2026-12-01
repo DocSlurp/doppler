@@ -139,6 +139,8 @@ static bool collectImages = false;
 static bool compactLayout = false;
 static bool glyphRecords = false;
 static bool annotRecords = false;
+// -annots: the records of the page being written (printLine marks the words of recorded widgets)
+static const AnnotRecorder *pageAnnotRecorder = nullptr;
 static char hyphenModeStr[16] = "";
 static int pageFactsFd = -1;
 // -timeout S, -timeout-per-page P, -timeout-max M: the run's wall-clock limit is S seconds plus
@@ -1601,7 +1603,7 @@ static void printLine(FILE *f, const TextLine *line, const UnicodeMap *uMap, con
                 words += word.word->isShown() ? " shown=\"1\"" : " shown=\"0\"";
             }
             words += taggedSpanAttributes(word.word, taggedSpans);
-            if (word.word->isWidgetText()) {
+            if (pageAnnotRecorder && pageAnnotRecorder->recordedWidget(word.word->getWidgetAnnot())) {
                 words += " widget=\"1\"";
             }
             words += ">";
@@ -1630,7 +1632,7 @@ static void printLine(FILE *f, const TextLine *line, const UnicodeMap *uMap, con
             wordXML << (word.word->isShown() ? " shown=\"1\"" : " shown=\"0\"");
         }
         wordXML << taggedSpanAttributes(word.word, taggedSpans);
-        if (word.word->isWidgetText()) {
+        if (pageAnnotRecorder && pageAnnotRecorder->recordedWidget(word.word->getWidgetAnnot())) {
             wordXML << " widget=\"1\"";
         }
         wordXML << ">" << myXmlTokenReplace(word.text->c_str()) << "</word>\n";
@@ -1746,6 +1748,7 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
             glyphAttrs += " xrefRebuilt=\"1\"";
         }
         const AnnotRecorder *annotRecorder = annotRecords ? textOut->getAnnotRecorder() : nullptr;
+        pageAnnotRecorder = annotRecorder;
         if (annotRecorder && annotRecorder->truncated()) {
             glyphAttrs += " annotsTruncated=\"1\"";
         }

@@ -764,7 +764,9 @@ void TextWord::merge(TextWord *word)
     }
     chars.insert(chars.end(), word->chars.begin(), word->chars.end());
     shown = shown || word->shown;
-    widget = widget && word->widget; // the page's own text is never left out
+    if (widget != word->widget) {
+        widget = 0; // the page's own text is never left out
+    }
     edgeEnd = word->edgeEnd;
     charPosEnd = word->charPosEnd;
     if (!link) {
@@ -6138,7 +6140,7 @@ void TextOutputDev::startPage(int pageNum, GfxState *state, XRef * /*xref*/)
         facts->startPage(currentPage, text->getPageWidth(), text->getPageHeight());
     }
     if (annotRecorder) {
-        annotRecorder->startPage();
+        pageAnnots.clear();
         annotPageCTM = state->getCTM(); // the page's default transform: annotation rectangles' base
     }
 }
@@ -6169,8 +6171,11 @@ void TextOutputDev::beginAnnot(Annot *annot)
     if (facts && facts->wantsAnnots()) {
         facts->beginAnnot(annot);
     }
-    if (annotRecorder && annotRecorder->record(annot, annotPageCTM)) {
-        text->setWidgetText(true);
+    if (annotRecorder) {
+        pageAnnots.push_back(annot);
+        if (annot && annot->getType() == Annot::typeWidget) {
+            text->setWidgetAnnot(static_cast<int>(pageAnnots.size()));
+        }
     }
 }
 
@@ -6179,7 +6184,7 @@ void TextOutputDev::endAnnot(Annot *annot)
     if (facts && facts->wantsAnnots()) {
         facts->endAnnot(annot);
     }
-    text->setWidgetText(false);
+    text->setWidgetAnnot(0);
 }
 
 ScanVerdict TextOutputDev::getScan(const ScanThresholds &thresholds) const
@@ -6200,6 +6205,10 @@ ScanVerdict TextOutputDev::getScan(const ScanThresholds &thresholds) const
 
 void TextOutputDev::endPage()
 {
+    if (annotRecorder) {
+        annotRecorder->recordPage(pageAnnots, annotPageCTM, text->getPageWidth(), text->getPageHeight());
+        pageAnnots.clear();
+    }
     if (inlineLinkURIs && currentPage) {
         const std::unique_ptr<Links> pageLinks = currentPage->getLinks();
         for (const std::shared_ptr<AnnotLink> &annot : pageLinks->getLinks()) {

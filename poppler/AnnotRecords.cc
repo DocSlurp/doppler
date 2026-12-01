@@ -20,7 +20,10 @@
 
 #include "Annot.h"
 #include "Array.h"
+#include "Catalog.h"
 #include "Link.h"
+#include "OptionalContent.h"
+#include "PDFDoc.h"
 #include "UTF.h"
 #include "XRef.h"
 
@@ -138,10 +141,20 @@ void trimSpaces(std::string &s)
 
 } // namespace
 
-void AnnotRecorder::startPage()
+void AnnotRecorder::recordPage(const std::vector<Annot *> &annots, const std::array<double, 6> &ctm, double pageW, double pageH)
 {
     page.clear();
+    widgets.assign(annots.size(), false);
     pageTruncated = false;
+    // one guard for the page's reads: they cannot rebuild the cross-reference table, and an
+    // object stream they parse is parsed once for the page
+    std::optional<XRef::RepairGuard> guard;
+    if (xref) {
+        guard.emplace(xref);
+    }
+    for (size_t i = 0; i < annots.size(); ++i) {
+        widgets[i] = record(annots[i], ctm, pageW, pageH);
+    }
 }
 
 Object AnnotRecorder::get(const Object &dict, const char *key)
@@ -150,23 +163,51 @@ Object AnnotRecorder::get(const Object &dict, const char *key)
         return Object::null();
     }
     const Object &nf = dict.dictLookupNF(key);
+    if (nf.isString() && nf.getString().size() > maxValueBytes) {
+        // a direct string: copied cut, never whole
+        size_t keep = maxValueBytes;
+        if (hasUnicodeByteOrderMark(nf.getString()) && keep % 2 != 0) {
+            --keep;
+        }
+        return Object(nf.getString().substr(0, keep));
+    }
     if (!nf.isRef()) {
         return nf.copy();
     }
-    if (!xref || docObjects >= maxDocObjects) {
-        docObjects = maxDocObjects;
+    const Ref ref = nf.getRef();
+    const auto it = objects.find(ref);
+    if (it != objects.end()) {
+        return it->second.copy();
+    }
+    if (!xref || exhausted || objects.size() >= maxDocObjects || docBytes >= maxDocBytes) {
+        exhausted = true;
         return Object::null();
     }
-    ++docObjects;
-    return xref->fetch(nf.getRef());
+    Object obj = xref->fetch(ref);
+    if (obj.isString()) {
+        // kept cut: a value is read from its first maxValueBytes bytes only
+        const std::string &str = obj.getString();
+        docBytes += str.size();
+        if (str.size() > maxValueBytes) {
+            size_t keep = maxValueBytes;
+            if (hasUnicodeByteOrderMark(str) && keep % 2 != 0) {
+                --keep;
+            }
+            obj = Object(str.substr(0, keep));
+        }
+    } else if (obj.isStream()) {
+        obj = Object::null(); // no field value or dictionary is a stream: never read one
+    }
+    objects.emplace(ref, obj.copy());
+    return obj;
 }
 
-bool AnnotRecorder::record(Annot *annot, const std::array<double, 6> &ctm)
+bool AnnotRecorder::record(Annot *annot, const std::array<double, 6> &ctm, double pageW, double pageH)
 {
     if (!annot || (annot->getType() != Annot::typeLink && annot->getType() != Annot::typeWidget)) {
         return false;
     }
-    if (page.size() >= maxPageRecords || docRecords >= maxDocRecords || docObjects >= maxDocObjects) {
+    if (page.size() >= maxPageRecords || docRecords >= maxDocRecords) {
         pageTruncated = true;
         return false;
     }
@@ -191,6 +232,10 @@ bool AnnotRecorder::record(Annot *annot, const std::array<double, 6> &ctm)
             }
         }
     }
+    // on the page and not empty: a widget with an empty or off-page /Rect shows nothing
+    if (!(r.xMax > r.xMin && r.yMax > r.yMin && r.xMax > 0 && r.yMax > 0 && r.xMin < pageW && r.yMin < pageH)) {
+        return false;
+    }
     if (annot->getType() == Annot::typeLink) {
         const LinkAction *action = static_cast<AnnotLink *>(annot)->getAction();
         if (!action || action->getKind() != actionURI || !action->isOk()) {
@@ -211,7 +256,8 @@ bool AnnotRecorder::record(Annot *annot, const std::array<double, 6> &ctm)
         return false; // a link's words are the page's own text
     }
 
-    // a widget: its field's type, flags and value, inherited through /Parent
+    // a widget: its field's type, flags and value, inherited through /Parent; one that is not
+    // shown (hidden, no view, optional content off) is not written
     if (annot->getFlags() & (Annot::flagHidden | Annot::flagNoView)) {
         return false;
     }
@@ -219,10 +265,17 @@ bool AnnotRecorder::record(Annot *annot, const std::array<double, 6> &ctm)
     if (!widget.isDict()) {
         return false;
     }
-    // reads that cannot rebuild the cross-reference table (nothing kept past this scope)
-    std::optional<XRef::RepairGuard> guard;
-    if (xref) {
-        guard.emplace(xref);
+    // optional content, as Annot::isVisible reads it (drawing already resolved it)
+    const Object &oc = widget.dictLookupNF("OC");
+    if (!oc.isNull() && annot->getDoc()) {
+        const OCGs *ocgs = annot->getDoc()->getCatalog()->getOptContentConfig();
+        if (ocgs && !ocgs->optContentIsVisible(&oc)) {
+            return false;
+        }
+    }
+    if (exhausted) {
+        pageTruncated = true;
+        return false;
     }
     Object ft = Object::null(), ff = Object::null(), v = Object::null();
     Object node = widget.copy();
@@ -246,8 +299,8 @@ bool AnnotRecorder::record(Annot *annot, const std::array<double, 6> &ctm)
         }
         node = get(node, "Parent");
     }
-    if (docObjects >= maxDocObjects) {
-        pageTruncated = true;
+    if (exhausted) {
+        pageTruncated = true; // the chain may have been cut
         return false;
     }
     const int flags = ff.isInt() ? ff.getInt() : 0;
@@ -269,7 +322,7 @@ bool AnnotRecorder::record(Annot *annot, const std::array<double, 6> &ctm)
             size_t bytes = 0;
             for (int i = 0; i < std::min(v.arrayGetLength(), 64) && chars < maxValueChars && bytes < maxValueBytes; ++i) {
                 const Object &item = v.getArray()->getNF(i);
-                if (!item.isString()) {
+                if (!item.isString() || item.getString().empty()) {
                     continue;
                 }
                 trimSpaces(r.value);

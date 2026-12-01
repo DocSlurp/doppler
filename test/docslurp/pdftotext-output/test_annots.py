@@ -124,6 +124,40 @@ with t.TempDir() as d:
     _, fields, _, _ = parse(out)
     t.check(len(fields) == 1 and len(fields[0]["value"]) == 1000, "a long value is cut to 1,000 characters through a /Parent cycle", repr([len(f.get("value", "")) for f in fields]))
 
+    # widgets that are not shown are not written: an empty box, a box off the page, optional
+    # content that is off
+    unseen = [
+        widget("/FT /Tx /T (a) /V (empty box) /Rect [0 0 0 0] /DA (/Helv 12 Tf 0 g)"),  # 6
+        widget("/FT /Tx /T (b) /V (off page) /Rect [700 900 800 950] /DA (/Helv 12 Tf 0 g)"),  # 7
+        widget("/FT /Tx /T (c) /V (layer off) /OC 9 0 R /Rect [150 600 400 620] /DA (/Helv 12 Tf 0 g)"),  # 8
+        "<< /Type /OCG /Name (Off) >>",  # 9
+        widget("/FT /Tx /T (d) /V (shown value) /Rect [150 560 400 580] /DA (/Helv 12 Tf 0 g)"),  # 10
+    ]
+    upath = d.write("unseen.pdf", t.simple_page_pdf(
+        b"BT /F1 12 Tf 72 700 Td (Unseen) Tj ET", extra_objects=unseen, page_extra="/Annots [6 0 R 7 0 R 8 0 R 10 0 R]",
+        catalog_extra="/OCProperties << /OCGs [9 0 R] /D << /OFF [9 0 R] >> >>"))
+    _, fields, _, _ = parse(utils.run("pdftotext", "-bbox-layout", "-annots", upath, "-"))
+    t.check([f.get("value") for f in fields] == ["shown value"], "fields that are not shown are not written", repr(fields))
+
+    # one large value shared by the parent of many widgets: each object is read once, so -annots
+    # costs little next to what poppler itself spends on such a form
+    import time
+    # (each widget has an empty appearance, so poppler draws nothing for it)
+    shared = [
+        "<< /FT /Tx /V (%s) >>" % ("s" * 100000),  # 6: the shared parent
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream",  # 7
+    ]
+    kids = [widget("/Parent 6 0 R /AP << /N 7 0 R >> /Rect [%d %d %d %d]" % (10 + (i % 40) * 14, 10 + (i // 40) * 14, 20 + (i % 40) * 14, 20 + (i // 40) * 14)) for i in range(1000)]
+    spath = d.write("shared.pdf", t.simple_page_pdf(b"BT /F1 12 Tf 72 700 Td (Shared) Tj ET", extra_objects=shared + kids, page_extra="/Annots [%s]" % " ".join("%d 0 R" % (8 + i) for i in range(1000))))
+    start = time.monotonic()
+    utils.run("pdftotext", "-bbox-layout", spath, "-", timeout=300)
+    plain_took = time.monotonic() - start
+    start = time.monotonic()
+    _, fields, _, _ = parse(utils.run("pdftotext", "-bbox-layout", "-annots", spath, "-", timeout=300))
+    took = time.monotonic() - start
+    t.check(len(fields) == 1000 and all(len(f["value"]) == 1000 for f in fields), "a shared value is cut for every widget", str(len(fields)))
+    t.check(took < 2 * plain_took + 5, "a shared value is not read again for every widget (%.1f s against %.1f s)" % (took, plain_took))
+
     # page facts: filledFields at the basic level, equal to forms.filled; absent when none
     basic = [json.loads(x) for x in utils.run("pdfpagefacts", path).splitlines()]
     full = [json.loads(x) for x in utils.run("pdfpagefacts", "-level", "full", path).splitlines()]
