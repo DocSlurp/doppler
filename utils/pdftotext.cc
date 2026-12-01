@@ -94,7 +94,11 @@
 #    include <unistd.h>
 #endif
 #include "PageFacts.h"
+#include "TextWorker.h"
 #include "doppler_commit.h"
+#ifndef _WIN32
+#    include <sys/resource.h>
+#endif
 
 static void printInfoString(FILE *f, Dict *infoDict, const char *key, const char *text1, const char *text2, const UnicodeMap *uMap);
 static void printInfoDate(FILE *f, Dict *infoDict, const char *key, const char *text1, const char *text2);
@@ -143,6 +147,8 @@ static int pageFactsFd = -1;
 // P per page of the range (counted once the document is open), at most M (0: no cap); exit
 // code 6 past it. All 0 (the default): no limit.
 static char timeoutArg[16] = "0";
+// -max-memory MiB: the process's address-space limit (0, the default: none)
+static char maxMemoryArg[16] = "0";
 static char timeoutPerPageArg[16] = "0";
 static char timeoutMaxArg[16] = "0";
 static char pageFactsLevel[16] = "basic";
@@ -197,6 +203,7 @@ static const ArgDesc argDesc[] = {
     { .arg = "-page-facts-f", .kind = argInt, .val = &pageFactsFirst, .size = 0, .usage = "page facts: first page to write a page line for (default: the first page read)" },
     { .arg = "-page-facts-l", .kind = argInt, .val = &pageFactsLast, .size = 0, .usage = "page facts: last page to write a page line for (default: the last page read)" },
     { .arg = "-page-facts-timing", .kind = argFlag, .val = &pageFactsTiming, .size = 0, .usage = "page facts: add factsMs to page lines and totalMs, peakRssKiB to the run line (not deterministic)" },
+    { .arg = "-max-memory", .kind = argString, .val = maxMemoryArg, .size = sizeof(maxMemoryArg), .usage = "address-space limit in MiB, 0 for none (default 0)" },
     { .arg = "-timeout", .kind = argString, .val = timeoutArg, .size = sizeof(timeoutArg), .usage = "wall-clock limit for the run in seconds, 0 for none (default 0; exit code 6)" },
     { .arg = "-timeout-per-page", .kind = argString, .val = timeoutPerPageArg, .size = sizeof(timeoutPerPageArg), .usage = "seconds added to -timeout per page of the range (default 0)" },
     { .arg = "-timeout-max", .kind = argString, .val = timeoutMaxArg, .size = sizeof(timeoutMaxArg), .usage = "cap on -timeout plus the per-page seconds, 0 for none (default 0)" },
@@ -1037,7 +1044,51 @@ static constexpr EndOfLineKind defaultEndOfLine()
 #endif
 }
 
+// Caps this process's address space (-max-memory): a small compressed file can make Poppler
+// allocate gigabytes. Allocation failures then end the run (gmalloc aborts).
+static bool limitMemory(const char *arg)
+{
+    long long mebibytes = 0;
+    for (const char *c = arg; *c; ++c) {
+        if (*c < '0' || *c > '9' || mebibytes > (1LL << 30)) {
+            return false;
+        }
+        mebibytes = mebibytes * 10 + (*c - '0');
+    }
+    if (!arg[0] || mebibytes > (1LL << 30)) {
+        return false;
+    }
+#ifndef _WIN32
+    if (mebibytes > 0) {
+        const rlim_t bytes = static_cast<rlim_t>(mebibytes) * 1024 * 1024;
+        struct rlimit current;
+        if (getrlimit(RLIMIT_AS, &current) == 0 && (current.rlim_max == RLIM_INFINITY || bytes < current.rlim_max)) {
+            const struct rlimit wanted = { bytes, current.rlim_max };
+            setrlimit(RLIMIT_AS, &wanted);
+        }
+    }
+#endif
+    return true;
+}
+
+static int convertMain(int argc, char *argv[]);
+
+// -worker FD (only as the sole option): pdftomarkdown --batch's fork server (TextWorker.cc).
+// The state every job's child starts from: GlobalParams, as convertMain would build it.
+static void warmWorker()
+{
+    globalParams = std::make_unique<GlobalParams>();
+}
+
 int main(int argc, char *argv[])
+{
+    if (argc == 3 && strcmp(argv[1], "-worker") == 0) {
+        return runTextWorker(argv[2], convertMain, warmWorker);
+    }
+    return convertMain(argc, argv);
+}
+
+static int convertMain(int argc, char *argv[])
 {
     std::unique_ptr<PDFDoc> doc;
     std::unique_ptr<GooString> textFileName;
@@ -1117,6 +1168,10 @@ int main(int argc, char *argv[])
         error(errCommandLine, -1, "Bad '-scan-max-words' value");
         return 99;
     }
+    if (strlen(maxMemoryArg) + 1 >= sizeof(maxMemoryArg) || !limitMemory(maxMemoryArg)) {
+        error(errCommandLine, -1, "Bad '-max-memory' value: MiB, 0 for none");
+        return 99;
+    }
     scanThresholds.maxVisibleWords = static_cast<size_t>(scanMaxWords);
     // a value that fills its buffer may have been cut short by parseArgs: refused
     if (strlen(scanMinCoverageArg) + 1 >= sizeof(scanMinCoverageArg) || !ScanThresholds::parseShare(scanMinCoverageArg, &scanThresholds.minCoverage)) {
@@ -1166,8 +1221,11 @@ int main(int argc, char *argv[])
     }
 #endif
 
-    // read config file
-    globalParams = std::make_unique<GlobalParams>();
+    // read config file (a -worker job's child has it from the worker: built the same way,
+    // before any argument was read)
+    if (!globalParams) {
+        globalParams = std::make_unique<GlobalParams>();
+    }
 
     if (printEnc) {
         printEncodings();
