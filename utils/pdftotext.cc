@@ -98,6 +98,7 @@
 #endif
 #include "PageFacts.h"
 #include "DocRecords.h"
+#include "TextWorker.h"
 #include "doppler_commit.h"
 
 static void printInfoString(FILE *f, Dict *infoDict, const char *key, const char *text1, const char *text2, const UnicodeMap *uMap);
@@ -1077,7 +1078,24 @@ static constexpr EndOfLineKind defaultEndOfLine()
 #endif
 }
 
+static int convertMain(int argc, char *argv[]);
+
+// -worker FD (only as the sole option): pdftomarkdown --batch's fork server (TextWorker.cc).
+// The state every job's child starts from: GlobalParams, as convertMain would build it.
+static void warmWorker()
+{
+    globalParams = std::make_unique<GlobalParams>();
+}
+
 int main(int argc, char *argv[])
+{
+    if (argc == 3 && strcmp(argv[1], "-worker") == 0) {
+        return runTextWorker(argv[2], convertMain, warmWorker);
+    }
+    return convertMain(argc, argv);
+}
+
+static int convertMain(int argc, char *argv[])
 {
     std::unique_ptr<PDFDoc> doc;
     std::unique_ptr<GooString> textFileName;
@@ -1229,8 +1247,11 @@ int main(int argc, char *argv[])
     limitAddressSpace(maxMemory);
     std::set_new_handler(outOfMemory);
 
-    // read config file
-    globalParams = std::make_unique<GlobalParams>();
+    // read config file (a -worker job's child has it from the worker: built the same way,
+    // before any argument was read)
+    if (!globalParams) {
+        globalParams = std::make_unique<GlobalParams>();
+    }
 
     if (printEnc) {
         printEncodings();
