@@ -1638,8 +1638,10 @@ static void endRecord()
     }
 }
 
-// -records: the font name of the last word sent on this page (Font records set it)
+// -records: the font name of the last word sent on this page (Font records set it), and the
+// font name object it came from
 static std::optional<std::string> recordsFont;
+static const GooString *recordsFontObject = nullptr;
 
 // -records: one word. Its coordinates, size and baseline go as the fixed-point form of the text
 // the XHTML would print; when one has none (not finite, too large) or its colour is not a
@@ -1647,7 +1649,17 @@ static std::optional<std::string> recordsFont;
 // reader parses exactly what it would have.
 static void recordWord(const ProjectedWord &word)
 {
-    const WordMetadata &meta = *word.metadata; // -records needs -wordmeta
+    // the metadata projectWord gives, without copying the font name for every word: the
+    // name is compared by its font object within a page (they live as long as the page)
+    WordMetadata meta;
+    const TextWord *const w = word.word;
+    const GooString *const fontName = w->getLength() > 0 ? w->getFontName(0) : nullptr;
+    meta.fontSize = w->getFontSize();
+    meta.rotation = w->getRotation();
+    meta.spaceAfter = w->hasSpaceAfter();
+    meta.invisible = w->isInvisible();
+    w->getColor(&meta.r, &meta.g, &meta.b);
+    meta.baseline = w->getBaseline();
     // the text up to its first NUL, as myXmlTokenReplace reads it
     const char *const text = word.text->c_str();
     const std::string_view raw(text, strlen(text));
@@ -1682,6 +1694,7 @@ static void recordWord(const ProjectedWord &word)
         coordinate(" yMin", word.bounds.yMin);
         coordinate(" xMax", word.bounds.xMax);
         coordinate(" yMax", word.bounds.yMax);
+        meta.fontName = fontName ? fontName->toStr() : std::string();
         attrs += wordMetaXmlAttributes(meta);
         records->begin(DocRecords::RawWord);
         records->bytes(attrs);
@@ -1689,11 +1702,15 @@ static void recordWord(const ProjectedWord &word)
         endRecord();
         return;
     }
-    if (!recordsFont || *recordsFont != meta.fontName) {
-        recordsFont = meta.fontName;
-        records->begin(DocRecords::Font);
-        records->bytes(myXmlTokenReplace(meta.fontName.c_str()));
-        endRecord();
+    if (!recordsFont || recordsFontObject != fontName) {
+        std::string name = fontName ? fontName->toStr() : std::string();
+        if (!recordsFont || *recordsFont != name) {
+            records->begin(DocRecords::Font);
+            records->bytes(myXmlTokenReplace(name.c_str()));
+            endRecord();
+            recordsFont = std::move(name);
+        }
+        recordsFontObject = fontName;
     }
     const auto byte = [](double c) { return static_cast<uint8_t>(static_cast<int>(std::clamp(c, 0.0, 1.0) * 255.0 + 0.5)); };
     const unsigned rotation = meta.rotation >= 1 && meta.rotation <= 3 ? static_cast<unsigned>(meta.rotation) : 0;
@@ -1713,7 +1730,7 @@ static void printLine(FILE *f, const TextLine *line, const UnicodeMap *uMap, con
 {
     if (records) {
         records->empty(DocRecords::Line);
-        projectLine(line, uMap, true, [&](const ProjectedWord &word) { recordWord(word); });
+        projectLine(line, uMap, false, [&](const ProjectedWord &word) { recordWord(word); });
         records->empty(DocRecords::LineEnd);
         return;
     }
@@ -1919,6 +1936,7 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
             }
             endRecord();
             recordsFont.reset();
+            recordsFontObject = nullptr;
         } else if (collectRules) {
             fprintf(f, "  <page width=\"%f\" height=\"%f\"%s%s>\n", wid, hgt, textOut->getRulesTruncated() ? " rulesTruncated=\"1\"" : "", glyphAttrs.c_str());
         } else {
