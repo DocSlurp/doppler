@@ -733,6 +733,17 @@ fn split_numeric_columns(rows: &[Row], cols: Vec<(f64, f64)>, p: &Params) -> Vec
     out
 }
 
+/// One number in scientific notation set as words: `3.3 · 10` (and its exponent), `1.2 × 10^5`:
+/// at most four words, a multiplication sign among them, the others numbers.
+fn scientific(c: &Line) -> bool {
+    let times = |t: &str| matches!(t, "\u{b7}" | "\u{d7}" | "\u{22c5}" | "x");
+    (3..=4).contains(&c.words.len())
+        && c.words.iter().filter(|w| times(strip(&w.text))).count() == 1
+        && c.words.iter().all(|w| {
+            times(strip(&w.text)) || strip(&w.text).bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',')
+        })
+}
+
 /// A bracketed citation (`[39]`, `[3, 4]`, `[12-15]`): it stays in the cell of the name before it.
 fn citation(t: &str) -> bool {
     let t = strip(t);
@@ -1006,10 +1017,9 @@ fn build_grid_full(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> (Grid, bool
         let mut cells: Vec<Vec<Word>> = vec![Vec::new(); cols.len()];
         for c in &r.cells {
             let mut prev: Option<usize> = None;
-            // a number's words (`3.3 · 10^18` centred across two columns) stay together, in the
-            // column of its middle
-            let whole = (p.numeric_column_split && c.words.len() >= 2 && numeric_segment(c))
-                .then(|| lookup.column((c.x0 + c.x1) / 2.0));
+            // a number in scientific notation (`3.3 · 10^18`, centred across two columns) stays
+            // together, in the column of its middle
+            let whole = (p.numeric_column_split && scientific(c)).then(|| lookup.column((c.x0 + c.x1) / 2.0));
             for w in &c.words {
                 // a citation after a name in the same cell stays with the name
                 let k = match prev {
