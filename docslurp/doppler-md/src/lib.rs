@@ -22,6 +22,7 @@ mod page_layout;
 pub mod params;
 pub mod patterns;
 pub mod prose;
+pub mod records;
 pub mod pyc;
 mod rotation;
 mod stitch;

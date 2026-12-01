@@ -1,26 +1,33 @@
-//! Shared tail of the `doppler-md` and `pdftomarkdown` binaries: read doppler XHTML as it
-//! arrives, convert it page by page, and write the pages and the report. Included by both with
-//! `mod cli;` (not part of the library API).
+//! Shared tail of the `doppler-md` and `pdftomarkdown` binaries: read doppler XHTML (or, in
+//! pdftomarkdown, `pdftotext -records`) as it arrives, convert it page by page, and write the
+//! pages and the report. Included by both with `mod cli;` (not part of the library API).
 
 use std::io::{BufWriter, Read, StdoutLock, Write};
 use std::process::ExitCode;
 
 use doppler_md::model::{self, Parser};
+use doppler_md::records;
 use doppler_md::{BodySample, Converter, HeadingLevels, Options, Params, Report, Window};
 
 /// Read size. Pages are written as soon as the converter's window allows, so this bounds the
 /// input buffered ahead of the parser, not the latency.
 const CHUNK: usize = 64 * 1024;
 
+/// What a [`Run`] reads.
+enum Input {
+    /// doppler XHTML: the parser, at most 3 bytes of a UTF-8 sequence split across reads, and
+    /// the decoded text not parsed yet
+    Xhtml { parser: Parser, partial: Vec<u8>, text: String },
+    /// `pdftotext -records`
+    Records(records::Reader),
+}
+
 /// One conversion: input pieces in through [`Run::read_from`], pages out on stdout joined by
-/// form feeds. Holds the parser's unconsumed input (usually part of a tag), the converter's
-/// window of pages, and at most 3 bytes of an incomplete UTF-8 sequence.
+/// form feeds. Holds the parser's unconsumed input (usually part of a tag or record), the
+/// converter's window of pages, and at most 3 bytes of an incomplete UTF-8 sequence.
 pub struct Run<'p> {
-    parser: Parser,
+    input: Input,
     conv: Converter<'p>,
-    /// bytes of a UTF-8 sequence split across reads
-    partial: Vec<u8>,
-    text: String,
     out: BufWriter<StdoutLock<'static>>,
     written: usize,
     /// flush after every page (a streaming window), not only at the end
@@ -35,15 +42,29 @@ impl<'p> Run<'p> {
     pub fn new(p: &'p Params, o: &Options, win: Window) -> Self {
         let flush_pages = win.furniture.is_some();
         Run {
-            parser: Parser::with_glyphs(o.math),
+            input: Input::Xhtml { parser: Parser::with_glyphs(o.math), partial: Vec::new(), text: String::new() },
             conv: Converter::with(p, *o, win),
-            partial: Vec::new(),
-            text: String::new(),
             out: BufWriter::new(std::io::stdout().lock()),
             written: 0,
             flush_pages,
             write_error: None,
             stop_at_body: false,
+        }
+    }
+
+    /// Read `pdftotext -records` instead of XHTML (before any input; not with glyphs).
+    #[allow(dead_code)] // pdftomarkdown only
+    pub fn read_records(&mut self) {
+        self.input = Input::Records(records::Reader::new());
+    }
+
+    /// Whether the input was complete: always for XHTML (pdftotext's exit status says so), for
+    /// records once the end record was read.
+    #[allow(dead_code)] // pdftomarkdown only
+    pub fn input_complete(&self) -> bool {
+        match &self.input {
+            Input::Xhtml { .. } => true,
+            Input::Records(r) => r.complete(),
         }
     }
 
@@ -85,8 +106,7 @@ impl<'p> Run<'p> {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
             };
-            self.decode(&buf[..n], false);
-            self.feed();
+            self.feed(&buf[..n], false)?;
             if self.stop_at_body && self.conv.body().is_some() && !self.content_truncated() {
                 return Ok(());
             }
@@ -112,13 +132,16 @@ impl<'p> Run<'p> {
     /// Ends the input and writes the remaining pages; the report and how writing went.
     pub fn finish_report(mut self) -> (Report, std::io::Result<()>) {
         if self.write_error.is_none() {
-            self.decode(&[], true);
-            self.feed();
+            // only XHTML holds input back at the end (a record reader keeps an incomplete
+            // record, which input_complete reports)
+            let _ = self.feed(&[], true);
         }
-        let Run { parser, mut conv, mut out, mut written, flush_pages, mut write_error, .. } = self;
-        let parse = parser.finish(&mut |page| {
-            conv.push(page, &mut |_, md| write_page(&mut out, &mut written, flush_pages, &mut write_error, &md))
-        });
+        let Run { input, mut conv, mut out, mut written, flush_pages, mut write_error, .. } = self;
+        let mut emit = |page| conv.push(page, &mut |_, md| write_page(&mut out, &mut written, flush_pages, &mut write_error, &md));
+        let parse = match input {
+            Input::Xhtml { parser, .. } => parser.finish(&mut emit),
+            Input::Records(reader) => reader.finish(&mut emit),
+        };
         let report = conv.finish(parse, &mut |_, md| write_page(&mut out, &mut written, false, &mut write_error, &md));
         if write_error.is_none()
             && let Err(e) = out.flush()
@@ -128,18 +151,22 @@ impl<'p> Run<'p> {
         (report, write_error.map_or(Ok(()), Err))
     }
 
-    fn decode(&mut self, bytes: &[u8], eof: bool) {
-        model::decode_lossy(&mut self.partial, bytes, eof, &mut self.text);
-    }
-
-    /// Passes the decoded text to the parser, its pages to the converter, and the converter's
-    /// pages to stdout.
-    fn feed(&mut self) {
-        let Run { parser, conv, text, out, written, flush_pages, write_error, .. } = self;
-        parser.push(text, &mut |page| {
-            conv.push(page, &mut |_, md| write_page(out, written, *flush_pages, write_error, &md))
-        });
-        text.clear();
+    /// Passes `bytes` to the parser (XHTML decoded first), its pages to the converter, and the
+    /// converter's pages to stdout. A malformed record stream is an error (fixed text).
+    fn feed(&mut self, bytes: &[u8], eof: bool) -> std::io::Result<()> {
+        let Run { input, conv, out, written, flush_pages, write_error, .. } = self;
+        let mut emit = |page| conv.push(page, &mut |_, md| write_page(out, written, *flush_pages, write_error, &md));
+        match input {
+            Input::Xhtml { parser, partial, text } => {
+                model::decode_lossy(partial, bytes, eof, text);
+                parser.push(text, &mut emit);
+                text.clear();
+            }
+            Input::Records(reader) => {
+                reader.push(bytes, &mut emit).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?
+            }
+        }
+        Ok(())
     }
 }
 

@@ -66,6 +66,10 @@ usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --wind
                  invisible-word counts, and its text layer (none, invisible, visible or mixed)
   --strict       full-precision layout coordinates (pdftotext without -compact-layout):
                  the same output as `pdftotext -bbox-layout -wordmeta -rules | doppler-md`
+  --handoff records|xhtml
+                 how pdftotext hands the layout over: binary records (pdftotext -records,
+                 the default; not with --math) or XHTML. The output is the same; xhtml is
+                 for debugging and for pdftotext builds without -records
   --report       print a one-line JSON report to stderr (it always has the body_size and
                  body_color used, and with -f/-l a range object: see --context)
   --params JSON  override layout tuning parameters
@@ -272,6 +276,7 @@ fn main() -> ExitCode {
     let mut opts = Options::default();
     let mut want_report = false;
     let mut strict = false;
+    let mut handoff: Option<bool> = None;
     let mut win = cli::WindowArgs::default();
     let mut context: Option<usize> = None;
     let mut estimate = false;
@@ -321,6 +326,11 @@ fn main() -> ExitCode {
             "--page-info" => page_sizes = true,
             "--page-markers" => opts.page_markers = true,
             "--strict" => strict = true,
+            "--handoff" => match args.next().as_ref().and_then(|v| v.to_str()) {
+                Some("records") => handoff = Some(true),
+                Some("xhtml") => handoff = Some(false),
+                _ => return usage_error("--handoff needs records or xhtml"),
+            },
             "--estimate-body" => estimate = true,
             "--context" => match args.next().and_then(|n| n.into_string().ok()).and_then(|n| n.parse::<usize>().ok()) {
                 Some(n) if n <= cli::MAX_CONTEXT => context = Some(n),
@@ -428,6 +438,12 @@ fn main() -> ExitCode {
     }
     let Some(input) = input else {
         return usage_error("no input FILE");
+    };
+    // records carry no glyph records, so --math reads XHTML
+    let records = match handoff {
+        Some(true) if opts.math => return usage_error("--handoff records does not work with --math"),
+        Some(h) => h,
+        None => !opts.math && RECORDS_BY_DEFAULT,
     };
     if let Err(e) = images.check() {
         return usage_error(&e);
@@ -608,7 +624,7 @@ fn main() -> ExitCode {
             &opts,
             window,
             estimate,
-            strict,
+            (strict, records),
             page_sizes,
             join_page_tables,
             &pass,
@@ -630,6 +646,10 @@ fn main() -> ExitCode {
     code
 }
 
+/// Whether pdftotext hands the layout over as records (`-records`) unless `--handoff` says
+/// otherwise. Both give the same pages and report; records cost less to write and to read.
+const RECORDS_BY_DEFAULT: bool = false;
+
 /// `--images-plan-out`: the file, the page range and the image settings.
 type PlanOut = (NewFile, (Option<u32>, Option<u32>), String);
 
@@ -641,7 +661,7 @@ fn convert(
     opts: &Options,
     window: doppler_md::Window,
     estimate: bool,
-    strict: bool,
+    (strict, records): (bool, bool),
     page_sizes: bool,
     join_page_tables: bool,
     pass: &[OsString],
@@ -681,6 +701,7 @@ fn convert(
     let child = Command::new(&exe)
         .args(["-q", "-bbox-layout", "-wordmeta", "-rules"])
         .args(if strict { None } else { Some("-compact-layout") })
+        .args(if records { Some("-records") } else { None })
         .args(if opts.math { Some("-glyphs") } else { None })
         .args(if opts.markers { Some("-images") } else { None })
         .args(if page_sizes { Some("-crop-sizes") } else { None })
@@ -716,6 +737,9 @@ fn convert(
     );
     let window = if estimate { doppler_md::Window { emit: Some(0), ..window } } else { window };
     let mut run = cli::Run::new(params, opts, window);
+    if records {
+        run.read_records();
+    }
     if join_page_tables && !run.enable_page_table_joining() {
         return usage_error("cannot join page tables with marker mode");
     }
@@ -727,6 +751,10 @@ fn convert(
         Some(mut out) => run.read_from(&mut out),
         None => Ok(()),
     };
+    // a malformed record stream: nothing more is read, and pdftotext need not finish
+    if read.is_err() && records {
+        let _ = child.kill();
+    }
     if estimate && read.is_ok() && run.body_known() && !run.content_truncated() {
         // the sample is complete: the rest of the document is not needed
         let _ = child.kill();
@@ -794,6 +822,11 @@ fn convert(
             Some(n) => eprintln!("pdftomarkdown: {} exited with status {n}", exe.display()),
             None => eprintln!("pdftomarkdown: {} {}", exe.display(), status),
         }
+        return ExitCode::FAILURE;
+    }
+    // pdftotext succeeded, so its record stream must be whole
+    if !run.input_complete() {
+        eprintln!("pdftomarkdown: the layout records from {} ended early", exe.display());
         return ExitCode::FAILURE;
     }
     let (mut report, written) = run.finish_report();

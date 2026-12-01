@@ -69,6 +69,24 @@ a layout threshold can change the output, so `--strict` drops it: `pdftomarkdown
 FILE.pdf` writes the same bytes as `pdftotext -bbox-layout -wordmeta -rules FILE.pdf - |
 doppler-md`, the form the golden set and `parity.sh` use.
 
+### Record handoff (`--handoff records|xhtml`)
+
+pdftotext can hand the layout over as binary records (`pdftotext -records`) instead of XHTML:
+a magic and protocol version, then length-prefixed records for pages, flows, blocks, lines,
+words (with their metadata), rules, images and drawing clusters. `src/records.rs` describes the
+format; its reader builds the pages through the XHTML parser's own handlers, so the converter
+sees the same pages and report either way. Every number is sent as the fixed-point form of the
+text the XHTML prints for it (`m / 10^k`, the division the XHTML reader makes for that text) or,
+when that form is not exact, as the text itself; a word that has no such form is sent as its
+XHTML attributes. The output does not depend on the handoff: `scripts/records_diff.py` compares
+both on a corpus (Markdown, `--html`, `--markers`, `--strict`, `--stream`, ranges, the body
+estimate, `--images-dir` folders and page facts), and `tests/records.rs` does so on synthesized
+PDFs. `--math` reads XHTML (records carry no glyph records). The reader bounds every length (a
+record at 64 MiB), checks every flag and kind, and stops at the first malformed record: the
+conversion fails with a fixed message (no document data) and no Markdown; a stream that ends
+without its end record although pdftotext succeeded fails the same way. `--handoff xhtml` keeps
+the XHTML path, for debugging and for a pdftotext without `-records`.
+
 ## Math (`--math`)
 
 `--math` (library: `Options::math`) reads typeset math and writes it as LaTeX: `$...$` inline,
@@ -1235,6 +1253,9 @@ for the measured baseline and scoring coverage.
   differential fuzz against the Python reference (Unicode case and final sigma, entities, line
   separators, malformed numbers, truncation, tight work limits).
 - `scripts/make_adversarial.py`: hostile pages for timing and Rust-vs-Rust differential runs.
+- `python3 -I scripts/records_diff.py --pdftomarkdown target/release/pdftomarkdown DIR...`:
+  `--handoff records` against `--handoff xhtml` on every PDF in DIR under ten option sets
+  (stdout, stderr, exit status, `--images-dir` folder, page facts); one line per difference.
 
 ### Margin headings
 
