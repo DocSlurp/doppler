@@ -32,6 +32,7 @@
 #include <string>
 #include <vector>
 #ifndef _WIN32
+#    include <csignal>
 #    include <sys/resource.h>
 #    include <unistd.h>
 #endif
@@ -60,6 +61,7 @@ enum ExitCode
 static char maxPagesArg[32] = "100000";
 static char maxDepthArg[32] = "256";
 static char maxMemoryArg[32] = "4096";
+static char timeoutArg[32] = "600";
 static bool printClaimed = false;
 static bool printVersion = false;
 static bool printHelp = false;
@@ -70,6 +72,8 @@ static const ArgDesc argDesc[] = { { .arg = "-max-pages", .kind = argString, .va
                                    { .arg = "--max-depth", .kind = argString, .val = maxDepthArg, .size = sizeof(maxDepthArg), .usage = "same as -max-depth" },
                                    { .arg = "-max-memory", .kind = argString, .val = maxMemoryArg, .size = sizeof(maxMemoryArg), .usage = "address-space limit in MiB, 0 for none (default 4096)" },
                                    { .arg = "--max-memory", .kind = argString, .val = maxMemoryArg, .size = sizeof(maxMemoryArg), .usage = "same as -max-memory" },
+                                   { .arg = "-timeout", .kind = argString, .val = timeoutArg, .size = sizeof(timeoutArg), .usage = "wall-clock limit in seconds, 0 for none (default 600; exit code 3)" },
+                                   { .arg = "--timeout", .kind = argString, .val = timeoutArg, .size = sizeof(timeoutArg), .usage = "same as -timeout" },
                                    { .arg = "-claimed", .kind = argFlag, .val = &printClaimed, .size = 0, .usage = "also print the root /Count claim on a second line (diagnostic only)" },
                                    { .arg = "--claimed", .kind = argFlag, .val = &printClaimed, .size = 0, .usage = "same as -claimed" },
                                    { .arg = "-v", .kind = argFlag, .val = &printVersion, .size = 0, .usage = "print copyright and version info" },
@@ -155,6 +159,18 @@ static void outOfMemory()
     writeDiagnostic("out of memory");
     _Exit(exitLimit);
 }
+
+#ifndef _WIN32
+// -timeout: SIGALRM ends the run with exit code 3 and stdout empty (the count is printed only
+// after the alarm is cancelled).
+static void onTimeout(int /*sig*/)
+{
+    static const char msg[] = "pdfpagecount: timeout\n";
+    ssize_t ignored = write(diagnosticsFd, msg, sizeof(msg) - 1);
+    (void)ignored;
+    _Exit(exitLimit);
+}
+#endif
 
 namespace {
 
@@ -376,16 +392,16 @@ int main(int argc, char *argv[])
 {
     Win32Console win32Console(&argc, &argv);
 
-    long long maxPages = 0, maxDepth = 0, maxMemory = 0;
+    long long maxPages = 0, maxDepth = 0, maxMemory = 0, timeout = 0;
     const bool ok = parseArgs(argDesc, &argc, argv);
-    const bool limitsOk = parseLimit(maxPagesArg, 0, 1000000000LL, &maxPages) && parseLimit(maxDepthArg, 1, 100000, &maxDepth) && parseLimit(maxMemoryArg, 0, 1LL << 30, &maxMemory);
+    const bool limitsOk = parseLimit(maxPagesArg, 0, 1000000000LL, &maxPages) && parseLimit(maxDepthArg, 1, 100000, &maxDepth) && parseLimit(maxMemoryArg, 0, 1LL << 30, &maxMemory) && parseLimit(timeoutArg, 0, 86400, &timeout);
     if (!ok || !limitsOk || argc != 2 || printVersion || printHelp) {
         fprintf(stderr, "pdfpagecount version %s\n", PACKAGE_VERSION);
         fprintf(stderr, "%s\n", popplerCopyright);
         fprintf(stderr, "%s\n", xpdfCopyright);
         if (!printVersion) {
             printUsage("pdfpagecount", "<PDF-file>", argDesc);
-            fprintf(stderr, "Exit codes: 0 ok, 1 open error, 2 encrypted (password required), 3 limit exceeded, 4 malformed page tree, 99 usage.\n");
+            fprintf(stderr, "Exit codes: 0 ok, 1 open error, 2 encrypted (password required), 3 limit exceeded (pages, depth, memory, timeout), 4 malformed page tree, 99 usage.\n");
         }
         if ((printVersion || printHelp) && ok && limitsOk) {
             return exitOk;
@@ -394,6 +410,16 @@ int main(int argc, char *argv[])
     }
 
     silenceStderr();
+#ifndef _WIN32
+    if (timeout > 0) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = onTimeout;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGALRM, &sa, nullptr);
+        alarm(static_cast<unsigned>(timeout));
+    }
+#endif
     limitMemory(maxMemory);
     std::set_new_handler(outOfMemory);
     globalParams = std::make_unique<GlobalParams>();
@@ -449,6 +475,10 @@ int main(int argc, char *argv[])
         return fail(exitMalformed, result.message);
     }
 
+#ifndef _WIN32
+    // the count is printed whole or not at all: no timeout from here
+    alarm(0);
+#endif
     printf("%llu\n", static_cast<unsigned long long>(result.count));
     if (printClaimed) {
         if (result.claimed) {

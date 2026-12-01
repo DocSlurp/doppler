@@ -379,8 +379,9 @@ int main(int argc, char *argv[])
             return fail(exitOpenError, "cannot write output");
         }
         if (textOut.getContentTruncated()) {
-            // Leave the facts stream without a completion record.
-            return fail(exitLimit, "decoded content byte budget exhausted");
+            // Leave the facts stream without a completion record. The page's own limit, or the
+            // run's (ContentReadBudget: the same budget as pdftotext for the same pages)
+            return fail(exitLimit, textOut.contentDocumentBudgetExceeded() ? "document content budget exceeded" : "decoded content byte budget exhausted");
         }
     }
     if (!writeOut(facts.runLine(PACKAGE_VERSION, DOPPLER_COMMIT, millisecondsSince(runStart), stop))) {

@@ -596,3 +596,53 @@ fn pdftotext_always_runs_under_a_time_limit() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(std::fs::read_to_string(&argv).unwrap().lines().count(), runs);
 }
+
+/// A stand-in pdftotext that records its arguments in `argv` and exits with `status`, writing
+/// nothing.
+#[cfg(unix)]
+fn failing_pdftotext(dir: &Path, argv: &Path, status: u8) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = dir.join(format!("pdftotext-{status}"));
+    std::fs::write(&exe, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit {status}\n", argv.display())).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exe
+}
+
+#[cfg(unix)]
+#[test]
+fn pdftotext_memory_limit_and_content_budget() {
+    let scratch = Scratch(std::env::temp_dir().join(format!("pdftomarkdown-limits-{}", std::process::id())));
+    std::fs::create_dir_all(&scratch.0).unwrap();
+    let argv = scratch.0.join("argv.txt");
+    let last_run = || std::fs::read_to_string(&argv).unwrap().lines().last().unwrap_or_default().to_string();
+
+    // the run's content budget (8) and memory (9): exit status 1, a fixed message, no Markdown
+    for (status, message) in [
+        (8, "pdftomarkdown: pdftotext exceeded the document's decoded content budget (status 8); no Markdown"),
+        (9, "pdftomarkdown: pdftotext ran out of memory (status 9; see --text-max-memory); no Markdown"),
+    ] {
+        let fake = failing_pdftotext(&scratch.0, &argv, status);
+        let out = run(&fake, &["x.pdf"]);
+        assert_eq!(out.status.code(), Some(1), "{status}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim_end(), message);
+        // pdftotext's own -max-memory default unless one is given
+        assert!(!last_run().contains("-max-memory"), "{}", last_run());
+    }
+
+    // --text-max-memory is passed through
+    let fake = failing_pdftotext(&scratch.0, &argv, 9);
+    for v in ["0", "512", "1073741824"] {
+        run(&fake, &["--text-max-memory", v, "x.pdf"]);
+        assert!(last_run().contains(&format!("-max-memory {v}")), "{}", last_run());
+    }
+    // bad values are usage errors, before pdftotext runs
+    let runs = std::fs::read_to_string(&argv).unwrap().lines().count();
+    for v in ["-1", "1073741825", "x", "1.5"] {
+        let out = run(&fake, &["--text-max-memory", v, "x.pdf"]);
+        assert_eq!(out.status.code(), Some(2), "{v}");
+    }
+    let out = run(&fake, &["--text-max-memory", "512", "--images-plan", "plan.json", "--images-dir", "d", "x.pdf"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(&argv).unwrap().lines().count(), runs);
+}
