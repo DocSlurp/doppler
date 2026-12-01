@@ -419,11 +419,13 @@ fn public_combined_span_preserves_cells_and_pages() {
         assert!(!output[0].contains("rowspan="));
         assert!(output[0].contains("Boundary"));
     }
-    // Detached fragments and wrapping must use established grid text assembly.
+    // A wrapped fragment inside the merged rectangle joins that cell and keeps the span.
     for text in ["en", "純利益", "123", "العربية"] {
         let fragmented = body.clone() + &line(&word(35., 75., 115., text));
         let (_, output) = both(&page(&fragmented));
-        assert!(!output[0].contains("rowspan="));
+        let merged = format!("<td rowspan=\"2\" colspan=\"2\">Merged {text}</td>");
+        assert!(output[0].contains(&merged), "{}", output[0]);
+        assert_eq!(output[0].matches(text).count(), 1, "{}", output[0]);
     }
     // Split the merged rectangle horizontally: colspan only.
     let (_, cs) = both(&page(&(body.clone() + &rule(20., 220., 120., 120.))));
@@ -447,11 +449,12 @@ fn public_combined_span_preserves_cells_and_pages() {
         }
     }
 
-    // An external title deliberately selects legacy header semantics.
+    // A title line above the table stays a paragraph and the table keeps its spans.
     let header = line(&word(20., 100., 86., "ExternalTitle")) + &body.replace("RightOne", "1.0");
     let (_, headed) = both(&page(&header));
-    assert!(headed[0].contains("<thead>"), "{}", headed[0]);
-    assert!(!headed[0].contains("rowspan="));
+    assert!(headed[0].starts_with("ExternalTitle\n\n<table>"), "{}", headed[0]);
+    assert!(headed[0].contains("rowspan=\"2\" colspan=\"2\""), "{}", headed[0]);
+    assert_eq!(headed[0].matches("ExternalTitle").count(), 1, "{}", headed[0]);
 
     let mut rtl = input.clone();
     for (a, b) in [
