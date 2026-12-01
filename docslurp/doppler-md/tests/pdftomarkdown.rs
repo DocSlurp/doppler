@@ -580,9 +580,11 @@ fn pdftotext_always_runs_under_a_time_limit() {
     assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
     assert_eq!(out.status.code(), Some(1), "{message}");
     assert!(out.stdout.is_empty());
+    // the fake's shell may report its killed `sleep` ("Terminated") before our message
     assert_eq!(
-        message.trim_end(),
-        "pdftomarkdown: pdftotext ran past its time limit (status 6; see --text-timeout); no Markdown"
+        message.trim_end().lines().last().unwrap_or_default(),
+        "pdftomarkdown: pdftotext ran past its time limit (status 6; see --text-timeout); no Markdown",
+        "{message}"
     );
     assert!(last_run().contains("-timeout 1 -timeout-per-page 0 -timeout-max 3600"), "{}", last_run());
 
