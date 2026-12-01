@@ -465,6 +465,19 @@ with t.TempDir() as d:
     for mem in (0, 64):
         rc, stdout, _ = run("pdfpagecount", "-max-memory", mem, flat)
         t.check(rc == OK and stdout == b"2\n", "-max-memory %d: counts a small file" % mem, repr((rc, stdout)))
+    # -timeout (default 600): SIGALRM, exit 3, a fixed message and nothing on stdout. A FIFO
+    # with no writer never opens, so the alarm is what ends the run
+    for args in (("-timeout", 0), ("--timeout", 5)):
+        rc, stdout, _ = run("pdfpagecount", *(args + (flat,)))
+        t.check(rc == OK and stdout == b"2\n", "%s %s: counts a small file" % args, repr((rc, stdout)))
+    for v in (-1, 86401, "x", "1.5"):
+        rc, stdout, _ = run("pdfpagecount", "-timeout", v, flat)
+        t.check(rc == USAGE and stdout == b"", "-timeout %s: exit 99" % v, repr((rc, stdout)))
+    if hasattr(os, "mkfifo"):
+        fifo = os.path.join(d.path, "never-written.pdf")
+        os.mkfifo(fifo)
+        rc, stdout, stderr = run("pdfpagecount", "-timeout", 1, fifo, timeout=30)
+        t.check(rc == LIMIT and stdout == b"" and stderr == b"pdfpagecount: timeout\n", "-timeout 1 on a stalled input: exit 3, fixed message", repr((rc, stdout, stderr)))
     with open("/dev/full", "wb") as full:
         rc = subprocess.run([os.path.join(utils.bindir, "pdfpagecount"), flat], stdout=full, stderr=subprocess.PIPE, timeout=60).returncode
     t.check(rc == OPEN_ERROR, "stdout write failure: exit 1", repr(rc))
