@@ -722,6 +722,85 @@ pub struct Table {
     pub sparse: bool,
     /// the first row is a header assembled from several stacked lines of header text
     pub header_row: bool,
+    /// a multi-level header (upper cells spanning several columns or header rows), top level
+    /// first; `rows[0]` is then its compound row (see [`compound_header`]). Empty otherwise
+    pub head: Vec<Vec<HeadCell>>,
+    /// one band between two rules, holding text but no number: a header the table's body
+    /// (read from its gutters) may follow right under the lower rule
+    pub band_header: bool,
+}
+
+/// One cell of a multi-level table header: its text, its first column and header row, and how
+/// many columns and header rows it covers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeadCell {
+    pub text: String,
+    pub col: usize,
+    pub colspan: usize,
+    pub rowspan: usize,
+}
+
+/// The separator between the levels of a compound header cell (`Accidental Deaths / Rate`).
+pub const HEADER_LEVEL_SEP: &str = " / ";
+
+/// The one-row form of a multi-level header for a pipe table, which has no spans: each column
+/// gets the text of every header cell over it, top level first, joined by
+/// [`HEADER_LEVEL_SEP`]. A cell spanning several columns is repeated over each of them; a cell
+/// spanning header rows counts once.
+pub fn compound_header(head: &[Vec<HeadCell>], ncols: usize) -> Vec<String> {
+    let mut out: Vec<Vec<&str>> = vec![Vec::new(); ncols];
+    for level in head {
+        for c in level {
+            if c.text.is_empty() {
+                continue;
+            }
+            for slot in out.iter_mut().skip(c.col).take(c.colspan) {
+                slot.push(&c.text);
+            }
+        }
+    }
+    out.into_iter().map(|parts| parts.join(HEADER_LEVEL_SEP)).collect()
+}
+
+/// An HTML table whose header is a multi-level `head` (`<th>` with `colspan` and `rowspan`),
+/// then the body rows, in the style of [`grid_html`].
+pub fn head_html(head: &[Vec<HeadCell>], rows: &Grid) -> String {
+    let rtl = rows_rtl(rows.iter().map(Vec::as_slice));
+    let esc = |x: &str| x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let mut lines = vec![if rtl { "<table dir=\"rtl\">".to_string() } else { "<table>".to_string() }];
+    let mut thead = String::from("<thead>");
+    for level in head {
+        let mut cells: Vec<String> = level
+            .iter()
+            .map(|c| {
+                let mut tag = String::from("<th");
+                if c.rowspan > 1 {
+                    tag.push_str(&format!(" rowspan=\"{}\"", c.rowspan));
+                }
+                if c.colspan > 1 {
+                    tag.push_str(&format!(" colspan=\"{}\"", c.colspan));
+                }
+                format!("{tag}>{}</th>", esc(&c.text))
+            })
+            .collect();
+        if rtl {
+            cells.reverse();
+        }
+        thead.push_str(&format!("<tr>{}</tr>", cells.concat()));
+    }
+    thead.push_str("</thead>");
+    lines.push(thead);
+    if !rows.is_empty() {
+        lines.push("<tbody>".to_string());
+        for r in rows {
+            let cells: Vec<String> = r.iter().map(|c| format!("<td>{}</td>", esc(c))).collect();
+            let cells = if rtl { cells.into_iter().rev().collect::<Vec<_>>() } else { cells };
+            lines.push(format!("<tr>{}</tr>", cells.concat()));
+        }
+        lines.push("</tbody>".to_string());
+    }
+    lines.push("</table>".to_string());
+    lines.join("\n")
 }
 
 /// (member line ids, table, bbox x0 y0 x1 y1)
@@ -731,7 +810,15 @@ pub type RuledTable = (Vec<usize>, Table, (f64, f64, f64, f64));
 pub(crate) fn keep_filled(grid: Grid, cols: &[(f64, f64)], header_row: bool) -> Table {
     let keep: Vec<usize> = (0..cols.len()).filter(|&i| grid.iter().any(|row| !row[i].is_empty())).collect();
     let rows = grid.into_iter().map(|row| keep.iter().map(|&i| row[i].clone()).collect()).collect();
-    Table { rows, spans: None, cols: keep.iter().map(|&i| cols[i]).collect(), sparse: false, header_row }
+    Table {
+        rows,
+        spans: None,
+        cols: keep.iter().map(|&i| cols[i]).collect(),
+        sparse: false,
+        header_row,
+        head: Vec::new(),
+        band_header: false,
+    }
 }
 
 /// The column of a word's midpoint, as `build_grid` has always chosen it: the first column
@@ -2261,6 +2348,204 @@ fn ruled_body_below(
     Some(Some(RuledBody { members, cols, bottom }))
 }
 
+/// The most header levels (rule bands) read as one multi-level header.
+const MAX_HEAD_LEVELS: usize = 4;
+
+/// A multi-level header at the top of a ruled table read band by band: the bands above a rule
+/// that does not span the table (it runs under some header cells only), and the band under the
+/// last such rule, when the rule under that band spans the table. Each band is cut into the
+/// table's columns; two columns of a band are one cell unless a vertical rule crosses the band
+/// between them (or, with no vertical rule in the header, unless no text bridges the gap), and a
+/// cell goes on into the band below where no rule separates them. The cells must be rectangles.
+/// Returns the header's bands that hold text (its levels) and their cells, or `None` when the
+/// top is not such a header. Charges the slots, rules and words it visits.
+#[allow(clippy::too_many_arguments)]
+fn ruled_header(
+    rows: &[Row],
+    ys: &[f64],
+    cols: &[(f64, f64)],
+    v: &[VRule],
+    hs: &[(f64, f64, f64)],
+    x0: f64,
+    x1: f64,
+    p: &Params,
+    budget: &mut Budget,
+) -> Option<Option<Vec<Vec<HeadCell>>>> {
+    let nc = cols.len();
+    if ys.len() < 3 || !(2..=64).contains(&nc) || rows.iter().any(|r| r.base < ys[0] - 1.0) {
+        return Some(None);
+    }
+    let nb = ys.len() - 1;
+    // the strokes at y (hs is sorted by y): whether one covers [a, b]
+    let covers = |y: f64, a: f64, b: f64, budget: &mut Budget| -> Option<bool> {
+        let lo = hs.partition_point(|r| r.2 < y - 1.5);
+        let hi = hs.partition_point(|r| r.2 <= y + 1.5).max(lo);
+        budget.scan(hi - lo).then(|| hs[lo..hi].iter().any(|r| r.0 <= a + 1.0 && r.1 >= b - 1.0))
+    };
+    let mut depth = 0;
+    for k in 1..=MAX_HEAD_LEVELS.min(nb - 1) {
+        if !covers(ys[k], x0 + 2.0, x1 - 2.0, budget)? {
+            depth = k + 1;
+        }
+    }
+    if depth == 0 || depth >= nb || !covers(ys[depth], x0 + 2.0, x1 - 2.0, budget)? {
+        return Some(None);
+    }
+    // each row in the first band that holds it, as the band reading places it
+    let band_of = |r: &Row| (0..nb).find(|&k| ys[k] - 1.0 <= r.base && r.base <= ys[k + 1] + 1.0);
+    let levels: Vec<usize> = (0..depth).filter(|&k| rows.iter().any(|r| band_of(r) == Some(k))).collect();
+    let nl = levels.len();
+    if nl < 2 || !budget.spend(nl * nc + row_words(rows)) {
+        return Some(None);
+    }
+    let lo = v.partition_point(|r| r.0 <= x0 + 2.0);
+    let hi = v.partition_point(|r| r.0 < x1 - 2.0).max(lo);
+    let inner = &v[lo..hi];
+    if !budget.scan(inner.len()) {
+        return None;
+    }
+    let header_v = inner.iter().any(|&(_, ya, yb)| ya < ys[depth] - 1.0 && yb > ys[0] + 1.0);
+    // union-find over the slots (level, column)
+    let mut parent: Vec<usize> = (0..nl * nc).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut join = |parent: &mut Vec<usize>, a: usize, b: usize| {
+        let (ra, rb) = (root(parent, a), root(parent, b));
+        if ra != rb {
+            parent[ra.max(rb)] = ra.min(rb);
+        }
+    };
+    for (li, &k) in levels.iter().enumerate() {
+        let mid = (ys[k] + ys[k + 1]) / 2.0;
+        for c in 0..nc - 1 {
+            let (a, b) = (cols[c].1, cols[c + 1].0);
+            let separated = if header_v {
+                let from = inner.partition_point(|r| r.0 < pmin(a, b) - 2.0);
+                let to = inner.partition_point(|r| r.0 <= pmax(a, b) + 2.0).max(from);
+                if !budget.scan(to - from) {
+                    return None;
+                }
+                inner[from..to].iter().any(|&(_, ya, yb)| ya <= mid + 1.0 && yb >= mid - 1.0)
+            } else {
+                // no vertical rule: a cell of this band whose text bridges the gap spans it
+                !rows
+                    .iter()
+                    .filter(|r| band_of(r) == Some(k))
+                    .any(|r| r.cells.iter().any(|cell| cell.x0 < pmin(a, b) - 1.0 && cell.x1 > pmax(a, b) + 1.0))
+            };
+            if !separated {
+                join(&mut parent, li * nc + c, li * nc + c + 1);
+            }
+        }
+    }
+    // a band's cells (its runs of joined columns) go on into the band below where no rule
+    // separates them and that band has a cell over exactly the same columns: a wide upper cell
+    // never takes in the narrower cells under it
+    let mut ends: Vec<Vec<usize>> = Vec::with_capacity(nl);
+    for li in 0..nl {
+        let mut e = Vec::new();
+        for c in 0..nc {
+            if c + 1 == nc || root(&mut parent, li * nc + c) != root(&mut parent, li * nc + c + 1) {
+                e.push(c);
+            }
+        }
+        ends.push(e);
+    }
+    for li in 0..nl.saturating_sub(1) {
+        let (k, next) = (levels[li], levels[li + 1]);
+        let mut start = 0;
+        for &end in &ends[li] {
+            let same = ends[li + 1].contains(&end) && (start == 0 || ends[li + 1].contains(&(start - 1)));
+            let mut ruled = false;
+            if same {
+                for c in start..=end {
+                    let m = (cols[c].0 + cols[c].1) / 2.0;
+                    for &y in &ys[k + 1..=next] {
+                        ruled |= covers(y, m - 1.0, m + 1.0, budget)?;
+                    }
+                }
+            }
+            if same && !ruled {
+                join(&mut parent, li * nc + start, (li + 1) * nc + start);
+            }
+            start = end + 1;
+        }
+    }
+    // every cell a rectangle: (first level, first column, last level, last column, slots)
+    let mut rect: std::collections::BTreeMap<usize, (usize, usize, usize, usize, usize)> = Default::default();
+    for slot in 0..nl * nc {
+        let r = root(&mut parent, slot);
+        let (l, c) = (slot / nc, slot % nc);
+        let e = rect.entry(r).or_insert((l, c, l, c, 0));
+        *e = (e.0.min(l), e.1.min(c), e.2.max(l), e.3.max(c), e.4 + 1);
+    }
+    if rect.values().any(|&(l0, c0, l1, c1, n)| (l1 - l0 + 1) * (c1 - c0 + 1) != n) {
+        return Some(None);
+    }
+    // nothing spans: an ordinary header, read as before
+    if rect.values().all(|&(l0, c0, l1, c1, _)| l0 == l1 && c0 == c1) {
+        return Some(None);
+    }
+    // (checked once the text is known, below: a cell without text spans nothing; open space
+    // beside a header is not a header cell)
+    // the cells' text: each line of a band in order, its words by column, joined as a
+    // paragraph's lines are
+    let lookup = ColumnLookup::new(cols);
+    let mut text: std::collections::BTreeMap<usize, String> = Default::default();
+    for r in rows {
+        let Some(li) = band_of(r).and_then(|k| levels.iter().position(|&l| l == k)) else { continue };
+        let mut parts: std::collections::BTreeMap<usize, Vec<Word>> = Default::default();
+        for c in &r.cells {
+            for w in &c.words {
+                let col = lookup.column((w.x0 + w.x1) / 2.0);
+                parts.entry(root(&mut parent, li * nc + col)).or_default().push(w.clone());
+            }
+        }
+        for (cell, ws) in parts {
+            crate::prose::append_line(text.entry(cell).or_default(), &line_text(ws), p);
+        }
+    }
+    if rect.iter().any(|(r, &(l0, c0, l1, c1, _))| (l1 > l0 || c1 > c0) && text.get(r).is_none_or(|t| t.is_empty())) {
+        return Some(None);
+    }
+    let mut head: Vec<Vec<HeadCell>> = vec![Vec::new(); nl];
+    for (r, &(l0, c0, l1, c1, _)) in &rect {
+        head[l0].push(HeadCell {
+            text: text.get(r).cloned().unwrap_or_default(),
+            col: c0,
+            colspan: c1 - c0 + 1,
+            rowspan: l1 - l0 + 1,
+        });
+    }
+    for level in &mut head {
+        level.sort_by_key(|c| c.col);
+    }
+    Some(Some(head))
+}
+
+/// The cells of a multi-level header over the columns `keep` (in order) of the columns it was
+/// built on: spans shrink to the kept columns, and a cell over none is dropped.
+fn keep_head(head: Vec<Vec<HeadCell>>, keep: &[usize]) -> Vec<Vec<HeadCell>> {
+    head.into_iter()
+        .map(|level| {
+            level
+                .into_iter()
+                .filter_map(|c| {
+                    let inside = |k: &usize| (c.col..c.col + c.colspan).contains(k);
+                    let first = keep.iter().position(|k| inside(k))?;
+                    let colspan = keep.iter().filter(|k| inside(k)).count();
+                    Some(HeadCell { col: first, colspan, ..c })
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Tables outlined by vector rules (doppler -rules): [(members, grid, bbox)].
 pub fn ruled_tables(
     page: &Page,
@@ -2574,6 +2859,9 @@ pub fn ruled_tables(
                 }));
             }
             let mut any = false;
+            // (base, size) of the band's lines: lines side by side on one baseline are the cells
+            // of a row (a row of column numbers under a header), not a caption
+            let mut bases: Vec<(f64, f64)> = Vec::new();
             // the result does not depend on the order lines are visited in
             let lo = by_mid.partition_point(|&(m, _)| m <= a);
             let hi = by_mid.partition_point(|&(m, _)| m < b).max(lo);
@@ -2588,6 +2876,13 @@ pub fn ruled_tables(
                     if segment_count(l, p) != 1 {
                         return Some(false);
                     }
+                    bases.push((l.base(), l.size()));
+                }
+            }
+            if p.ruled_row_not_caption && bases.len() >= 2 {
+                bases.sort_by(|x, y| fcmp(x.0, y.0));
+                if bases.windows(2).any(|w| w[1].0 - w[0].0 <= 0.5 * pmax(w[0].1, 1.0)) {
+                    return Some(false);
                 }
             }
             Some(any)
@@ -2835,6 +3130,7 @@ pub fn ruled_tables(
             let tail: Vec<(f64, f64)> =
                 rows.iter().filter(|r| r.base > ys[ys.len() - 1] + 1.0).map(|r| (r.base - 0.5, r.base + 0.5)).collect();
             let spans: Vec<(f64, f64)> = head.chain(bands.iter().copied()).chain(tail).collect();
+            let lookup = ColumnLookup::new(&cols);
             for (a, b) in spans {
                 // every row is tested for every band, and each word is placed by a scan of the
                 // columns
@@ -2851,8 +3147,11 @@ pub fn ruled_tables(
                 }
                 // Wrapped header lines of a recovered body are joined by a space; stacked
                 // lines of a cell overlap in x, so no gap would separate their words.
+                // (with `ruled_header_spans` each line of a cell is read on its own and the lines
+                // join as a paragraph's do: a line's last word carries no space after it)
+                let by_line = extended || p.ruled_cell_lines;
                 let groups: Vec<Vec<&Row>> =
-                    if extended { band_rows.into_iter().map(|r| vec![r]).collect() } else { vec![band_rows] };
+                    if by_line { band_rows.into_iter().map(|r| vec![r]).collect() } else { vec![band_rows] };
                 let mut texts: Vec<String> = vec![String::new(); cols.len()];
                 let mut value_above = vec![false; cols.len()];
                 let mut stacked_values = false;
@@ -2870,7 +3169,11 @@ pub fn ruled_tables(
                                     .iter()
                                     .position(|&(ca, cb)| quarter > 1.0 && pmin(w.x1, cb) - pmax(w.x0, ca) >= quarter)
                                     .or_else(|| cols.iter().position(|&(ca, cb)| ca - 1.0 <= mid && mid <= cb + 1.0))
-                                    .unwrap_or(cols.len() - 1);
+                                    // between two columns (a header word over a gutter): the
+                                    // nearest column, not the last
+                                    .unwrap_or_else(|| {
+                                        if p.ruled_header_spans { lookup.column(mid) } else { cols.len() - 1 }
+                                    });
                                 cells[k].push(w.clone());
                             }
                         }
@@ -2882,6 +3185,12 @@ pub fn ruled_tables(
                         *above = value;
                     }
                     for (text, part) in texts.iter_mut().zip(&parts) {
+                        if !extended && by_line {
+                            if !part.is_empty() {
+                                crate::prose::append_line(text, part, p);
+                            }
+                            continue;
+                        }
                         if !text.is_empty() && !part.is_empty() && !part.starts_with(['.', ',', ';', ':', ')']) {
                             text.push(' ');
                         }
@@ -2896,7 +3205,20 @@ pub fn ruled_tables(
                     grid.push(texts);
                 }
             }
-            if closed_grid {
+            // a multi-level header over the top bands: one compound row in its place
+            let mut head = Vec::new();
+            if !extended && p.ruled_header_spans {
+                let hb = ruled_header(&rows, ys, &cols, &v, &hs, x0, x1, p, budget)?;
+                if let Some(h) = hb
+                    && grid.len() > h.len()
+                    && grid.iter().all(|r| r.len() == cols.len())
+                {
+                    let compound = compound_header(&h, cols.len());
+                    grid.splice(..h.len(), [compound]);
+                    head = h;
+                }
+            }
+            let mut t = if closed_grid {
                 // Keep empty cells between populated columns. At the outer
                 // edges, all-empty intervals may be divisions of a drawing.
                 let filled = |i: usize| grid.iter().any(|row| !row[i].is_empty());
@@ -2910,10 +3232,31 @@ pub fn ruled_tables(
                         row
                     })
                     .collect();
-                Table { rows, spans: None, cols: cols[first..end].to_vec(), sparse: false, header_row: false }
+                if !head.is_empty() {
+                    head = keep_head(head, &(first..end).collect::<Vec<_>>());
+                }
+                Table {
+                    rows,
+                    spans: None,
+                    cols: cols[first..end].to_vec(),
+                    sparse: false,
+                    header_row: false,
+                    head: Vec::new(),
+                    band_header: false,
+                }
             } else {
+                if !head.is_empty() {
+                    let keep: Vec<usize> =
+                        (0..cols.len()).filter(|&i| grid.iter().any(|row| !row[i].is_empty())).collect();
+                    head = keep_head(head, &keep);
+                }
                 keep_filled(grid, &cols, false)
+            };
+            if !head.is_empty() {
+                t.header_row = true;
+                t.head = head;
             }
+            t
         } else {
             for r in rows.iter_mut() {
                 r.multi = r.cells.len() >= 2;
@@ -2951,6 +3294,9 @@ pub fn ruled_tables(
         }
         if format == TableFormat::Html && !extended {
             grid.spans = ruled_html(page, &members, (x0, y0, x1, y1), p, budget).ok()?;
+        }
+        if p.ruled_header_spans && ys.len() == 2 && !extended {
+            grid.band_header = grid.rows.iter().flatten().all(|c| !c.bytes().any(|b| b.is_ascii_digit()));
         }
         for &i in &members {
             used[i] = true;

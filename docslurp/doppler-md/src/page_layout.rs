@@ -198,6 +198,9 @@ impl PageLayout {
                     .then_some(Tail { block, ..t })
             });
         }
+        if p.ruled_header_spans {
+            join_band_headers(&mut blocks, body);
+        }
         Some(Self { blocks })
     }
 
@@ -748,7 +751,9 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool)
                 Block::Rendered(parts) => return parts.to_vec(),
                 Block::Table(t) => match (tables, t.header) {
                     (TableFormat::Html, header) => {
-                        if header.is_none() && t.table.header_row && t.table.rows.len() > 1 {
+                        if header.is_none() && !t.table.head.is_empty() && !t.table.rows.is_empty() {
+                            crate::tables::head_html(&t.table.head, &t.table.rows[1..].to_vec())
+                        } else if header.is_none() && t.table.header_row && t.table.rows.len() > 1 {
                             grid_html(Some(&t.table.rows[0]), &t.table.rows[1..].to_vec())
                         } else if header.is_none() {
                             t.table.spans.clone().unwrap_or_else(|| grid_html(None, &t.table.rows))
@@ -829,4 +834,86 @@ fn table_title(it: &Paragraph, tab: &PlacedTable, p: &Params) -> bool {
         return false;
     }
     grid[0].iter().any(|c| !strip(c).is_empty() && data_cell(strip(c)))
+}
+
+/// A header drawn between two rules (one band of text without numbers, [`Table::band_header`])
+/// whose body was read from its gutters as a table of its own right under the lower rule: one
+/// table. Each header column goes to the body column it overlaps most (in order, no two to one
+/// column); the header's lines join column by column into one header row.
+fn join_band_headers(blocks: &mut Vec<Block>, body: f64) {
+    let mut i = 0;
+    while i + 1 < blocks.len() {
+        let joined = match (&blocks[i], &blocks[i + 1]) {
+            (Block::Table(a), Block::Table(b)) => band_header_join(a, b, body),
+            _ => None,
+        };
+        if let Some(t) = joined {
+            blocks.splice(i..i + 2, [Block::Table(t)]);
+        }
+        i += 1;
+    }
+}
+
+fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<PlacedTable> {
+    let (ha, tb) = (&a.table, &b.table);
+    if !ha.band_header
+        || a.header.is_some()
+        || b.header.is_some()
+        || !tb.head.is_empty()
+        || tb.band_header
+        || ha.rows.is_empty()
+        || tb.rows.len() < 2
+        || ha.cols.len() < 2
+        || ha.cols.len() > tb.cols.len()
+        || ha.rows.iter().any(|r| r.len() != ha.cols.len())
+        || tb.rows.iter().any(|r| r.len() != tb.cols.len())
+    {
+        return None;
+    }
+    // right under the header's lower rule, across the same width
+    let gap = b.y0 - a.y1;
+    if !(-1.0..=2.5 * body.max(1.0)).contains(&gap) || b.x0 > a.x1 || a.x0 > b.x1 {
+        return None;
+    }
+    let mut map: Vec<usize> = Vec::with_capacity(ha.cols.len());
+    for &(c0, c1) in &ha.cols {
+        let (lo, hi) = (c0 - 2.0, c1 + 2.0);
+        let best = tb
+            .cols
+            .iter()
+            .enumerate()
+            .map(|(k, &(d0, d1))| (k, d1.min(hi) - d0.max(lo)))
+            .filter(|&(_, o)| o > 0.0)
+            .max_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal))?;
+        if map.last().is_some_and(|&m| m >= best.0) {
+            return None;
+        }
+        map.push(best.0);
+    }
+    let mut header = vec![String::new(); tb.cols.len()];
+    for row in &ha.rows {
+        for (cell, &k) in row.iter().zip(&map) {
+            if !cell.is_empty() {
+                if header[k].is_empty() {
+                    header[k] = cell.clone();
+                } else {
+                    header[k].push(' ');
+                    header[k].push_str(cell);
+                }
+            }
+        }
+    }
+    let mut rows = Vec::with_capacity(tb.rows.len() + 1);
+    rows.push(header);
+    rows.extend(tb.rows.iter().cloned());
+    let table = Table { rows, cols: tb.cols.clone(), sparse: tb.sparse, header_row: true, ..Table::default() };
+    Some(PlacedTable {
+        table: Rc::new(table),
+        x0: a.x0.min(b.x0),
+        x1: a.x1.max(b.x1),
+        y0: a.y0,
+        y1: b.y1,
+        header: None,
+        ruled: b.ruled,
+    })
 }
