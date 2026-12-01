@@ -216,7 +216,8 @@ Owner password (for encrypted files).
 User password (for encrypted files).
 .TP
 .BI \-max\-memory " MiB"
-Address-space limit for the process (POSIX), 0 for none (default 2048).
+Address-space limit for the process (POSIX), 0 for none (default 2048); it only ever lowers
+the soft limit.
 Running out of memory exits with status 3.
 .TP
 .BI \-max\-pixels " number"

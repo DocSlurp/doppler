@@ -91,7 +91,8 @@ Stop after this many pages, writing the run line with
 and exiting with 3 (default 100000).
 .TP
 .BI \-max\-memory " MiB"
-Address-space limit, 0 for none (default 4096). Running out of memory exits with 3.
+Address-space limit, 0 for none (default 4096); it only ever lowers the soft limit. Running
+out of memory exits with 3.
 .TP
 .BI \-scan\-max\-words " number"
 A page with more visible words is not a scan (default 20).
@@ -188,7 +189,9 @@ The document is encrypted and needs a password (a doc line with
 is written).
 .TP
 3
-A limit was reached (\-max\-pages, after the lines; memory; or \-timeout).
+A limit was reached (\-max\-pages, after the lines; memory; \-timeout; or the decoded
+content budget, as pdftotext's: 64 MiB a page, 64 MiB plus 1 MiB a page for the run, at most
+4 GiB; stderr says which).
 .TP
 5
 .B \-confine require

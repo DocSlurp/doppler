@@ -769,7 +769,10 @@ first, as the lazy read did (an entry is taken from the newest section that list
   with `error` (or `locked`).
 - `pdfpagefacts` writes nothing but stdout; diagnostics are fixed strings (poppler's messages
   are dropped and fd 2 points at /dev/null while the document is processed); it caps its
-  address space (`-max-memory`, 4096 MiB) and run time (`-timeout`, 600 s, exit 3), closes
+  address space (`-max-memory`, 4096 MiB), run time (`-timeout`, 600 s) and the decoded page
+  content it reads (64 MiB a page, 64 MiB plus 1 MiB a page for the run, at most 4 GiB, as
+  pdftotext: [DOCSLURP.md](../../DOCSLURP.md#limits-and-exit-codes); a page past either is a
+  failed page line and the run stops there, without a run line), all exit 3, closes
   descriptors above 2 at start, and confines itself after opening the file and before
   parsing a byte of it: no file writes or creation, no network, no exec (`-confine
   require|auto|off`, default `require`: a kernel without Landlock or seccomp is exit 5;

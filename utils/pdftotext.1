@@ -443,6 +443,11 @@ Cap on the
 .B \-timeout
 limit with its per-page seconds, 0 for none (default 0).
 .TP
+.BI \-max\-memory " MiB"
+Limit the process's address space (RLIMIT_AS) to this many MiB, 0 for none (default 4096). It
+only ever lowers the soft limit. Past it an allocation exits with code 9 (one made through
+Poppler's gmalloc aborts instead, or leaves the document unreadable).
+.TP
 .BI \-scan\-max\-words " number"
 A page with more visible words is not a scan, for page facts and \-images (default 20).
 .TP
@@ -531,7 +536,19 @@ The run passed its time limit
 .RB ( \-timeout ).
 .TP
 7
-The decoded content byte budget was exhausted. Any output is incomplete.
+A page read more than its 64 MiB of decoded content (streams, forms, patterns, Type 3 glyphs
+and inline images, each time drawn): that page is truncated, the other pages are complete.
+.TP
+8
+The run read past its decoded content budget: 64 MiB plus 1 MiB for every page it has
+started, at most 4 GiB. The page that ran into it is truncated and no later page is read: the
+output ends after it (closed), and stderr says
+.B pdftotext: document content budget exceeded
+(not with \-q).
+.TP
+9
+Out of memory under
+.BR \-max\-memory .
 .TP
 99
 Other error.
