@@ -75,7 +75,7 @@ jobs:
             -DENABLE_UNSTABLE_API_ABI_HEADERS=OFF -DRUN_GPERF_IF_PRESENT=OFF -DBUILD_GTK_TESTS=OFF \
             -DBUILD_QT5_TESTS=OFF -DBUILD_QT6_TESTS=OFF -DBUILD_CPP_TESTS=OFF -DBUILD_MANUAL_TESTS=OFF
           cmake --build build --target pdftotext pdfregions pdfpagefacts docslurp-content-budget-test
-          ctest --test-dir build -R "^docslurp-content-budget$" --output-on-failure
+          ctest --test-dir build -R "^docslurp-(content-budget|text-worker)$" --output-on-failure
           ccache --show-stats || true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -91,4 +91,4 @@ jobs:
           PDFREGIONS: ${{ github.workspace }}/build/utils/pdfregions
         run: |
           cargo test --release --lib
-          cargo test --release --test images_batches --test images_dir --test page_facts --test page_info --test page_scans --test table_pdfs --test math --test stitch --test stream --test units
+          cargo test --release --test images_batches --test images_dir --test page_facts --test page_info --test page_scans --test table_pdfs --test math --test stitch --test stream --test units --test batch --test two_pass
