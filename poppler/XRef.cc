@@ -2306,7 +2306,9 @@ int XRef::countSections(int maxSections, long long maxTokens)
         }
         seen.push_back(pos);
         Goffset parsePos;
-        if (checkedAdd(start, pos, &parsePos) || parsePos < 0 || bytesLeft <= 0) {
+        // a section past the end of the file reads nothing (as readXRef refuses it); refusing it
+        // here also keeps a /Prev near 2^63 out of the substream's offset arithmetic
+        if (checkedAdd(start, pos, &parsePos) || parsePos < 0 || parsePos > str->getStart() + fileLength || bytesLeft <= 0) {
             return 0;
         }
         Parser parser(nullptr, str->makeSubStream(parsePos, true, bytesLeft, Object::null()), true);

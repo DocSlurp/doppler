@@ -35,7 +35,7 @@ namespace doppler_fuzz {
 // (which is kept for real hangs: a loop no page deadline reaches).
 //  - inputs over maxInputBytes are skipped (the .options files also cap -max_len);
 //  - at most maxPages pages are drawn, from the first;
-//  - each input has pageDeadlineMs of drawing (Gfx checks between operators).
+//  - each input has deadlineMs of drawing (where the harness passes Deadline) (Gfx checks between operators).
 constexpr size_t maxInputBytes = 1 << 20;
 constexpr int maxPages = 4;
 constexpr int deadlineMs = 4000;
@@ -71,7 +71,7 @@ struct Input
     std::unique_ptr<PDFDoc> doc;
 };
 
-inline bool open(const uint8_t *data, size_t size, Input *in, const std::function<void()> &onReconstructed = {})
+inline bool openInput(const uint8_t *data, size_t size, Input *in, const std::function<void()> &onReconstructed = {})
 {
     if (size == 0 || size > maxInputBytes) {
         return false;

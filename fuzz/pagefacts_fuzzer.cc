@@ -16,6 +16,7 @@
 //========================================================================
 
 #include <cstdlib>
+#include <algorithm>
 #include <string>
 
 #include "PageFacts.h"
@@ -56,7 +57,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     PageFacts facts(families);
     doppler_fuzz::Input in;
-    if (!doppler_fuzz::open(data, size, &in)) {
+    if (!doppler_fuzz::openInput(data, size, &in)) {
         if (in.doc) {
             checkLine(facts.failedDocLine(in.doc->getErrorCode()));
         }

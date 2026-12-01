@@ -50,7 +50,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     recoverFonts = (bits & 32) != 0;
 
     doppler_fuzz::Input in;
-    if (!doppler_fuzz::open(data, size, &in)) {
+    if (!doppler_fuzz::openInput(data, size, &in)) {
         return 0;
     }
     PDFDoc *doc = in.doc.get();

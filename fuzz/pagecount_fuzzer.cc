@@ -35,7 +35,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     bool reconstructed = false;
     doppler_fuzz::Input in;
-    if (!doppler_fuzz::open(data, size, &in, [&reconstructed] { reconstructed = true; })) {
+    if (!doppler_fuzz::openInput(data, size, &in, [&reconstructed] { reconstructed = true; })) {
         return 0;
     }
     XRef *xref = in.doc->getXRef();

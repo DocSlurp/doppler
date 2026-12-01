@@ -9,6 +9,9 @@ set(DOPPLER_FUZZ_REGRESSIONS ${CMAKE_CURRENT_SOURCE_DIR}/regressions)
 function(doppler_add_fuzzer name)
   cmake_parse_arguments(F "" "" "SOURCES;LIBS;DEFINES" ${ARGN})
   add_executable(${name} ${F_SOURCES})
+  # the build hides symbols by default; libFuzzer finds LLVMFuzzerInitialize by name (dlsym on
+  # macOS), so the entry points must stay visible
+  set_target_properties(${name} PROPERTIES CXX_VISIBILITY_PRESET default VISIBILITY_INLINES_HIDDEN OFF)
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/utils ${CMAKE_BINARY_DIR}/utils)
   target_link_libraries(${name} utils_common_lib ${F_LIBS})
   if(F_DEFINES)
