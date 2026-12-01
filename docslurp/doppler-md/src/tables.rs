@@ -818,6 +818,9 @@ pub struct Table {
     /// one band between two rules, holding text but no number: a header the table's body
     /// (read from its gutters) may follow right under the lower rule
     pub band_header: bool,
+    /// not a table: columns of running text, read column by column as these paragraphs
+    /// ([`prose_columns`]); the layout writes them in the table's place
+    pub prose: Vec<String>,
 }
 
 /// One cell of a multi-level table header: its text, its first column and header row, and how
@@ -908,6 +911,7 @@ pub(crate) fn keep_filled(grid: Grid, cols: &[(f64, f64)], header_row: bool) -> 
         header_row,
         head: Vec::new(),
         band_header: false,
+        prose: Vec::new(),
     }
 }
 
@@ -1155,8 +1159,114 @@ pub fn numbered_list(grid: &Grid, p: &Params) -> bool {
         && median(vals.iter().map(|v| split_count(v) as f64).collect()) >= p.list_value_words
 }
 
+/// Columns of running text read side by side (a newspaper's narrow columns): every column
+/// holds prose, not data. At least three rows; no column of numbers (a third of its cells or
+/// more); every column holds three cells or more, of four words or more (median; of two
+/// columns, one may be a caption beside the text, one or two cells); the first column is not a
+/// column of labels (half its cells ending in a colon); and the text runs on from row to row:
+/// a sixth of the cells or more end in a hyphen broken word, or seven in ten end without
+/// sentence punctuation and three in ten start in lower case. Key/value tables, numbered and
+/// bulleted lists and tables of short cells are not affected.
+pub(crate) fn prose_columns(grid: &Grid) -> bool {
+    let ncols = grid.first().map_or(0, |r| r.len());
+    if grid.len() < 3 || ncols < 2 || grid.iter().any(|r| r.len() != ncols) {
+        return false;
+    }
+    let (mut cells, mut hyphen, mut open, mut lower, mut prose) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    for k in 0..ncols {
+        let vals: Vec<&str> = grid.iter().map(|r| strip(&r[k])).filter(|v| !v.is_empty()).take(10_000).collect();
+        if vals.iter().any(|v| numeric(v)) && vals.iter().filter(|v| numeric(v)).count() * 3 >= vals.len() {
+            return false;
+        }
+        // a column with one or two cells (a caption beside the text) is judged by the others
+        if vals.len() < 3 {
+            continue;
+        }
+        prose += 1;
+        if median(vals.iter().map(|v| split_count(v) as f64).collect()) < 4.0 {
+            return false;
+        }
+        if k == 0 && vals.iter().filter(|v| v.ends_with(':')).count() * 2 >= vals.len() {
+            return false;
+        }
+        for v in &vals {
+            cells += 1;
+            let mut rev = v.chars().rev();
+            let (last, before) = (rev.next(), rev.next());
+            hyphen += (matches!(last, Some('-' | '\u{ad}')) && before.is_some_and(char::is_alphabetic)) as usize;
+            open += !last.is_some_and(|c| matches!(c, '.' | '!' | '?' | ':' | ';' | '»' | '"' | '”' | ')')) as usize;
+            lower += v.chars().next().is_some_and(crate::pyc::is_lower) as usize;
+        }
+    }
+    // every column prose, or two columns of which one is a caption beside the other
+    (prose == ncols || (ncols == 2 && prose == 1))
+        && (hyphen * 6 >= cells || (open * 10 >= cells * 7 && lower * 10 >= cells * 3))
+}
+
+/// The text of a run of rows read as columns of running text ([`prose_columns`]): each column
+/// top to bottom, its lines joined as a paragraph's are (a word broken by a hyphen made
+/// whole). A column's paragraph ends at a row where the column is empty, and where a line after
+/// an end of sentence starts indented (a font size or more right of the column's left edge).
+fn column_paragraphs(run: &[Row], cols: &[(f64, f64)], p: &Params) -> Vec<String> {
+    let lookup = ColumnLookup::new(cols);
+    let n = cols.len();
+    // per row and column: (left edge, text)
+    let mut cells: Vec<Vec<Option<(f64, String)>>> = Vec::with_capacity(run.len());
+    for r in run {
+        let mut words: Vec<Vec<Word>> = vec![Vec::new(); n];
+        for w in r.all_words() {
+            words[lookup.column((w.x0 + w.x1) / 2.0)].push(w.clone());
+        }
+        cells.push(
+            words
+                .into_iter()
+                .map(|ws| {
+                    let x0 = ws.iter().map(|w| w.x0).fold(f64::INFINITY, pmin);
+                    let t = line_text(ws);
+                    (!t.is_empty()).then_some((x0, t))
+                })
+                .collect(),
+        );
+    }
+    let size = pmax(median(run.iter().map(|r| r.size).collect()), 1.0);
+    let mut out = Vec::new();
+    for k in 0..n {
+        let left = cells.iter().filter_map(|r| r[k].as_ref().map(|c| c.0)).fold(f64::INFINITY, pmin);
+        let mut cur = String::new();
+        for row in &cells {
+            match &row[k] {
+                None => {
+                    if !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                }
+                Some((x0, t)) => {
+                    let ended = rstrip_sentence(&cur);
+                    if !cur.is_empty() && ended && *x0 >= left + size {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                    crate::prose::append_line(&mut cur, t, p);
+                }
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+    }
+    out
+}
+
+/// Whether text ends a sentence (`.`, `!`, `?`, or one of those before a closing quote).
+fn rstrip_sentence(t: &str) -> bool {
+    let t = t.trim_end().trim_end_matches(['"', '\u{201d}', '\u{bb}', '\u{2019}', ')']);
+    t.ends_with(['.', '!', '?', ':'])
+}
+
 pub fn plausible(grid: &Grid, p: &Params) -> bool {
     if grid.len() < 2 || grid[0].len() < 2 || numbered_list(grid, p) || not_table_content(grid) {
+        return false;
+    }
+    if p.prose_column_guard && prose_columns(grid) {
         return false;
     }
     let full = grid.iter().filter(|row| row.iter().filter(|x| !x.is_empty()).count() >= 2).count();
@@ -1474,6 +1584,16 @@ fn find_tables_pass(
                         || label_tail_in_amounts(&grid.rows))
                 {
                     rejected.push(run.iter().flat_map(|r| r.ids.iter().copied()).collect());
+                } else if p.prose_column_guard
+                    && !leaders
+                    && prose_columns(&grid.rows)
+                    && !numbered_list(&grid.rows, p)
+                    && !not_table_content(&grid.rows)
+                {
+                    // columns of running text: their lines read column by column
+                    let prose = column_paragraphs(run, &grid.cols, p);
+                    let t = Table { prose, ..Table::default() };
+                    found.push((run.iter().flat_map(|r| r.ids.iter().copied()).collect(), t));
                 } else if plausible(&grid.rows, p) {
                     found.push((run.iter().flat_map(|r| r.ids.iter().copied()).collect(), grid));
                 } else if leaders {
@@ -3361,6 +3481,7 @@ pub fn ruled_tables(
                     header_row: false,
                     head: Vec::new(),
                     band_header: false,
+                    prose: Vec::new(),
                 }
             } else {
                 if !head.is_empty() {
