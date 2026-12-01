@@ -81,6 +81,7 @@
 #include "UnicodeTypeTable.h"
 #include "Link.h"
 #include "TextOutputDev.h"
+#include "AnnotRecords.h"
 #include "TaggedTextEvidence.h"
 #include "CJKRadicals.h"
 #include "Page.h"
@@ -763,6 +764,9 @@ void TextWord::merge(TextWord *word)
     }
     chars.insert(chars.end(), word->chars.begin(), word->chars.end());
     shown = shown || word->shown;
+    if (widget != word->widget) {
+        widget = 0; // the page's own text is never left out
+    }
     edgeEnd = word->edgeEnd;
     charPosEnd = word->charPosEnd;
     if (!link) {
@@ -2736,6 +2740,7 @@ void TextPage::beginWord(const GfxState *state)
     }
 
     curWord = new TextWord(state, rot, curFontSize);
+    curWord->widget = inWidget;
 }
 
 void TextPage::addChar(const GfxState *state, double x, double y, double dx, double dy, CharCode c, int nBytes, const Unicode *u, int uLen)
@@ -6134,6 +6139,15 @@ void TextOutputDev::startPage(int pageNum, GfxState *state, XRef * /*xref*/)
     if (facts) {
         facts->startPage(currentPage, text->getPageWidth(), text->getPageHeight());
     }
+    if (annotRecorder) {
+        pageAnnots.clear();
+        annotPageCTM = state->getCTM(); // the page's default transform: annotation rectangles' base
+    }
+}
+
+void TextOutputDev::setAnnotRecords(XRef *xref)
+{
+    annotRecorder = std::make_unique<AnnotRecorder>(xref);
 }
 
 void TextOutputDev::enableTaggedTextEvidence()
@@ -6157,6 +6171,12 @@ void TextOutputDev::beginAnnot(Annot *annot)
     if (facts && facts->wantsAnnots()) {
         facts->beginAnnot(annot);
     }
+    if (annotRecorder) {
+        pageAnnots.push_back(annot);
+        if (annot && annot->getType() == Annot::typeWidget) {
+            text->setWidgetAnnot(static_cast<int>(pageAnnots.size()));
+        }
+    }
 }
 
 void TextOutputDev::endAnnot(Annot *annot)
@@ -6164,6 +6184,7 @@ void TextOutputDev::endAnnot(Annot *annot)
     if (facts && facts->wantsAnnots()) {
         facts->endAnnot(annot);
     }
+    text->setWidgetAnnot(0);
 }
 
 ScanVerdict TextOutputDev::getScan(const ScanThresholds &thresholds) const
@@ -6184,6 +6205,10 @@ ScanVerdict TextOutputDev::getScan(const ScanThresholds &thresholds) const
 
 void TextOutputDev::endPage()
 {
+    if (annotRecorder) {
+        annotRecorder->recordPage(pageAnnots, annotPageCTM, text->getPageWidth(), text->getPageHeight());
+        pageAnnots.clear();
+    }
     if (inlineLinkURIs && currentPage) {
         const std::unique_ptr<Links> pageLinks = currentPage->getLinks();
         for (const std::shared_ptr<AnnotLink> &annot : pageLinks->getLinks()) {

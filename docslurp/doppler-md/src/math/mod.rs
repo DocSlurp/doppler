@@ -2014,6 +2014,7 @@ fn rebuild(line: &Line, gs: &[G], cuts: &[(usize, usize, Option<(String, f64)>)]
                     invisible: false,
                     shown: None,
                     rot: first.rot,
+                    link: None,
                 });
             }
             i = b;

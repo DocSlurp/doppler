@@ -27,7 +27,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::model::{
-    self, Attrs, CopyClass, ImageAttrs, MAX_PAGE_IMAGES, Page, PageOpen, ParseReport, ParseState, ScanInfo, ScanKind,
+    self, Annot, Attrs, CopyClass, ImageAttrs, MAX_PAGE_IMAGES, Page, PageOpen, ParseReport, ParseState, ScanInfo, ScanKind,
     WordAttrs,
 };
 use crate::pyc::py_float;
@@ -54,6 +54,8 @@ const RULE: u8 = 0x19;
 const IMAGE: u8 = 0x1a;
 const GRAPHIC: u8 = 0x1b;
 const XREF_REBUILT: u8 = 0x1c;
+const LINK: u8 = 0x1d;
+const FIELD: u8 = 0x1e;
 const END: u8 = 0x1f;
 
 const PAGE_RULES_TRUNCATED: u64 = 1 << 0;
@@ -63,11 +65,13 @@ const PAGE_XREF_REBUILT: u64 = 1 << 3;
 const PAGE_NUMBER: u64 = 1 << 4;
 const PAGE_SCAN: u64 = 1 << 5;
 const PAGE_CROP: u64 = 1 << 6;
-const PAGE_FLAGS: u64 = (1 << 7) - 1;
+const PAGE_ANNOTS_TRUNCATED: u64 = 1 << 7;
+const PAGE_FLAGS: u64 = (1 << 8) - 1;
 
 const WORD_SPACE_AFTER: u64 = 1 << 0;
 const WORD_INVISIBLE: u64 = 1 << 1;
-const WORD_FLAGS: u64 = (1 << 4) - 1;
+const WORD_WIDGET: u64 = 1 << 4;
+const WORD_FLAGS: u64 = (1 << 5) - 1;
 
 const IMAGE_MASK: u64 = 1 << 0;
 const IMAGE_REF: u64 = 1 << 1;
@@ -222,6 +226,16 @@ pub fn raw_word_text(raw: &[u8]) -> Rc<str> {
     {
         return Rc::from(s);
     }
+    model::clean_text(&escaped_text(raw))
+}
+
+/// An attribute value or word text as the XHTML reader gets it back after the producer's
+/// escaping (`myXmlTokenReplace`) and the reader's unescaping: control bytes and U+FFFE/U+FFFF
+/// are spaces, and the bytes are decoded as lossy UTF-8.
+fn escaped_text(raw: &[u8]) -> Cow<'_, str> {
+    if !raw.iter().any(|&c| c < 0x20 || c == 0x7f || c == 0xef) {
+        return String::from_utf8_lossy(raw);
+    }
     let mut b = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
@@ -236,7 +250,7 @@ pub fn raw_word_text(raw: &[u8]) -> Rc<str> {
         }
         i += 1;
     }
-    model::clean_text(&String::from_utf8_lossy(&b))
+    Cow::Owned(String::from_utf8_lossy(&b).into_owned())
 }
 
 /// Builds pages from a record stream that arrives in pieces (see the module documentation).
@@ -334,7 +348,7 @@ impl Reader {
                 return Err(RecordError::AfterEnd);
             }
             let kind = data[at];
-            if !(PAGE..=XREF_REBUILT).contains(&kind) && kind != END {
+            if !(PAGE..=END).contains(&kind) {
                 return Err(RecordError::Malformed);
             }
             let Some((len, n)) = varint(&data[at + 1..])? else { break };
@@ -395,6 +409,7 @@ impl Reader {
                         scan,
                         crop,
                         xref_rebuilt: flags & PAGE_XREF_REBUILT != 0,
+                        annots_truncated: flags & PAGE_ANNOTS_TRUNCATED != 0,
                     },
                     emit,
                 );
@@ -431,6 +446,10 @@ impl Reader {
                 let Some((font, style)) = self.font.as_ref() else { return Err(RecordError::Malformed) };
                 if !st.in_line() {
                     st.word_outside_line();
+                    return Ok(());
+                }
+                if flags & WORD_WIDGET != 0 {
+                    st.widget_word();
                     return Ok(());
                 }
                 let mut color = [b'#'; 7];
@@ -511,6 +530,26 @@ impl Reader {
                         smask: flags & IMAGE_SMASK != 0,
                     },
                 );
+            }
+            LINK => {
+                let coords = [f.num(RULE_SCALE)?, f.num(RULE_SCALE)?, f.num(RULE_SCALE)?, f.num(RULE_SCALE)?];
+                let uri = f.bytes()?;
+                f.done()?;
+                st.annot(all(coords), Annot::Link(Some(escaped_text(uri))));
+            }
+            FIELD => {
+                let coords = [f.num(RULE_SCALE)?, f.num(RULE_SCALE)?, f.num(RULE_SCALE)?, f.num(RULE_SCALE)?];
+                let what = match f.byte()? {
+                    1 | 2 => Annot::Text(raw_word_text(f.bytes()?)),
+                    3 | 4 => match f.byte()? {
+                        0 => Annot::Check(false),
+                        1 => Annot::Check(true),
+                        _ => return Err(RecordError::Malformed),
+                    },
+                    _ => return Err(RecordError::Malformed),
+                };
+                f.done()?;
+                st.annot(all(coords), what);
             }
             GRAPHIC => {
                 let coords = [f.num(RULE_SCALE)?, f.num(RULE_SCALE)?, f.num(RULE_SCALE)?, f.num(RULE_SCALE)?];
@@ -609,8 +648,11 @@ mod tests {
                     raw.extend_from_slice(pieces[rng.below(pieces.len() as u64) as usize]);
                 }
             }
-            let xhtml = model::word_text(&String::from_utf8_lossy(&xml_escape(&raw)));
-            assert_eq!(raw_word_text(&raw), xhtml, "{raw:?}");
+            let escaped = String::from_utf8_lossy(&xml_escape(&raw)).into_owned();
+            assert_eq!(raw_word_text(&raw), model::word_text(&escaped), "{raw:?}");
+            // a URI attribute: unescaped, not cleaned
+            let raw = &raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())];
+            assert_eq!(escaped_text(raw), crate::pyc::html_unescape(&escaped), "{raw:?}");
         }
     }
 
@@ -732,6 +774,9 @@ mod tests {
             if flags & PAGE_XREF_REBUILT != 0 {
                 attrs += " xrefRebuilt=\"1\"";
             }
+            if flags & PAGE_ANNOTS_TRUNCATED != 0 {
+                attrs += " annotsTruncated=\"1\"";
+            }
             self.rec(PAGE, &p);
             self.font = None;
             self.x += &format!("  <page {attrs}>\n");
@@ -776,6 +821,10 @@ mod tests {
                 flags & WORD_SPACE_AFTER,
                 (flags & WORD_INVISIBLE) >> 1
             );
+            if flags & WORD_WIDGET != 0 {
+                self.x.truncate(self.x.len() - 1);
+                self.x += " widget=\"1\">";
+            }
             self.x += &String::from_utf8_lossy(&xml_escape(text));
             self.x += "</word>\n";
         }
@@ -835,6 +884,43 @@ mod tests {
             }
             self.rec(IMAGE, &p);
             self.x += &format!("<image {attrs}/>\n");
+        }
+        fn link(&mut self, c: [&str; 4], uri: &[u8]) {
+            let mut p = Vec::new();
+            for v in c {
+                text_or_fixed(&mut p, v);
+            }
+            bytes(&mut p, uri);
+            self.rec(LINK, &p);
+            self.x += &format!(
+                "<link xMin=\"{}\" yMin=\"{}\" xMax=\"{}\" yMax=\"{}\" uri=\"{}\"/>\n",
+                c[0],
+                c[1],
+                c[2],
+                c[3],
+                String::from_utf8_lossy(&xml_escape(uri))
+            );
+        }
+        /// kind 1 text, 2 choice (with `value`), 3 checkbox, 4 radio (with `on`)
+        fn field(&mut self, c: [&str; 4], kind: u8, value: &[u8], on: bool) {
+            let mut p = Vec::new();
+            for v in c {
+                text_or_fixed(&mut p, v);
+            }
+            p.push(kind);
+            let name = ["", "text", "choice", "checkbox", "radio"][kind as usize];
+            let tail = if kind <= 2 {
+                bytes(&mut p, value);
+                format!("value=\"{}\"", String::from_utf8_lossy(&xml_escape(value)))
+            } else {
+                p.push(on as u8);
+                format!("checked=\"{}\"", on as u8)
+            };
+            self.rec(FIELD, &p);
+            self.x += &format!(
+                "<field xMin=\"{}\" yMin=\"{}\" xMax=\"{}\" yMax=\"{}\" kind=\"{name}\" {tail}/>\n",
+                c[0], c[1], c[2], c[3]
+            );
         }
         fn graphic(&mut self, c: [&str; 4], n: [u64; 4]) {
             let mut p = Vec::new();
@@ -909,6 +995,18 @@ mod tests {
         d.image(["10.00", "x", "20.00", "20.00"], 8, 8, 0, None, 0);
         d.graphic(["1.00", "2.00", "300.00", "400.00"], [3, 40, 12, 9]);
         d.graphic(["5.00", "2.00", "3.00", "400.00"], [1, 1, 1, 1]);
+        d.link(["72.00", "700.00", "130.00", "712.00"], b"https://example.org/a?b=1&c=<2>\"'");
+        d.link(["72.00", "700.00", "130.00", "712.00"], b"mailto:x\x01@y\xef\xbf\xbez\xff");
+        d.link(["nan", "700.00", "130.00", "712.00"], b"https://example.org/");
+        d.link(["140.00", "700.00", "130.00", "712.00"], b"https://example.org/");
+        d.link(["1.00", "2.00", "3.00", "4.00"], "https://example.org/".repeat(103).as_bytes());
+        d.field(["72.00", "600.00", "200.00", "612.00"], 1, b" Jane \x01Doe & <co> ", false);
+        d.field(["72.00", "580.00", "200.00", "592.00"], 2, "Option A, Option B \u{2028}".as_bytes(), false);
+        d.field(["72.00", "560.00", "200.00", "572.00"], 1, b"   ", false);
+        d.field(["72.00", "540.00", "200.00", "552.00"], 1, "x".repeat(1200).as_bytes(), false);
+        d.field(["72.00", "520.00", "80.00", "528.00"], 3, b"", true);
+        d.field(["72.00", "500.00", "80.00", "508.00"], 4, b"", false);
+        d.field(["x", "500.00", "80.00", "508.00"], 4, b"", true);
         d.empty(FLOW, "<flow>\n");
         d.empty(BLOCK, "<block xMin=\"0\">\n");
         d.empty(LINE, "<line xMin=\"1\">\n");
@@ -927,6 +1025,8 @@ mod tests {
         d.word(c, 12_000_000, 709_000_000, "Helvetica", 1, [0, 0, 0], b"left open");
         d.empty(LINE, "<line>\n");
         d.word(c, 12_000_000, 709_000_000, "Helvetica-Oblique", 1, [0, 0, 0], b"kept");
+        d.word(c, 12_000_000, 709_000_000, "Helvetica-Oblique", 1 | WORD_WIDGET, [0, 0, 0], b"Jane Doe");
+        d.raw_word("xMin=\"1.000\" yMin=\"1.000\" xMax=\"2.000\" yMax=\"3.000\" fontName=\"F\" widget=\"1\"", b"drawn");
         d.empty(LINE_END, "</line>\n");
         d.empty(PAGE_END, "</page>\n");
         d.word(c, 12_000_000, 709_000_000, "Helvetica", 1, [0, 0, 0], b"outside");
@@ -936,7 +1036,7 @@ mod tests {
             None,
             Some((3, 2001)),
             Some("bad crop!"),
-            PAGE_CONTENT_TRUNCATED | PAGE_IMAGES_TRUNCATED,
+            PAGE_CONTENT_TRUNCATED | PAGE_IMAGES_TRUNCATED | PAGE_ANNOTS_TRUNCATED,
         );
         d.empty(FLOW, "<flow>\n");
         d.empty(BLOCK, "<block>\n");
@@ -997,6 +1097,9 @@ mod tests {
             assert!(report.rules_skipped > 0 && report.images_skipped > 0 && report.graphics_skipped > 0);
             assert!(report.words_bad_number > 0 && report.words_missing_coord > 0 && report.words_outside_line > 0);
             assert!(report.words_unclosed_line > 0 && report.unclosed_line_at_eof && report.xref_rebuilt);
+            assert_eq!(report.words_widget, 2);
+            assert_eq!((xhtml[0].links.len(), xhtml[0].fields.len()), (2, 5));
+            assert!(xhtml[0].annots_truncated && xhtml[1].annots_truncated && !xhtml[2].annots_truncated);
             assert_eq!(xhtml.len(), 3);
         }
     }

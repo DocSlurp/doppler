@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use crate::patterns::leading_punct;
-use crate::pyc::{self, median, pmax, py_float};
+use crate::pyc::{self, median, pmax, py_float, strip};
 
 pub fn is_rtl(c: char) -> bool {
     matches!(c, '\u{0590}'..='\u{08ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
@@ -61,6 +61,8 @@ pub struct Word {
     /// This word's glyph records (`pdftotext -glyphs`) as a range of [`Page::glyphs`]; empty
     /// without glyph records.
     pub glyphs: GlyphRange,
+    /// The URI of the link annotation over the word (`pdftotext -annots`, see [`crate::annots`]).
+    pub link: Option<Rc<str>>,
 }
 
 /// A range of [`Page::glyphs`].
@@ -192,6 +194,16 @@ impl Line {
             rtl: OnceCell::new(),
             text: OnceCell::new(),
         }
+    }
+
+    /// A line of `words` that keeps `like`'s size and baseline (the medians over its words): a
+    /// line whose words were rewritten (merged or inserted) keeps the statistics its layout
+    /// is decided by.
+    pub fn new_like(words: Vec<Word>, like: &Line) -> Line {
+        let l = Line::new(words, like.block, like.flow);
+        let _ = l.size.set(like.size());
+        let _ = l.base.set(like.base());
+        l
     }
 
     pub fn size(&self) -> f64 {
@@ -380,6 +392,45 @@ pub struct Graphic {
 /// The most vector drawing clusters one page keeps (the producer writes at most 256).
 pub const MAX_PAGE_GRAPHICS: usize = 1024;
 
+/// A link annotation to an http, https or mailto URI (`pdftotext -annots`): where it lies, and
+/// the URI as the producer wrote it (checked again before it is written, see
+/// [`crate::annots`]).
+#[derive(Clone, Debug)]
+pub struct LinkBox {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub uri: Rc<str>,
+}
+
+/// What a form field shows (`pdftotext -annots`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldValue {
+    /// a text or choice field's value (document data)
+    Text(Rc<str>),
+    /// a check box or radio button, on or off
+    Check(bool),
+}
+
+/// A filled form field widget (`pdftotext -annots`).
+#[derive(Clone, Debug)]
+pub struct FieldBox {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub value: FieldValue,
+}
+
+/// Links and form fields one page keeps (the producer writes at most 1,000 records a page).
+pub const MAX_PAGE_LINKS: usize = 1000;
+pub const MAX_PAGE_FIELDS: usize = 1000;
+/// The longest field value kept, in characters (the producer writes at most 1,000).
+pub const MAX_FIELD_CHARS: usize = 1000;
+/// The longest URI kept, in bytes (the producer writes at most 2,048).
+pub const MAX_URI_BYTES: usize = 2048;
+
 #[derive(Debug)]
 pub struct Page {
     /// The producer exhausted its decoded content read budget.
@@ -411,6 +462,12 @@ pub struct Page {
     pub extra_glyphs: Vec<Glyph>,
     /// the producer or the parser dropped glyph records of this page
     pub glyphs_truncated: bool,
+    /// link annotations (`pdftotext -annots`)
+    pub links: Vec<LinkBox>,
+    /// filled form fields (`pdftotext -annots`)
+    pub fields: Vec<FieldBox>,
+    /// the producer or the parser dropped links or fields of this page
+    pub annots_truncated: bool,
 }
 
 impl Page {
@@ -426,7 +483,7 @@ impl Page {
 }
 
 /// The attribute names the converter reads.
-const KEYS: [&str; 35] = [
+const KEYS: [&str; 40] = [
     "xMin",
     "yMin",
     "xMax",
@@ -462,6 +519,11 @@ const KEYS: [&str; 35] = [
     "rebuilt",
     "contentTruncated",
     "shown",
+    "uri",
+    "value",
+    "checked",
+    "widget",
+    "annotsTruncated",
 ];
 
 fn key_index(name: &str) -> Option<usize> {
@@ -502,6 +564,11 @@ fn key_index(name: &str) -> Option<usize> {
         "rebuilt" => 32,
         "contentTruncated" => 33,
         "shown" => 34,
+        "uri" => 35,
+        "value" => 36,
+        "checked" => 37,
+        "widget" => 38,
+        "annotsTruncated" => 39,
         _ => return None,
     })
 }
@@ -676,6 +743,10 @@ enum Tag<'a> {
     Font(&'a str),
     /// `<xg .../>`: a named glyph that belongs to no word (only when parsing glyphs)
     Extra(&'a str),
+    /// `<link .../>` (`pdftotext -annots`)
+    Link(&'a str),
+    /// `<field .../>` (`pdftotext -annots`)
+    Field(&'a str),
 }
 
 const NAMES: [&str; 4] = ["page", "flow", "block", "line"];
@@ -804,6 +875,18 @@ fn tag_at<'s>(s: &'s str, lt: usize, scan: &mut Scan, glyphs: bool) -> Option<(T
         }
         return None;
     }
+    // <link ([^>]*)/> and <field ([^>]*)/>
+    for (n, field) in [("link ", false), ("field ", true)] {
+        if rest.starts_with(n) {
+            let a = lt + 1 + n.len();
+            let gt = scan.gt(b, a)?;
+            if gt > a && b[gt - 1] == b'/' {
+                let attrs = &s[a..gt - 1];
+                return Some((if field { Tag::Field(attrs) } else { Tag::Link(attrs) }, gt + 1));
+            }
+            return None;
+        }
+    }
     // <xref ([^>]*)/>
     if rest.starts_with("xref ") {
         let a = lt + 1 + "xref ".len();
@@ -859,6 +942,11 @@ const SCAN_IMAGE: usize = 27;
 const OVERLAID: usize = 28;
 const SMASK: usize = 29;
 const COPYABLE: usize = 30;
+const URI: usize = 35;
+const VALUE: usize = 36;
+const CHECKED: usize = 37;
+const WIDGET: usize = 38;
+const ANNOTS_TRUNCATED: usize = 39;
 const XREF_REBUILT: usize = 31;
 const REBUILT: usize = 32;
 const CONTENT_TRUNCATED: usize = 33;
@@ -951,6 +1039,9 @@ pub struct ParseReport {
     pub words: usize,
     /// words without one of xMin, yMin, xMax, yMax
     pub words_missing_coord: usize,
+    /// words a form field's appearance drew (`widget="1"`, `pdftotext -annots`): the field's
+    /// own record gives its value
+    pub words_widget: usize,
     /// words with a coordinate, fontSize or baseline that is not a finite number
     pub words_bad_number: usize,
     /// words outside any open `<line>`
@@ -1058,6 +1149,9 @@ pub fn parse_with(xhtml: &str, report: &mut ParseReport, glyphs: bool) -> Vec<Pa
 pub(crate) struct ParseState {
     glyphs: bool,
     glyph_target: bool,
+    /// the glyph records that follow belong to a word left out (`widget="1"`): skipped, not
+    /// counted as dropped
+    widget_glyphs: bool,
     line_glyphs: Vec<Glyph>,
     doc_glyphs: usize,
     page_glyphs: usize,
@@ -1085,6 +1179,7 @@ impl Default for ParseState {
         ParseState {
             glyphs: false,
             glyph_target: false,
+            widget_glyphs: false,
             line_glyphs: Vec::new(),
             doc_glyphs: 0,
             page_glyphs: 0,
@@ -1143,6 +1238,8 @@ pub(crate) struct PageOpen {
     pub crop: Option<Box<str>>,
     /// `xrefRebuilt="1"`
     pub xref_rebuilt: bool,
+    /// `annotsTruncated="1"`
+    pub annots_truncated: bool,
 }
 
 /// An `<image>`'s values besides its box, as [`ParseState::image`] takes them.
@@ -1158,6 +1255,18 @@ pub(crate) struct ImageAttrs {
     pub overlaid0: bool,
     pub copyable: bool,
     pub smask: bool,
+}
+
+/// What a `<link>` or `<field>` carries, as [`ParseState::annot`] takes it.
+pub(crate) enum Annot<'a> {
+    /// the link's URI, unescaped (`None` when absent)
+    Link(Option<Cow<'a, str>>),
+    /// a text or choice field's value, as [`word_text`] reads it
+    Text(Rc<str>),
+    /// a check box or radio button
+    Check(bool),
+    /// another kind of field (left out)
+    Other,
 }
 
 /// A `<word>`'s numbers and metadata once they are known to be valid, as
@@ -1220,6 +1329,7 @@ impl ParseState {
             pos = end;
             if !matches!(tag, Tag::Glyph(_)) {
                 self.glyph_target = false;
+                self.widget_glyphs = false;
             }
             match tag {
                 Tag::Extra(attrs) => self.extra_glyph(attrs, &mut ga),
@@ -1260,6 +1370,21 @@ impl ParseState {
                     a.parse_into(attrs);
                     self.xref(a.0[REBUILT] == Some("1"));
                 }
+                Tag::Link(attrs) | Tag::Field(attrs) => {
+                    if self.page.is_none() {
+                        continue;
+                    }
+                    a.parse_into(attrs);
+                    let what = match tag {
+                        Tag::Link(_) => Annot::Link(a.0[URI].map(pyc::html_unescape)),
+                        _ => match a.0[KIND] {
+                            Some("text" | "choice") => Annot::Text(word_text(a.0[VALUE].unwrap_or(""))),
+                            Some("checkbox" | "radio") => Annot::Check(a.0[CHECKED] == Some("1")),
+                            _ => Annot::Other,
+                        },
+                    };
+                    self.annot(coords(&a), what);
+                }
                 Tag::Graphic(attrs) => {
                     if self.page.is_none() {
                         continue;
@@ -1285,6 +1410,7 @@ impl ParseState {
                         scan: scan_of(a.0[SCAN], a.0[SCAN_IMAGE]),
                         crop: a.0[CROP].filter(|v| crop_value(v)).map(Into::into),
                         xref_rebuilt: a.0[XREF_REBUILT] == Some("1"),
+                        annots_truncated: a.0[ANNOTS_TRUNCATED] == Some("1"),
                     };
                     self.open_page(open, emit);
                 }
@@ -1344,6 +1470,9 @@ impl ParseState {
 
     /// `<g>`: a glyph of the last word.
     fn glyph<'s>(&mut self, attrs: &'s str, ga: &mut [Option<&'s str>; 9]) {
+        if self.widget_glyphs {
+            return;
+        }
         if !(self.glyph_target && self.in_line && !self.words.is_empty()) {
             self.glyph_skipped();
             return;
@@ -1521,6 +1650,9 @@ impl ParseState {
             fonts: Vec::new(),
             extra_glyphs: Vec::new(),
             glyphs_truncated: self.glyphs && (h.content_truncated || h.glyphs_truncated),
+            links: Vec::new(),
+            fields: Vec::new(),
+            annots_truncated: h.annots_truncated,
             width: h.width.unwrap_or(612.0),
             height: h.height.unwrap_or(792.0),
             lines: Vec::new(),
@@ -1590,6 +1722,10 @@ impl ParseState {
             self.report.words_missing_coord += 1;
             return;
         }
+        if a.0[WIDGET] == Some("1") {
+            self.widget_word();
+            return;
+        }
         let (Some(x0), Some(y0), Some(x1), Some(y1), Some(size), Some(base)) = (
             coord(a, X_MIN),
             coord(a, Y_MIN),
@@ -1626,6 +1762,52 @@ impl ParseState {
             },
         };
         self.push_word(w, text());
+    }
+
+    /// A word a form field's appearance drew (`widget="1"`), in an open line: the field's own
+    /// record gives its value; the word and its glyph records are left out.
+    pub(crate) fn widget_word(&mut self) {
+        self.report.words_widget += 1;
+        self.widget_glyphs = true;
+    }
+
+    /// A link or form field of the open page (`pdftotext -annots`); `coords` is `None` when
+    /// one of them is missing or not a finite number.
+    pub(crate) fn annot(&mut self, coords: Option<[f64; 4]>, what: Annot) {
+        let Some(pg) = self.page.as_mut() else { return };
+        let Some([x0, y0, x1, y1]) = coords.filter(|[x0, y0, x1, y1]| x0 <= x1 && y0 <= y1) else {
+            pg.annots_truncated = true;
+            return;
+        };
+        let value = match what {
+            Annot::Link(uri) => {
+                let Some(uri) = uri.filter(|u| u.len() <= MAX_URI_BYTES) else {
+                    pg.annots_truncated = true;
+                    return;
+                };
+                if pg.links.len() >= MAX_PAGE_LINKS {
+                    pg.annots_truncated = true;
+                    return;
+                }
+                pg.links.push(LinkBox { x0, y0, x1, y1, uri: Rc::from(&*uri) });
+                return;
+            }
+            Annot::Text(t) => {
+                let t: String = t.chars().take(MAX_FIELD_CHARS).collect();
+                let t = strip(&t);
+                if t.is_empty() {
+                    return;
+                }
+                FieldValue::Text(Rc::from(t))
+            }
+            Annot::Check(on) => FieldValue::Check(on),
+            Annot::Other => return,
+        };
+        if pg.fields.len() >= MAX_PAGE_FIELDS {
+            pg.annots_truncated = true;
+            return;
+        }
+        pg.fields.push(FieldBox { x0, y0, x1, y1, value });
     }
 
     /// Whether a `<line>` is open (a word outside one is counted and dropped).
@@ -1671,6 +1853,7 @@ impl ParseState {
             invisible: glyphs && w.invisible,
             shown: if glyphs { w.shown } else { None },
             rot: w.rot,
+            link: None,
         });
         self.glyph_target = glyphs;
     }

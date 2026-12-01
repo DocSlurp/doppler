@@ -118,6 +118,49 @@ fn pages() -> Vec<Vec<u8>> {
     pages
 }
 
+/// A page with an AcroForm (a text field, check boxes, a password field), links (https with
+/// characters to escape, javascript, an internal destination) and a superscript.
+fn form_pdf() -> Vec<u8> {
+    let content = concat!(
+        "BT /F1 12 Tf 72 695 Td (Full name:) Tj ET ",
+        "BT /F1 12 Tf 95 643 Td (I agree to the terms) Tj ET ",
+        "BT /F1 12 Tf 95 613 Td (Subscribe to newsletter) Tj ET ",
+        "BT /F1 12 Tf 72 563 Td (See example.org for details) Tj ET ",
+        "BT /F1 12 Tf 72 533 Td (Bad link here) Tj ET ",
+        "BT /F1 12 Tf 72 503 Td (Go to page one) Tj ET ",
+        "BT /F1 12 Tf 72 473 Td (Training cost 1.0 x 10) Tj /F1 8 Tf 4 Ts (20) Tj /F1 12 Tf 0 Ts ( FLOPs) Tj ET ",
+        "BT /F1 12 Tf 72 443 Td (Secret:) Tj ET ",
+    );
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R 12 0 R] /DR << /Font << /Helv 5 0 R >> >> /DA (/Helv 0 Tf 0 g) >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len() + 1),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada \\001Lovelace & <co> \"q\") /F 4 /Rect [150 690 400 710] /P 3 0 R /DA (/Helv 12 Tf 0 g) >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Yes /AS /Yes /F 4 /Rect [72 638 86 652] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (news) /V /Off /AS /Off /F 4 /Rect [72 608 86 622] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [72 558 230 573] /Border [0 0 0] /A << /S /URI /URI (https://example.org/a b?c=1&d=<2>) >> >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [72 528 230 543] /Border [0 0 0] /A << /S /URI /URI (javascript:alert\\(1\\)) >> >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [72 498 230 513] /Border [0 0 0] /Dest [3 0 R /XYZ 0 792 0] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 8192 /T (pw) /V (hunter2) /F 4 /Rect [150 438 400 458] /P 3 0 R /DA (/Helv 12 Tf 0 g) >>".into(),
+    ];
+    let mut pdf = b"%PDF-1.6\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    let mut tail = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for o in offsets {
+        tail += &format!("{o:010} 00000 n \n");
+    }
+    tail += &format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1);
+    pdf.extend_from_slice(tail.as_bytes());
+    pdf
+}
+
 #[test]
 fn records_and_xhtml_give_the_same_output() {
     let Some(pdftotext) = pdftotext() else {
@@ -128,6 +171,8 @@ fn records_and_xhtml_give_the_same_output() {
     std::fs::create_dir_all(&scratch.0).unwrap();
     let file = scratch.0.join("doc.pdf");
     std::fs::write(&file, pdf(&pages())).unwrap();
+    let form = scratch.0.join("form.pdf");
+    std::fs::write(&form, form_pdf()).unwrap();
     let facts = scratch.0.join("facts.jsonl");
     let facts_arg = facts.to_str().unwrap();
     let sets: [&[&str]; 9] = [
@@ -141,13 +186,13 @@ fn records_and_xhtml_give_the_same_output() {
         &["--stream", "--estimate-body"],
         &["--stream", "--markers", "--page-facts", facts_arg, "--page-facts-level", "full", "--report"],
     ];
-    for opts in sets {
+    for (pdf, opts) in [&file, &form].into_iter().flat_map(|f| sets.iter().map(move |o| (f, *o))) {
         let run = |handoff: &str| {
             let _ = std::fs::remove_file(&facts);
             let out = Command::new(PDFTOMARKDOWN)
                 .args(["--handoff", handoff])
                 .args(opts)
-                .arg(&file)
+                .arg(pdf)
                 .env("PDFTOTEXT", &pdftotext)
                 .output()
                 .unwrap();
@@ -155,12 +200,15 @@ fn records_and_xhtml_give_the_same_output() {
         };
         let xhtml = run("xhtml");
         let records = run("records");
-        assert_eq!(xhtml.0, Some(0), "{opts:?}: {}", String::from_utf8_lossy(&xhtml.2));
-        assert!(!xhtml.1.is_empty(), "{opts:?}");
-        assert_eq!(records.0, xhtml.0, "{opts:?}: {}", String::from_utf8_lossy(&records.2));
-        assert_eq!(String::from_utf8_lossy(&records.1), String::from_utf8_lossy(&xhtml.1), "{opts:?}");
-        assert_eq!(String::from_utf8_lossy(&records.2), String::from_utf8_lossy(&xhtml.2), "{opts:?}");
-        assert_eq!(records.3, xhtml.3, "{opts:?}");
+        // (the one-page form has no page 2 for the range set)
+        if pdf == &file || !opts.contains(&"-f") {
+            assert_eq!(xhtml.0, Some(0), "{pdf:?} {opts:?}: {}", String::from_utf8_lossy(&xhtml.2));
+            assert!(!xhtml.1.is_empty(), "{pdf:?} {opts:?}");
+        }
+        assert_eq!(records.0, xhtml.0, "{pdf:?} {opts:?}: {}", String::from_utf8_lossy(&records.2));
+        assert_eq!(String::from_utf8_lossy(&records.1), String::from_utf8_lossy(&xhtml.1), "{pdf:?} {opts:?}");
+        assert_eq!(String::from_utf8_lossy(&records.2), String::from_utf8_lossy(&xhtml.2), "{pdf:?} {opts:?}");
+        assert_eq!(records.3, xhtml.3, "{pdf:?} {opts:?}");
     }
     // --math reads XHTML (records carry no glyphs)
     let out = Command::new(PDFTOMARKDOWN)

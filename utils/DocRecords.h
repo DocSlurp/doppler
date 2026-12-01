@@ -51,6 +51,8 @@ enum Type : uint8_t
     Image = 0x1a,
     Graphic = 0x1b,
     XrefRebuilt = 0x1c,
+    Link = 0x1d,
+    Field = 0x1e,
     End = 0x1f,
 };
 
@@ -62,11 +64,22 @@ inline constexpr unsigned pageXrefRebuilt = 1u << 3;
 inline constexpr unsigned pageNumber = 1u << 4;
 inline constexpr unsigned pageScan = 1u << 5;
 inline constexpr unsigned pageCrop = 1u << 6;
+inline constexpr unsigned pageAnnotsTruncated = 1u << 7;
 
 // Word flags
 inline constexpr unsigned wordSpaceAfter = 1u << 0;
 inline constexpr unsigned wordInvisible = 1u << 1;
 // bits 2-3: rotation 1, 2 or 3 (anything else is 0)
+inline constexpr unsigned wordWidget = 1u << 4;
+
+// Field kinds
+enum FieldKind : uint8_t
+{
+    FieldText = 1,
+    FieldChoice = 2,
+    FieldCheckbox = 3,
+    FieldRadio = 4,
+};
 
 // Image flags
 inline constexpr unsigned imageMask = 1u << 0;
