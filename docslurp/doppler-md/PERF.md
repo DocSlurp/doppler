@@ -191,6 +191,33 @@ HTML instead of a pipe table". That is a format preference, not lost data, so `-
 opt-in output for renderers that want it. Harness and aggregate results:
 `docslurp-review/pdftomarkdown-20261029/`.
 
+## Record handoff: `pdftotext -records` (2026-12-01)
+
+`pdftomarkdown` reads pdftotext's layout as binary records instead of XHTML (`--handoff
+records`, the default; see README.md "Record handoff"). For Ghostscript.pdf the handoff is 6.6 MB
+instead of 42.2 MB. CPU is user+sys of the whole command (pdftotext plus conversion) on Linux
+arm64 in a container that shares 2 CPUs with other builds (load average about 3). The runs
+alternate between the binaries; each figure is a median. The base is master at e39e92248, and
+both binaries are built from the same Poppler library.
+
+| input | master | records | change | pdftotext alone | peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ghostscript.pdf, 497 pages (n=9) | 0.788 s | 0.593 s | -25% | 0.547 -> 0.431 s | 32.9 MiB, unchanged |
+| 6 x Ghostscript.pdf (pdfunite), 2,982 pages (n=5) | 4.41 s | 3.38 s | -23% | 2.79 -> 2.38 s | 180.7 MiB, unchanged |
+| a 1-page PDF (n=9) | 0.008 s | 0.007 s | noise | 0.006 s | 11.5 MiB |
+
+The converter alone, fed saved pdftotext output for Ghostscript.pdf through a stand-in
+pdftotext (n=9), takes 0.216 s on master's XHTML and 0.145 s on records (-33%). Before #96
+added `-annots`, on a quieter host, the same comparison gave -25% (0.602 -> 0.453 s) and -23%
+(3.52 -> 2.70 s).
+
+Where the rest of the time goes. pdftotext's own text layout analysis dominates. Writing the
+XHTML (stdio formatting, a `std::string` per attribute, escaping) was about a fifth of
+pdftotext's time. In the converter, parsing the XHTML was about a third. Most of what remains
+is layout analysis on both sides, which this change leaves alone. The record writer formats no
+numbers: `DocRecords::fixedDigits` takes the decimal digits from the double with one `fma`, and
+a word's font name is compared by its font object, not copied.
+
 ## Batches and long documents (2026-11-30)
 
 Host: Linux arm64 container on an Apple M2 (2 vCPUs, shared with other builds; host load 8 to

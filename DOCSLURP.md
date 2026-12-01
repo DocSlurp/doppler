@@ -162,7 +162,8 @@ budget grows with the page count (50 million units plus 20,000 a page, at most 2
 [doppler-md](docslurp/doppler-md/README.md#streaming).
 
 `docslurp/doppler-md` builds `pdftomarkdown` (`cargo build --release` there), which runs this
-fork's `pdftotext -bbox-layout -wordmeta -rules -annots -compact-layout` and converts its XHTML to
+fork's `pdftotext -bbox-layout -wordmeta -rules -annots -compact-layout -records` and converts its
+layout records (binary; `--handoff xhtml` reads the XHTML instead, with the same output) to
 Markdown in one step: `PDFTOTEXT=build/utils/pdftotext
 docslurp/doppler-md/target/release/pdftomarkdown [--html] [--strict] FILE.pdf`. `--html` writes
 tables as HTML, `--strict` keeps full-precision coordinates (the old pipe's exact output). See

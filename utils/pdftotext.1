@@ -279,6 +279,17 @@ metadata budget stops further metadata collection. Past a cap the page gets
 or
 .IR fontsTruncated="1" .
 .TP
+.B \-records
+Used together with \-bbox-layout and \-wordmeta, for pdftomarkdown: write the layout as
+length-prefixed binary records instead of XHTML (no header, the same document reads). They
+carry what pdftomarkdown reads from the XHTML (pages, flows, blocks, lines, words with their
+metadata, rules, images, drawing clusters, and with \-annots links, form fields and
+widget words), each number as the fixed-point form of the
+text the XHTML would print, so the converter's pages are identical. The format and its
+version are described in docslurp/doppler-md/src/records.rs. Not with \-glyphs or
+\-tagged-span-evidence (exit status 99). A record longer than 64 MiB, or a failed write, ends the
+stream without its end record and pdftotext exits with status 2.
+.TP
 .B \-annots
 With
 .BR \-bbox\-layout :

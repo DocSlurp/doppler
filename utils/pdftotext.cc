@@ -97,6 +97,7 @@
 #    include <unistd.h>
 #endif
 #include "PageFacts.h"
+#include "DocRecords.h"
 #include "TextWorker.h"
 #include "doppler_commit.h"
 
@@ -140,6 +141,10 @@ static bool wordMeta = false;
 static bool collectRules = false;
 static bool collectImages = false;
 static bool compactLayout = false;
+// -records: the layout as binary records (DocRecords.h), not XHTML
+static bool recordsOutput = false;
+static DocRecords::Writer *records = nullptr;
+static bool recordsFailed = false;
 static bool glyphRecords = false;
 static bool annotRecords = false;
 // -annots: the records of the page being written (printLine marks the words of recorded widgets)
@@ -184,6 +189,7 @@ static const ArgDesc argDesc[] = {
     { .arg = "-recover-fonts", .kind = argFlag, .val = &recoverFonts, .size = 0, .usage = "recover missing text mappings from glyph names and verified outlines" },
     { .arg = "-wordmeta", .kind = argFlag, .val = &wordMeta, .size = 0, .usage = "with -bbox, -bbox-layout or -tsv: also output per-word font, size, rotation, space-after, invisible, colour and baseline" },
     { .arg = "-glyphs", .kind = argFlag, .val = &glyphRecords, .size = 0, .usage = "with -bbox-layout -wordmeta: also output font tables, glyph records and (with -rules) image-mask rules" },
+    { .arg = "-records", .kind = argFlag, .val = &recordsOutput, .size = 0, .usage = "with -bbox-layout -wordmeta: write the layout as binary records (for pdftomarkdown) instead of XHTML" },
     { .arg = "-compact-layout", .kind = argFlag, .val = &compactLayout, .size = 0, .usage = "with -bbox-layout: fast locale-independent word coordinates at 0.001-point precision" },
     { .arg = "-enc", .kind = argString, .val = textEncName, .size = sizeof(textEncName), .usage = "output text encoding name" },
     { .arg = "-listenc", .kind = argFlag, .val = &printEnc, .size = 0, .usage = "list available encodings" },
@@ -1130,6 +1136,10 @@ static int convertMain(int argc, char *argv[])
         error(errCommandLine, -1, "'-compact-layout' needs -bbox-layout");
         return 99;
     }
+    if (recordsOutput && (!bboxLayout || !wordMeta || glyphRecords || taggedSpanEvidence)) {
+        error(errCommandLine, -1, "'-records' needs -bbox-layout and -wordmeta, and takes neither -glyphs nor -tagged-span-evidence");
+        return 99;
+    }
     if (annotRecords && !bboxLayout) {
         error(errCommandLine, -1, "'-annots' needs -bbox-layout");
         return 99;
@@ -1391,9 +1401,17 @@ static int convertMain(int argc, char *argv[])
                 return 2;
             }
         }
-        fputs(R"(<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">)", f);
-        fputs("<html xmlns=\"http://www.w3.org/1999/xhtml\">\n", f);
-        fputs("<head>\n", f);
+        // -records: no XHTML header, but the same reads of the document information, so the
+        // document is in the same state when the pages are read
+        FILE *const hf = recordsOutput ? nullptr : f;
+        const auto putHeader = [](const char *text, FILE *out) {
+            if (out) {
+                fputs(text, out);
+            }
+        };
+        putHeader(R"(<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">)", hf);
+        putHeader("<html xmlns=\"http://www.w3.org/1999/xhtml\">\n", hf);
+        putHeader("<head>\n", hf);
         // Issue 45: the header's reads (which page facts never make) must not rebuild the table
         // the pages are drawn from; a broken /Info object is left out instead.
         const XRef::RepairGuard noRepair(doc->getXRef());
@@ -1401,20 +1419,20 @@ static int convertMain(int argc, char *argv[])
         if (info.isDict()) {
             Object obj = info.getDict()->lookup("Title");
             if (obj.isString()) {
-                printInfoString(f, info.getDict(), "Title", "<title>", "</title>\n", uMap);
+                printInfoString(hf, info.getDict(), "Title", "<title>", "</title>\n", uMap);
             } else {
-                fputs("<title></title>\n", f);
+                putHeader("<title></title>\n", hf);
             }
-            printInfoString(f, info.getDict(), "Subject", R"(<meta name="Subject" content=")", "\"/>\n", uMap);
-            printInfoString(f, info.getDict(), "Keywords", R"(<meta name="Keywords" content=")", "\"/>\n", uMap);
-            printInfoString(f, info.getDict(), "Author", R"(<meta name="Author" content=")", "\"/>\n", uMap);
-            printInfoString(f, info.getDict(), "Creator", R"(<meta name="Creator" content=")", "\"/>\n", uMap);
-            printInfoString(f, info.getDict(), "Producer", R"(<meta name="Producer" content=")", "\"/>\n", uMap);
-            printInfoDate(f, info.getDict(), "CreationDate", R"(<meta name="CreationDate" content=")", "\"/>\n");
-            printInfoDate(f, info.getDict(), "ModDate", R"(<meta name="ModDate" content=")", "\"/>\n");
+            printInfoString(hf, info.getDict(), "Subject", R"(<meta name="Subject" content=")", "\"/>\n", uMap);
+            printInfoString(hf, info.getDict(), "Keywords", R"(<meta name="Keywords" content=")", "\"/>\n", uMap);
+            printInfoString(hf, info.getDict(), "Author", R"(<meta name="Author" content=")", "\"/>\n", uMap);
+            printInfoString(hf, info.getDict(), "Creator", R"(<meta name="Creator" content=")", "\"/>\n", uMap);
+            printInfoString(hf, info.getDict(), "Producer", R"(<meta name="Producer" content=")", "\"/>\n", uMap);
+            printInfoDate(hf, info.getDict(), "CreationDate", R"(<meta name="CreationDate" content=")", "\"/>\n");
+            printInfoDate(hf, info.getDict(), "ModDate", R"(<meta name="ModDate" content=")", "\"/>\n");
         }
-        fputs("</head>\n", f);
-        fputs("<body>\n", f);
+        putHeader("</head>\n", hf);
+        putHeader("<body>\n", hf);
         if (!bbox) {
             fputs("<pre>\n", f);
             if (f != stdout) {
@@ -1515,8 +1533,8 @@ static int convertMain(int argc, char *argv[])
         writeFactsLine(pageFacts->runLine(PACKAGE_VERSION, DOPPLER_COMMIT, millisecondsSince(runStart), nullptr));
     }
 
-    // write end of HTML file
-    if (htmlMeta) {
+    // write end of HTML file (-records ends with its own end record)
+    if (htmlMeta && !recordsOutput) {
         if (textFileName->toStr() == "-") {
             f = stdout;
         } else {
@@ -1535,6 +1553,12 @@ static int convertMain(int argc, char *argv[])
         }
     }
 
+    if (recordsFailed) {
+        // a record past DocRecords::maxRecord, or a failed write: the stream stops there,
+        // without an end record
+        error(errIO, -1, "Couldn't write the -records layout");
+        return 2;
+    }
     // the run stopped at the page that spent its content budget (ContentReadBudget): later
     // pages are missing
     if (contentBudgetExceeded) {
@@ -1563,6 +1587,9 @@ static void printInfoString(FILE *f, Dict *infoDict, const char *key, const char
     size_t i, n;
 
     Object obj = infoDict->lookup(key);
+    if (!f) {
+        return; // the read only (-records)
+    }
     if (obj.isString()) {
         fputs(text1, f);
         const std::string &s1 = obj.getString();
@@ -1599,6 +1626,9 @@ static void printInfoDate(FILE *f, Dict *infoDict, const char *key, const char *
     char tz;
 
     Object obj = infoDict->lookup(key);
+    if (!f) {
+        return; // the read only (-records)
+    }
     if (obj.isString()) {
         const std::string &s = obj.getString();
         if (parseDateString(s, &year, &mon, &day, &hour, &min, &sec, &tz, &tz_hour, &tz_minute)) {
@@ -1636,8 +1666,115 @@ static std::string taggedSpanAttributes(const TextWord *word, const TaggedTextEv
     return attributes;
 }
 
+// -records: ends the record begun with records->begin(); after a record too long to send,
+// nothing more is sent (the stream has no end record and pdftotext fails)
+static void endRecord()
+{
+    if (!records->end()) {
+        recordsFailed = true;
+    }
+}
+
+// -records: the font name of the last word sent on this page (Font records set it), and the
+// font name object it came from
+static std::optional<std::string> recordsFont;
+static const GooString *recordsFontObject = nullptr;
+
+// -records: one word. Its coordinates, size and baseline go as the fixed-point form of the text
+// the XHTML would print; when one has none (not finite, too large) or its colour is not a
+// number, the word goes as the attribute text the XHTML would print (a RawWord record), so the
+// reader parses exactly what it would have.
+static void recordWord(const ProjectedWord &word)
+{
+    // the metadata projectWord gives, without copying the font name for every word: the
+    // name is compared by its font object within a page (they live as long as the page)
+    WordMetadata meta;
+    const TextWord *const w = word.word;
+    const GooString *const fontName = w->getLength() > 0 ? w->getFontName(0) : nullptr;
+    meta.fontSize = w->getFontSize();
+    meta.rotation = w->getRotation();
+    meta.spaceAfter = w->hasSpaceAfter();
+    meta.invisible = w->isInvisible();
+    w->getColor(&meta.r, &meta.g, &meta.b);
+    meta.baseline = w->getBaseline();
+    const bool widget = pageAnnotRecorder && pageAnnotRecorder->recordedWidget(w->getWidgetAnnot());
+    // the text up to its first NUL, as myXmlTokenReplace reads it
+    const char *const text = word.text->c_str();
+    const std::string_view raw(text, strlen(text));
+    const int scale = compactLayout ? 3 : 6;
+    const double values[6] = { word.bounds.xMin, word.bounds.yMin, word.bounds.xMax, word.bounds.yMax, meta.fontSize, meta.baseline };
+    uint64_t digits[6];
+    bool negative[6];
+    bool fixed = true;
+    for (int i = 0; i < 6 && fixed; ++i) {
+        fixed = DocRecords::fixedDigits(values[i], i < 4 ? scale : 6, &digits[i], &negative[i]);
+    }
+    fixed = fixed && !std::isnan(meta.r) && !std::isnan(meta.g) && !std::isnan(meta.b);
+    if (!fixed) {
+        std::string attrs;
+        const auto coordinate = [&](const char *name, double value) {
+            attrs += name;
+            attrs += "=\"";
+            if (compactLayout) { // as printLine writes them
+                char buffer[384];
+                const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, 3);
+                if (result.ec == std::errc()) {
+                    attrs.append(buffer, result.ptr);
+                } else {
+                    attrs += std::to_string(value);
+                }
+            } else {
+                appendFixed6(attrs, value);
+            }
+            attrs += "\"";
+        };
+        coordinate("xMin", word.bounds.xMin);
+        coordinate(" yMin", word.bounds.yMin);
+        coordinate(" xMax", word.bounds.xMax);
+        coordinate(" yMax", word.bounds.yMax);
+        meta.fontName = fontName ? fontName->toStr() : std::string();
+        attrs += wordMetaXmlAttributes(meta);
+        if (widget) {
+            attrs += " widget=\"1\"";
+        }
+        records->begin(DocRecords::RawWord);
+        records->bytes(attrs);
+        records->bytes(raw);
+        endRecord();
+        return;
+    }
+    if (!recordsFont || recordsFontObject != fontName) {
+        std::string name = fontName ? fontName->toStr() : std::string();
+        if (!recordsFont || *recordsFont != name) {
+            records->begin(DocRecords::Font);
+            records->bytes(myXmlTokenReplace(name.c_str()));
+            endRecord();
+            recordsFont = std::move(name);
+        }
+        recordsFontObject = fontName;
+    }
+    const auto byte = [](double c) { return static_cast<uint8_t>(static_cast<int>(std::clamp(c, 0.0, 1.0) * 255.0 + 0.5)); };
+    const unsigned rotation = meta.rotation >= 1 && meta.rotation <= 3 ? static_cast<unsigned>(meta.rotation) : 0;
+    records->begin(DocRecords::Word);
+    for (int i = 0; i < 6; ++i) {
+        records->fixed(digits[i], negative[i]);
+    }
+    records->u((meta.spaceAfter ? DocRecords::wordSpaceAfter : 0) | (meta.invisible ? DocRecords::wordInvisible : 0) | (rotation << 2) | (widget ? DocRecords::wordWidget : 0));
+    records->byte(byte(meta.r));
+    records->byte(byte(meta.g));
+    records->byte(byte(meta.b));
+    records->bytes(raw);
+    endRecord();
+}
+
 static void printLine(FILE *f, const TextLine *line, const UnicodeMap *uMap, const TaggedTextEvidence *taggedSpans)
 {
+    if (records) {
+        records->empty(DocRecords::Line);
+        projectLine(line, uMap, false, [&](const ProjectedWord &word) { recordWord(word); });
+        records->empty(DocRecords::LineEnd);
+        return;
+    }
     if (compactLayout) {
         // The converter needs geometric relationships, not six decimal places.
         // Avoid a locale-aware stream insertion for every coordinate. This buffer
@@ -1760,7 +1897,14 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
     }
     glyphContext = glyphs ? &*glyphs : nullptr;
     int taggedRunLimitPage = 0;
-    fprintf(f, "<doc>\n");
+    std::optional<DocRecords::Writer> writer;
+    if (recordsOutput) {
+        writer.emplace();
+        records = &*writer;
+        records->start(compactLayout ? 3 : 6);
+    } else {
+        fprintf(f, "<doc>\n");
+    }
     for (int page = first; page <= last; ++page) {
         const auto pageStart = std::chrono::steady_clock::now();
         // pages read only as context for the caller (outside -page-facts-f/-l) get no facts
@@ -1792,15 +1936,15 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
             // after the glyph attributes, so a reader that stops at the first unknown one still sees them
             glyphAttrs += " number=\"" + std::to_string(page) + "\"" + (textOut->getImagesTruncated() ? " imagesTruncated=\"1\"" : "") + (textOut->getGraphicsTruncated() ? " graphicsTruncated=\"1\"" : "");
         }
+        char cropValue[56] = "";
         if (cropSizes) {
             if (!collectImages) {
                 // the PDF's page number, so page sizes of a -f/-l range name their pages
                 glyphAttrs += " number=\"" + std::to_string(page) + "\"";
             }
             // last, so a reader that stops at the first unknown attribute still sees the others; %g as pdfinfo
-            char crop[64];
-            snprintf(crop, sizeof(crop), " crop=\"%g %g\"", doc->getPageCropWidth(page), doc->getPageCropHeight(page));
-            glyphAttrs += crop;
+            snprintf(cropValue, sizeof(cropValue), "%g %g", doc->getPageCropWidth(page), doc->getPageCropHeight(page));
+            glyphAttrs += std::string(" crop=\"") + cropValue + "\"";
         }
         ScanVerdict scan;
         // a cross-reference table rebuilt from a scan of the file (at open, or by a fetch that
@@ -1841,17 +1985,58 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
                 glyphAttrs += " mcPage=\"" + std::to_string(page) + "\"";
             }
         }
-        if (collectRules) {
+        if (records) {
+            unsigned flags = 0;
+            flags |= collectRules && textOut->getRulesTruncated() ? DocRecords::pageRulesTruncated : 0;
+            flags |= textOut->getContentTruncated() ? DocRecords::pageContentTruncated : 0;
+            flags |= collectImages && textOut->getImagesTruncated() ? DocRecords::pageImagesTruncated : 0;
+            flags |= (collectImages || collectRules) && xrefRebuilt ? DocRecords::pageXrefRebuilt : 0;
+            flags |= collectImages || cropSizes ? DocRecords::pageNumber : 0;
+            flags |= collectImages && scan.kind != ScanVerdict::None ? DocRecords::pageScan : 0;
+            flags |= cropSizes ? DocRecords::pageCrop : 0;
+            flags |= annotRecorder && annotRecorder->truncated() ? DocRecords::pageAnnotsTruncated : 0;
+            records->begin(DocRecords::Page);
+            records->num(wid, 6);
+            records->num(hgt, 6);
+            records->u(flags);
+            if (flags & DocRecords::pageNumber) {
+                records->i(page);
+            }
+            if (flags & DocRecords::pageScan) {
+                const std::string_view kind = scanKindName(scan.kind);
+                records->byte(kind == "single" ? 1 : kind == "tiled" ? 2 : kind == "layered" ? 3 : 0);
+                records->i(scan.image);
+            }
+            if (flags & DocRecords::pageCrop) {
+                records->bytes(cropValue);
+            }
+            endRecord();
+            recordsFont.reset();
+            recordsFontObject = nullptr;
+        } else if (collectRules) {
             fprintf(f, "  <page width=\"%f\" height=\"%f\"%s%s>\n", wid, hgt, textOut->getRulesTruncated() ? " rulesTruncated=\"1\"" : "", glyphAttrs.c_str());
+        } else {
+            fprintf(f, "  <page width=\"%f\" height=\"%f\"%s>\n", wid, hgt, glyphAttrs.c_str());
+        }
+        if (collectRules) {
             for (const TextRule &rule : textOut->getRules()) {
                 if (rule.pastDocumentCap) {
                     break; // kept for page facts only; they come last
                 }
+                if (records) {
+                    records->begin(DocRecords::Rule);
+                    records->byte(rule.box ? 1 : 0);
+                    records->num(rule.xMin, 2);
+                    records->num(rule.yMin, 2);
+                    records->num(rule.xMax, 2);
+                    records->num(rule.yMax, 2);
+                    records->bytes(hexColor(rule.r, rule.g, rule.b));
+                    endRecord();
+                    continue;
+                }
                 fprintf(f, "    <%s xMin=\"%.2f\" yMin=\"%.2f\" xMax=\"%.2f\" yMax=\"%.2f\" color=\"%s\"%s/>\n", rule.box ? "box" : "rule", rule.xMin, rule.yMin, rule.xMax, rule.yMax, hexColor(rule.r, rule.g, rule.b).c_str(),
                         rule.imageMask ? " src=\"mask\"" : "");
             }
-        } else {
-            fprintf(f, "  <page width=\"%f\" height=\"%f\"%s>\n", wid, hgt, glyphAttrs.c_str());
         }
         if (collectImages) {
             int imageNumber = 0;
@@ -1859,6 +2044,33 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
                 ++imageNumber;
                 if (image.pastDocumentCap) {
                     break; // kept for page facts and scans only; they come last
+                }
+                if (records) {
+                    const ImageDictInfo &info = image.info;
+                    const std::string_view copy = imageCopyName(info.copy);
+                    unsigned flags = image.stencil ? DocRecords::imageMask : 0;
+                    flags |= image.ref != Ref::INVALID() ? DocRecords::imageRef : 0;
+                    flags |= info.softMask || info.mask ? DocRecords::imageSmask : 0;
+                    flags |= image.orientation == 0 ? DocRecords::imageOrient0 : 0;
+                    flags |= image.overlaid ? 0 : DocRecords::imageOverlaid0;
+                    if (!xrefRebuilt && scan.kind == ScanVerdict::Single && scan.image == imageNumber && image.ref != Ref::INVALID() && textOut->getPageScanAudit().copyable(image.ref)) {
+                        flags |= DocRecords::imageCopyable;
+                    }
+                    records->begin(DocRecords::Image);
+                    records->num(image.xMin, 2);
+                    records->num(image.yMin, 2);
+                    records->num(image.xMax, 2);
+                    records->num(image.yMax, 2);
+                    records->i(image.pixelWidth);
+                    records->i(image.pixelHeight);
+                    records->u(flags);
+                    if (flags & DocRecords::imageRef) {
+                        records->i(image.ref.num);
+                        records->i(image.ref.gen);
+                    }
+                    records->byte(copy == "jpeg" ? 1 : copy == "bilevel" ? 2 : copy == "decode" ? 3 : 0);
+                    endRecord();
+                    continue;
                 }
                 // ref: the image XObject, so repeats of one object can be found (none for inline images)
                 const std::string ref = image.ref == Ref::INVALID() ? std::string() : " ref=\"" + std::to_string(image.ref.num) + " " + std::to_string(image.ref.gen) + "\"";
@@ -1892,16 +2104,77 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
                         image.stencil ? " kind=\"mask\"" : "", ref.c_str(), dict.c_str());
             }
             for (const TextGraphic &g : graphics) {
+                if (records) {
+                    records->begin(DocRecords::Graphic);
+                    records->num(g.xMin, 2);
+                    records->num(g.yMin, 2);
+                    records->num(g.xMax, 2);
+                    records->num(g.yMax, 2);
+                    records->u(g.paths);
+                    records->u(g.segments);
+                    records->u(g.curves);
+                    records->u(static_cast<uint64_t>(std::popcount(g.directions)));
+                    endRecord();
+                    continue;
+                }
                 fprintf(f, "    <graphic xMin=\"%.2f\" yMin=\"%.2f\" xMax=\"%.2f\" yMax=\"%.2f\" paths=\"%zu\" segments=\"%zu\" curves=\"%zu\" directions=\"%d\"/>\n", g.xMin, g.yMin, g.xMax, g.yMax, g.paths, g.segments, g.curves,
                         std::popcount(g.directions));
             }
         }
-        if (annotRecorder) {
+        if (annotRecorder && records) {
+            // as printAnnotRecords; the values are the bytes before the XHTML escaping
+            for (const AnnotRecord &r : annotRecorder->records()) {
+                records->begin(r.kind == AnnotRecord::Kind::Link ? DocRecords::Link : DocRecords::Field);
+                records->num(r.xMin, 2);
+                records->num(r.yMin, 2);
+                records->num(r.xMax, 2);
+                records->num(r.yMax, 2);
+                const std::string_view value(r.value.c_str(), strlen(r.value.c_str()));
+                switch (r.kind) {
+                case AnnotRecord::Kind::Link:
+                    records->bytes(value);
+                    break;
+                case AnnotRecord::Kind::Text:
+                case AnnotRecord::Kind::Choice:
+                    records->byte(r.kind == AnnotRecord::Kind::Text ? DocRecords::FieldText : DocRecords::FieldChoice);
+                    records->bytes(value);
+                    break;
+                case AnnotRecord::Kind::Checkbox:
+                case AnnotRecord::Kind::Radio:
+                    records->byte(r.kind == AnnotRecord::Kind::Checkbox ? DocRecords::FieldCheckbox : DocRecords::FieldRadio);
+                    records->byte(r.checked ? 1 : 0);
+                    break;
+                }
+                endRecord();
+            }
+        } else if (annotRecorder) {
             printAnnotRecords(f, *annotRecorder);
         }
         if (glyphContext) {
             glyphContext->writeFontTable(f);
             glyphContext->writeDropped(f, textOut);
+        }
+        if (records) {
+            for (flow = textOut->getFlows(); flow; flow = flow->getNext()) {
+                records->empty(DocRecords::Flow);
+                for (blk = flow->getBlocks(); blk; blk = blk->getNext()) {
+                    records->empty(DocRecords::Block);
+                    for (line = blk->getLines(); line; line = line->getNext()) {
+                        printLine(f, line, uMap, taggedSpans);
+                    }
+                }
+            }
+            records->empty(DocRecords::PageEnd);
+            // nothing after a record that could not be sent
+            if (recordsFailed) {
+                records->out.clear();
+            } else if (!records->flush(f)) {
+                recordsFailed = true;
+            }
+            if (textOut->contentDocumentBudgetExceeded()) {
+                break; // as below: no later page reads any content
+            }
+            continue;
         }
         for (flow = textOut->getFlows(); flow; flow = flow->getNext()) {
             fprintf(f, "    <flow>\n");
@@ -1919,6 +2192,21 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
         if (textOut->contentDocumentBudgetExceeded()) {
             break; // the run's content budget is spent: no later page reads any content
         }
+    }
+    if (records) {
+        if (collectImages && doc->getXRef()->getReconstructionCount() > 0) {
+            records->empty(DocRecords::XrefRebuilt);
+        }
+        records->empty(DocRecords::End);
+        if (recordsFailed) {
+            records->out.clear();
+        } else if (!records->flush(f) || fflush(f) != 0) {
+            recordsFailed = true;
+        }
+        records = nullptr;
+        glyphContext = nullptr;
+        pageAnnotRecorder = nullptr;
+        return;
     }
     // the table rebuilt after the last page's attributes were written (or at all): a reader
     // that has seen copyable="1" on an earlier page must not copy it

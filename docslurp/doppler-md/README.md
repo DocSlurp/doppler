@@ -57,8 +57,10 @@ or piping its XHTML into `doppler-md`, is deprecated (see the table in
 you already have.
 
 `pdftomarkdown FILE.pdf` is PDF to Markdown in one step. It runs
-`pdftotext -q -bbox-layout -wordmeta -rules -annots -compact-layout` with `-f`, `-l`, `-opw` and `-upw`
-passed through (`--opw`/`--upw` are accepted too) and converts its XHTML as it arrives.
+`pdftotext -q -bbox-layout -wordmeta -rules -annots -compact-layout -records` with `-f`, `-l`,
+`-opw` and `-upw` passed through (`--opw`/`--upw` are accepted too) and converts its layout records as
+they arrive (see [Record handoff](#record-handoff---handoff-recordsxhtml); the XHTML gives the
+same output).
 pdftotext's stderr is passed through. pdftotext is `$PDFTOTEXT` if set, else the `pdftotext` next
 to the `pdftomarkdown` executable; it must be the DocSlurp fork. A `pdftotext` on `PATH` is never
 used (it is usually stock Poppler): without either, `pdftomarkdown` exits with status 1 and says
@@ -70,6 +72,27 @@ Passwords are visible in the process list, as with pdftotext. `--` ends the opti
 a layout threshold can change the output, so `--strict` drops it: `pdftomarkdown --strict
 FILE.pdf` writes the same bytes as `pdftotext -bbox-layout -wordmeta -rules -annots FILE.pdf - |
 doppler-md`, the form the golden set and `parity.sh` use.
+
+### Record handoff (`--handoff records|xhtml`)
+
+pdftotext can hand the layout over as binary records (`pdftotext -records`) instead of XHTML:
+a magic and protocol version, then length-prefixed records for pages, flows, blocks, lines,
+words (with their metadata), rules, images, drawing clusters, links and form fields. `src/records.rs` describes the
+format; its reader builds the pages through the XHTML parser's own handlers, so the converter
+sees the same pages and report either way. Every number is sent as the fixed-point form of the
+text the XHTML prints for it (`m / 10^k`, the division the XHTML reader makes for that text) or,
+when that form is not exact, as the text itself; a word that has no such form is sent as its
+XHTML attributes. The output does not depend on the handoff: `scripts/records_diff.py` compares
+both on a corpus (Markdown, `--html`, `--markers`, `--strict`, `--stream`, ranges, the body
+estimate, `--images-dir` folders and page facts), and `tests/records.rs` does so on synthesized
+PDFs. `--math` reads XHTML (records carry no glyph records). The reader bounds every length (a
+record at 64 MiB), checks every flag and kind, and stops at the first malformed record: the
+conversion fails (exit status 1) with a fixed message (no document data) and no Markdown,
+except for the pages a `--stream`/`--window` run had already written; a stream that ends
+without its end record although pdftotext succeeded fails the same way. Records are the default
+(except with `--math`), also in `--batch` and in two-pass runs (the temporary copy holds the
+records); `--handoff xhtml` keeps the XHTML path, for debugging and for a pdftotext without
+`-records`.
 
 ## Batches (`--batch`)
 
@@ -1496,6 +1519,9 @@ for the measured baseline and scoring coverage.
   differential fuzz against the Python reference (Unicode case and final sigma, entities, line
   separators, malformed numbers, truncation, tight work limits).
 - `scripts/make_adversarial.py`: hostile pages for timing and Rust-vs-Rust differential runs.
+- `python3 -I scripts/records_diff.py --pdftomarkdown target/release/pdftomarkdown DIR...`:
+  `--handoff records` against `--handoff xhtml` on every PDF in DIR under ten option sets
+  (stdout, stderr, exit status, `--images-dir` folder, page facts); one line per difference.
 
 ### Margin headings
 

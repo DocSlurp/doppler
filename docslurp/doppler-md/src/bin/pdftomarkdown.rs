@@ -1,7 +1,8 @@
 //! `pdftomarkdown [--html] [--strict] [--report] [--params JSON] [-f N] [-l N] [--opw PW]
 //! [--upw PW] [--] FILE.pdf`: PDF to Markdown in one step. Runs the DocSlurp fork's
-//! `pdftotext -q -bbox-layout -wordmeta -rules -annots -compact-layout FILE -`, converts its XHTML as
-//! it arrives and writes the pages joined with form feeds on stdout. By default every page
+//! `pdftotext -q -bbox-layout -wordmeta -rules -annots -compact-layout -records FILE -`, converts
+//! its layout records (or, with `--handoff xhtml` or `--math`, its XHTML) as they arrive and
+//! writes the pages joined with form feeds on stdout. By default every page
 //! waits for the whole document; `--stream` (or `--window N`) writes each page once the next N
 //! are complete and the body sample (`--body-pages`, 16 pages with text) is taken, holding the
 //! larger of the two. `--context N` (default: the window) reads N pages around a `-f`/`-l`
@@ -81,6 +82,10 @@ usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --wind
                  invisible-word counts, and its text layer (none, invisible, visible or mixed)
   --strict       full-precision layout coordinates (pdftotext without -compact-layout):
                  the same output as `pdftotext -bbox-layout -wordmeta -rules -annots | doppler-md`
+  --handoff records|xhtml
+                 how pdftotext hands the layout over: binary records (pdftotext -records,
+                 the default; not with --math) or XHTML. The output is the same; xhtml is
+                 for debugging and for pdftotext builds without -records
   --report       print a one-line JSON report to stderr (it always has the body_size and
                  body_color used, and with -f/-l a range object: see --context)
   --params JSON  override layout tuning parameters
@@ -382,6 +387,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     let mut opts = Options::default();
     let mut want_report = false;
     let mut strict = false;
+    let mut handoff: Option<bool> = None;
     let mut win = cli::WindowArgs::default();
     let mut context: Option<usize> = None;
     let mut estimate = false;
@@ -443,6 +449,11 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
             "--page-info" => page_sizes = true,
             "--page-markers" => opts.page_markers = true,
             "--strict" => strict = true,
+            "--handoff" => match args.next().as_ref().and_then(|v| v.to_str()) {
+                Some("records") => handoff = Some(true),
+                Some("xhtml") => handoff = Some(false),
+                _ => return usage_error("--handoff needs records or xhtml"),
+            },
             "--estimate-body" => estimate = true,
             "--context" => match args.next().and_then(|n| n.into_string().ok()).and_then(|n| n.parse::<usize>().ok()) {
                 Some(n) if n <= cli::MAX_CONTEXT => context = Some(n),
@@ -559,6 +570,12 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     }
     let Some(input) = input else {
         return usage_error("no input FILE");
+    };
+    // records carry no glyph records, so --math reads XHTML
+    let records = match handoff {
+        Some(true) if opts.math => return usage_error("--handoff records does not work with --math"),
+        Some(h) => h,
+        None => !opts.math && RECORDS_BY_DEFAULT,
     };
     if host.batch && input == "-" {
         return usage_error("a batch file's input must be a FILE, not standard input");
@@ -750,7 +767,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
             &opts,
             window,
             estimate,
-            strict,
+            (strict, records),
             page_sizes,
             join_page_tables,
             &pass,
@@ -775,6 +792,10 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     code
 }
 
+/// Whether pdftotext hands the layout over as records (`-records`) unless `--handoff` says
+/// otherwise. Both give the same pages and report; records cost less to write and to read.
+const RECORDS_BY_DEFAULT: bool = true;
+
 /// `--images-plan-out`: the file, the page range and the image settings.
 type PlanOut = (NewFile, (Option<u32>, Option<u32>), String);
 
@@ -786,7 +807,7 @@ fn convert(
     opts: &Options,
     window: doppler_md::Window,
     estimate: bool,
-    strict: bool,
+    (strict, records): (bool, bool),
     page_sizes: bool,
     join_page_tables: bool,
     pass: &[OsString],
@@ -829,7 +850,13 @@ fn convert(
     let mut args: Vec<OsString> =
         ["-q", "-bbox-layout", "-wordmeta", "-rules", "-annots"].iter().map(OsString::from).collect();
     for (on, flag) in
-        [(!strict, "-compact-layout"), (opts.math, "-glyphs"), (opts.markers, "-images"), (page_sizes, "-crop-sizes")]
+        [
+            (!strict, "-compact-layout"),
+            (records, "-records"),
+            (opts.math, "-glyphs"),
+            (opts.markers, "-images"),
+            (page_sizes, "-crop-sizes"),
+        ]
     {
         if on {
             args.push(flag.into());
@@ -875,6 +902,9 @@ fn convert(
     );
     let window = if estimate { doppler_md::Window { emit: Some(0), ..window } } else { window };
     let mut run = cli::Run::with_output(params, opts, window, writer);
+    if records {
+        run.read_records();
+    }
     if let Some(spill) = spill {
         run.spill(spill);
     }
@@ -890,6 +920,10 @@ fn convert(
         None => Ok(()),
     };
     host.spilled = run.spilled();
+    // a malformed record stream: nothing more is read, and pdftotext need not finish
+    if read.is_err() && records {
+        child.kill();
+    }
     if estimate && read.is_ok() && run.body_known() && !run.content_truncated() {
         // the sample is complete: the rest of the document is not needed
         child.kill();
@@ -969,6 +1003,11 @@ fn convert(
             Some(n) => eprintln!("pdftomarkdown: {} exited with status {n}", exe.display()),
             None => eprintln!("pdftomarkdown: {} {}", exe.display(), status),
         }
+        return 1;
+    }
+    // pdftotext succeeded, so its record stream must be whole
+    if !run.input_complete() {
+        eprintln!("pdftomarkdown: the layout records from {} ended early", exe.display());
         return 1;
     }
     let (mut report, written) = run.finish_report();
