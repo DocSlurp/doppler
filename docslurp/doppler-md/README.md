@@ -568,9 +568,10 @@ five off and without `--markers` the output is byte-identical to 0.1.2):
   `\cmidrule`), and a cell goes on into the band below where no rule separates them and that
   band has a cell over the same columns. A cell must span columns (a header of stacked lines
   only is read as before), cells must be rectangles, a cell spanning anything must hold text, the
-  rule closing the header must cover 95% of the table's width, and no header cell may hold a
-  value (a number with a decimal point or separator, or of five digits): otherwise the header is
-  read as before. Without vertical rules, a cell spans a gutter when one of its words crosses the
+  rule closing the header must cover 95% of the table's width, no header cell may hold a value (a
+  number with a decimal point or separator, or of five digits), a cell spanning columns may hold
+  no number but a year or a range of years, and no label may sit over a value in the same columns
+  (a data row): otherwise the header is read as before. Without vertical rules, a cell spans a gutter when one of its words crosses the
   gutter's middle.
   - **Pipe tables have no spans, so the header is one compound row**: each column gets the text
     of every header cell over it, top level first, joined by ` / `. An upper cell spanning
@@ -588,7 +589,8 @@ five off and without `--markers` the output is byte-identical to 0.1.2):
   which glued words at line ends (`Populationgrowth`, `Total2`) and could scramble the order of
   a cell's lines.
 - `ruled_row_not_caption`: in a group of three rules or more, a top band (one of the first
-  two) whose lines sit side by side on one baseline and hold no digit is a header row, not a
+  two) whose lines sit side by side on one baseline, hold no digit and two letters each (not the
+  `/*` of a code listing) is a header row, not a
   caption between two tables; after such a header row, any band of side-by-side lines is a row
   too. Lines of one band that each fill the same columns (half the table's, two at least) are
   rows of their own rather than the lines of one row's cells (rules drawn under every other
@@ -598,7 +600,8 @@ five off and without `--markers` the output is byte-identical to 0.1.2):
   value centred across both, or a header, crosses it. The column is split at the gap the rows
   with two numbers share (`narrow_gutter` font sizes wide at least) when at least three rows,
   and a third of the rows with a number there, have two, and at most a quarter of those (or
-  one) cross the gap; at most 16 splits a table. A number in scientific notation (`3.3 · 10^18`)
+  one) cross the gap, and at most two rows of text (or 15% of the rows) cross it; at most 16
+  splits a table. The two halves meet at the gap's middle. A number in scientific notation (`3.3 · 10^18`)
   stays whole, in the column of its middle; a bracketed citation after a name in the same cell
   (`Deep-Att + PosUnk Ensemble [39]`) stays in the name's cell.
 - `prose_column_guard`: **columns of running text are not a table.** A borderless table whose
