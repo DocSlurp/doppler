@@ -37,6 +37,7 @@
 #    include <unistd.h>
 #endif
 #include "parseargs.h"
+#include "AddressSpaceLimit.h"
 #include "goo/GooString.h"
 #include "goo/gfile.h"
 #include "Stream.h"
@@ -135,21 +136,6 @@ static void silenceStderr()
 #endif
 }
 
-static void limitMemory(long long mebibytes)
-{
-#ifndef _WIN32
-    if (mebibytes > 0) {
-        const rlim_t bytes = static_cast<rlim_t>(mebibytes) * 1024 * 1024;
-        struct rlimit current;
-        if (getrlimit(RLIMIT_AS, &current) == 0 && (current.rlim_max == RLIM_INFINITY || bytes < current.rlim_max)) {
-            const struct rlimit wanted = { bytes, current.rlim_max };
-            setrlimit(RLIMIT_AS, &wanted);
-        }
-    }
-#else
-    (void)mebibytes;
-#endif
-}
 
 static void writeDiagnostic(const char *msg)
 {
@@ -285,7 +271,7 @@ int main(int argc, char *argv[])
         alarm(static_cast<unsigned>(timeout));
     }
 #endif
-    limitMemory(maxMemory);
+    limitAddressSpace(maxMemory);
     std::set_new_handler(outOfMemory);
     globalParams = std::make_unique<GlobalParams>();
     globalParams->setErrQuiet(true);
@@ -379,8 +365,9 @@ int main(int argc, char *argv[])
             return fail(exitOpenError, "cannot write output");
         }
         if (textOut.getContentTruncated()) {
-            // Leave the facts stream without a completion record.
-            return fail(exitLimit, "decoded content byte budget exhausted");
+            // Leave the facts stream without a completion record. The page's own limit, or the
+            // run's (ContentReadBudget: the same budget as pdftotext for the same pages)
+            return fail(exitLimit, textOut.contentDocumentBudgetExceeded() ? "document content budget exceeded" : "decoded content byte budget exhausted");
         }
     }
     if (!writeOut(facts.runLine(PACKAGE_VERSION, DOPPLER_COMMIT, millisecondsSince(runStart), stop))) {

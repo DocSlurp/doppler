@@ -27,6 +27,7 @@ fn word(x0: f64, x1: f64, y: f64, text: &str) -> Word {
         invisible: false,
         shown: None,
         rot: 0,
+        link: None,
     }
 }
 

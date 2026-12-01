@@ -53,6 +53,7 @@
 #include <cmath>
 #include <cstring>
 #include "parseargs.h"
+#include "AddressSpaceLimit.h"
 #include "printencodings.h"
 #include "goo/GooString.h"
 #include "FontRecovery.h"
@@ -65,6 +66,7 @@
 #include "PDFDoc.h"
 #include "PDFDocFactory.h"
 #include "TextOutputDev.h"
+#include "AnnotRecords.h"
 #include "TaggedTextEvidence.h"
 #include "CharTypes.h"
 #include "UnicodeMap.h"
@@ -87,6 +89,7 @@
 #include <vector>
 #include <cerrno>
 #include <chrono>
+#include <new>
 #ifndef _WIN32
 #    include <fcntl.h>
 #    include <csignal>
@@ -137,6 +140,9 @@ static bool collectRules = false;
 static bool collectImages = false;
 static bool compactLayout = false;
 static bool glyphRecords = false;
+static bool annotRecords = false;
+// -annots: the records of the page being written (printLine marks the words of recorded widgets)
+static const AnnotRecorder *pageAnnotRecorder = nullptr;
 static char hyphenModeStr[16] = "";
 static int pageFactsFd = -1;
 // -timeout S, -timeout-per-page P, -timeout-max M: the run's wall-clock limit is S seconds plus
@@ -145,6 +151,9 @@ static int pageFactsFd = -1;
 static char timeoutArg[16] = "0";
 static char timeoutPerPageArg[16] = "0";
 static char timeoutMaxArg[16] = "0";
+// -max-memory MiB: the address-space limit (RLIMIT_AS) set at start, 0 for none; an allocation
+// past it exits with code 9, as pdfpagecount and pdfpagefacts do with their code 3
+static char maxMemoryArg[32] = "4096";
 static char pageFactsLevel[16] = "basic";
 static char pageFactsInclude[128] = "";
 static bool pageFactsTiming = false;
@@ -187,6 +196,11 @@ static const ArgDesc argDesc[] = {
       .val = &collectImages,
       .size = 0,
       .usage = "with -bbox-layout: also output where each visible image and image mask lands, clusters of drawing that is not axis-aligned (charts, diagrams), and the page number (image data is never decoded)" },
+    { .arg = "-annots",
+      .kind = argFlag,
+      .val = &annotRecords,
+      .size = 0,
+      .usage = "with -bbox-layout: also output each page's links to http, https and mailto URIs (<link>) and its filled form fields (<field>); words a written field's appearance draws get widget=\"1\"" },
     { .arg = "-tagged-span-evidence", .kind = argFlag, .val = &taggedSpanEvidence, .size = 0, .usage = "with -bbox-layout: annotate words with same-walk pagination and scoped MCID evidence" },
     { .arg = "-bbox-layout", .kind = argFlag, .val = &bboxLayout, .size = 0, .usage = "like -bbox but with extra layout bounding box data.  Sets -htmlmeta" },
     { .arg = "-cropbox", .kind = argFlag, .val = &useCropBox, .size = 0, .usage = "use the crop box rather than media box" },
@@ -200,6 +214,7 @@ static const ArgDesc argDesc[] = {
     { .arg = "-timeout", .kind = argString, .val = timeoutArg, .size = sizeof(timeoutArg), .usage = "wall-clock limit for the run in seconds, 0 for none (default 0; exit code 6)" },
     { .arg = "-timeout-per-page", .kind = argString, .val = timeoutPerPageArg, .size = sizeof(timeoutPerPageArg), .usage = "seconds added to -timeout per page of the range (default 0)" },
     { .arg = "-timeout-max", .kind = argString, .val = timeoutMaxArg, .size = sizeof(timeoutMaxArg), .usage = "cap on -timeout plus the per-page seconds, 0 for none (default 0)" },
+    { .arg = "-max-memory", .kind = argString, .val = maxMemoryArg, .size = sizeof(maxMemoryArg), .usage = "address-space limit in MiB, 0 for none (default 4096; exit code 9)" },
     { .arg = "-scan-max-words", .kind = argInt, .val = &scanMaxWords, .size = 0, .usage = "a page with more visible words is not a scan (page facts and -images scan=; default 20)" },
     { .arg = "-scan-min-coverage", .kind = argString, .val = scanMinCoverageArg, .size = sizeof(scanMinCoverageArg), .usage = "share of the page images must cover for a scan (default 0.85)" },
     { .arg = "-scan-layer-overlap", .kind = argString, .val = scanLayerOverlapArg, .size = sizeof(scanLayerOverlapArg), .usage = "share of the page a layer over a scan must cover (default 0.5)" },
@@ -923,6 +938,25 @@ static bool pageFactsWriteFailed = false;
 // -timeout: SIGALRM ends the run with exit code 6. A facts line being written gets 2 more
 // seconds, so the facts stay whole lines (without a run line, so a reader sees an incomplete run).
 static constexpr int exitTimeout = 6;
+// the run's decoded content budget is spent (ContentReadBudget): it stopped after that page
+static constexpr int exitContentBudget = 8;
+// an allocation failed under -max-memory (one through gmalloc aborts instead: status 134)
+static constexpr int exitOutOfMemory = 9;
+
+static void outOfMemory()
+{
+    if (!quiet) {
+        static const char msg[] = "pdftotext: out of memory\n";
+#ifndef _WIN32
+        ssize_t ignored = write(2, msg, sizeof(msg) - 1);
+        (void)ignored;
+#else
+        fputs(msg, stderr);
+#endif
+    }
+    std::_Exit(exitOutOfMemory);
+}
+
 #ifndef _WIN32
 static volatile sig_atomic_t writingFactsLine = 0;
 static volatile sig_atomic_t timeoutPassed = 0;
@@ -1078,6 +1112,10 @@ int main(int argc, char *argv[])
         error(errCommandLine, -1, "'-compact-layout' needs -bbox-layout");
         return 99;
     }
+    if (annotRecords && !bboxLayout) {
+        error(errCommandLine, -1, "'-annots' needs -bbox-layout");
+        return 99;
+    }
     if (glyphRecords && !(bboxLayout && wordMeta)) {
         error(errCommandLine, -1, "'-glyphs' needs -bbox-layout and -wordmeta");
         return 99;
@@ -1112,6 +1150,18 @@ int main(int argc, char *argv[])
     if (!parseSeconds(timeoutArg, sizeof(timeoutArg), &timeoutBase) || !parseSeconds(timeoutPerPageArg, sizeof(timeoutPerPageArg), &timeoutPerPage) || !parseSeconds(timeoutMaxArg, sizeof(timeoutMaxArg), &timeoutMax)) {
         error(errCommandLine, -1, "Bad '-timeout', '-timeout-per-page' or '-timeout-max' value: whole seconds, at most 86400");
         return 99;
+    }
+    long long maxMemory = 0;
+    {
+        // a whole number of MiB in [0, 2^30], as pdfpagecount and pdfpagefacts take it; a value
+        // that fills its buffer may have been cut short by parseArgs: refused
+        char *end = nullptr;
+        errno = 0;
+        maxMemory = strtoll(maxMemoryArg, &end, 10);
+        if (strlen(maxMemoryArg) + 1 >= sizeof(maxMemoryArg) || maxMemoryArg[0] < '0' || maxMemoryArg[0] > '9' || errno != 0 || end == maxMemoryArg || *end != '\0' || maxMemory < 0 || maxMemory > (1LL << 30)) {
+            error(errCommandLine, -1, "Bad '-max-memory' value: whole MiB, at most 1073741824 (0 for none)");
+            return 99;
+        }
     }
     if (scanMaxWords < 0) {
         error(errCommandLine, -1, "Bad '-scan-max-words' value");
@@ -1165,6 +1215,9 @@ int main(int argc, char *argv[])
         alarm(static_cast<unsigned>(timeoutBase > 0 ? timeoutLimit(0) : (timeoutMax > 0 ? timeoutMax : 86400)));
     }
 #endif
+
+    limitAddressSpace(maxMemory);
+    std::set_new_handler(outOfMemory);
 
     // read config file
     globalParams = std::make_unique<GlobalParams>();
@@ -1351,6 +1404,7 @@ int main(int argc, char *argv[])
 
     // write text file
     bool contentTruncated = false;
+    bool contentBudgetExceeded = false; // the run's content budget: it stopped after that page
     if (htmlMeta && bbox) { // htmlMeta && is superfluous but makes gcc happier
         RecoveringTextOutputDev textOut(nullptr, physLayout, fixedPitch, rawOrder, htmlMeta, discardDiag);
         if (recoverFonts) textOut.enableFontRecovery(doc->getXRef());
@@ -1372,12 +1426,16 @@ int main(int argc, char *argv[])
                 textOut.setCollectImages(collectImages);
                 textOut.setCollectImageMaskRules(glyphRecords);
                 textOut.setCollectDroppedGlyphs(glyphRecords);
+                if (annotRecords) {
+                    textOut.setAnnotRecords(doc->getXRef());
+                }
                 printDocBBox(f, doc.get(), &textOut, firstPage, lastPage);
             } else {
                 printWordBBox(f, doc.get(), &textOut, firstPage, lastPage);
             }
         }
         contentTruncated = textOut.contentWasTruncated();
+        contentBudgetExceeded = textOut.contentDocumentBudgetExceeded();
         if (f != stdout) {
             fclose(f);
         }
@@ -1398,6 +1456,7 @@ int main(int argc, char *argv[])
             }
             printTSVBBox(f, doc.get(), &textOut, firstPage, lastPage);
             contentTruncated = textOut.contentWasTruncated();
+            contentBudgetExceeded = textOut.contentDocumentBudgetExceeded();
             if (f != stdout) {
                 fclose(f);
             }
@@ -1414,11 +1473,11 @@ int main(int argc, char *argv[])
                     textOut.setTextPageBreaks(false);
                 }
 
-                if ((w == 0) && (h == 0) && (x == 0) && (y == 0)) {
-                    doc->displayPages(&textOut, firstPage, lastPage, resolution, resolution, 0, true, false, false);
-                } else {
-
-                    for (int page = firstPage; page <= lastPage; ++page) {
+                // page by page, so a run past its content budget stops after the page that spent it
+                for (int page = firstPage; page <= lastPage && !textOut.contentDocumentBudgetExceeded(); ++page) {
+                    if ((w == 0) && (h == 0) && (x == 0) && (y == 0)) {
+                        doc->displayPage(&textOut, page, resolution, resolution, 0, true, false, false);
+                    } else {
                         doc->displayPageSlice(&textOut, page, resolution, resolution, 0, true, false, false, x, y, w, h);
                     }
                 }
@@ -1427,6 +1486,7 @@ int main(int argc, char *argv[])
                 return 2;
             }
             contentTruncated = textOut.contentWasTruncated();
+            contentBudgetExceeded = textOut.contentDocumentBudgetExceeded();
         }
     }
 
@@ -1454,6 +1514,14 @@ int main(int argc, char *argv[])
         }
     }
 
+    // the run stopped at the page that spent its content budget (ContentReadBudget): later
+    // pages are missing
+    if (contentBudgetExceeded) {
+        if (!quiet) {
+            fputs("pdftotext: document content budget exceeded\n", stderr);
+        }
+        return exitContentBudget;
+    }
     // A distinct status also covers quiet or plain-text paths without an XHTML marker.
     if (contentTruncated) {
         return 7;
@@ -1587,6 +1655,9 @@ static void printLine(FILE *f, const TextLine *line, const UnicodeMap *uMap, con
                 words += word.word->isShown() ? " shown=\"1\"" : " shown=\"0\"";
             }
             words += taggedSpanAttributes(word.word, taggedSpans);
+            if (pageAnnotRecorder && pageAnnotRecorder->recordedWidget(word.word->getWidgetAnnot())) {
+                words += " widget=\"1\"";
+            }
             words += ">";
             words += myXmlTokenReplace(word.text->c_str());
             words += "</word>\n";
@@ -1613,6 +1684,9 @@ static void printLine(FILE *f, const TextLine *line, const UnicodeMap *uMap, con
             wordXML << (word.word->isShown() ? " shown=\"1\"" : " shown=\"0\"");
         }
         wordXML << taggedSpanAttributes(word.word, taggedSpans);
+        if (pageAnnotRecorder && pageAnnotRecorder->recordedWidget(word.word->getWidgetAnnot())) {
+            wordXML << " widget=\"1\"";
+        }
         wordXML << ">" << myXmlTokenReplace(word.text->c_str()) << "</word>\n";
         if (glyphContext) {
             std::string glyphs;
@@ -1625,6 +1699,29 @@ static void printLine(FILE *f, const TextLine *line, const UnicodeMap *uMap, con
     fprintf(f, "        <line xMin=\"%f\" yMin=\"%f\" xMax=\"%f\" yMax=\"%f\">\n", bounds.xMin, bounds.yMin, bounds.xMax, bounds.yMax);
     fputs(wordXML.str().c_str(), f);
     fputs("        </line>\n", f);
+}
+
+// -annots: a page's links and filled form fields (AnnotRecords.h), in the order the page draws
+// its annotations. Values and URIs are document data, written as escaped attribute values.
+static void printAnnotRecords(FILE *f, const AnnotRecorder &recorder)
+{
+    for (const AnnotRecord &r : recorder.records()) {
+        const char *tag = r.kind == AnnotRecord::Kind::Link ? "link" : "field";
+        fprintf(f, "    <%s xMin=\"%.2f\" yMin=\"%.2f\" xMax=\"%.2f\" yMax=\"%.2f\"", tag, r.xMin, r.yMin, r.xMax, r.yMax);
+        switch (r.kind) {
+        case AnnotRecord::Kind::Link:
+            fprintf(f, " uri=\"%s\"/>\n", myXmlTokenReplace(r.value.c_str()).c_str());
+            break;
+        case AnnotRecord::Kind::Text:
+        case AnnotRecord::Kind::Choice:
+            fprintf(f, " kind=\"%s\" value=\"%s\"/>\n", r.kind == AnnotRecord::Kind::Text ? "text" : "choice", myXmlTokenReplace(r.value.c_str()).c_str());
+            break;
+        case AnnotRecord::Kind::Checkbox:
+        case AnnotRecord::Kind::Radio:
+            fprintf(f, " kind=\"%s\" checked=\"%d\"/>\n", r.kind == AnnotRecord::Kind::Checkbox ? "checkbox" : "radio", r.checked ? 1 : 0);
+            break;
+        }
+    }
 }
 
 void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int last)
@@ -1702,6 +1799,11 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
         if ((collectImages || collectRules) && xrefRebuilt) {
             glyphAttrs += " xrefRebuilt=\"1\"";
         }
+        const AnnotRecorder *annotRecorder = annotRecords ? textOut->getAnnotRecorder() : nullptr;
+        pageAnnotRecorder = annotRecorder;
+        if (annotRecorder && annotRecorder->truncated()) {
+            glyphAttrs += " annotsTruncated=\"1\"";
+        }
         auto *taggedSpans = textOut->getTaggedTextEvidence();
         if (taggedSpans) {
             const bool started = taggedSpans->wasStartedFor(page);
@@ -1773,6 +1875,9 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
                         std::popcount(g.directions));
             }
         }
+        if (annotRecorder) {
+            printAnnotRecords(f, *annotRecorder);
+        }
         if (glyphContext) {
             glyphContext->writeFontTable(f);
             glyphContext->writeDropped(f, textOut);
@@ -1790,6 +1895,9 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
             fprintf(f, "    </flow>\n");
         }
         fprintf(f, "  </page>\n");
+        if (textOut->contentDocumentBudgetExceeded()) {
+            break; // the run's content budget is spent: no later page reads any content
+        }
     }
     // the table rebuilt after the last page's attributes were written (or at all): a reader
     // that has seen copyable="1" on an earlier page must not copy it
@@ -1869,6 +1977,9 @@ void printTSVBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
             }
             flowNum++;
         }
+        if (textOut->contentDocumentBudgetExceeded()) {
+            break; // the run's content budget is spent: no later page reads any content
+        }
     }
 }
 
@@ -1897,6 +2008,9 @@ void printWordBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int 
             }
         }
         fprintf(f, "  </page>\n");
+        if (textOut->contentDocumentBudgetExceeded()) {
+            break; // the run's content budget is spent: no later page reads any content
+        }
     }
     fprintf(f, "</doc>\n");
 }

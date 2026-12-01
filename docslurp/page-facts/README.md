@@ -59,7 +59,7 @@ than `full` without it, measured on textbook pages);
 
 | family | adds |
 |---|---|
-| (basic) | page `geometry`, `text` counts, layer and coverage, `images` totals, `scan`, `parseWarnings`, `unusualFeatures`; doc `pageCount`, version, linearization, xref state, encryption |
+| (basic) | page `geometry`, `text` counts, layer and coverage, `images` totals, `scan`, `parseWarnings`, `unusualFeatures`, `filledFields` (only when the page has any); doc `pageCount`, version, linearization, xref state, encryption |
 | `fonts` | page `fonts` |
 | `oddtext` | page `text` ratios (control, private use, U+FFFD, math, vertical, rotated, text over images) |
 | `images-detail` | page `images.items` (32 per page, with words inside and bytes per pixel), mask and inline counts |
@@ -588,6 +588,16 @@ does a page whose text-pass lists were cut (2,000 images, the page's rules) or w
 clusters ran out of the graphics budget. Caps on what is listed, not read (64 rule tables or
 regions), do not change a bit. On the corpus (494 files, 7,994 pages) no honest page trips one.
 
+### `filledFields` (any level)
+
+The page's filled form fields: the same count as `forms.filled` (by `/V`: hidden and password
+fields count, a check box shown on without a value does not), written at every level and only
+when it is not zero, so pages without filled fields have the same line as before. It tells a
+router that a page has form data; `pdftomarkdown` writes the values of the fields that are shown
+and not password fields, and check box state by `/AS` (`pdftotext -annots`). Past the document's
+form budget the count stops (at the `forms` family, `forms.truncated` says so). Values are never
+written in the facts.
+
 ### `forms` (`forms`)
 
 Widget annotations of the page and their fields (`/FT`, `/Ff` and `/V` inherited through at
@@ -791,7 +801,10 @@ first, as the lazy read did (an entry is taken from the newest section that list
   with `error` (or `locked`).
 - `pdfpagefacts` writes nothing but stdout; diagnostics are fixed strings (poppler's messages
   are dropped and fd 2 points at /dev/null while the document is processed); it caps its
-  address space (`-max-memory`, 4096 MiB) and run time (`-timeout`, 600 s, exit 3), closes
+  address space (`-max-memory`, 4096 MiB), run time (`-timeout`, 600 s) and the decoded page
+  content it reads (64 MiB a page, 64 MiB plus 1 MiB a page for the run, at most 4 GiB, as
+  pdftotext: [DOCSLURP.md](../../DOCSLURP.md#limits-and-exit-codes); a page past either is a
+  failed page line and the run stops there, without a run line), all exit 3, closes
   descriptors above 2 at start, and confines itself after opening the file and before
   parsing a byte of it: no file writes or creation, no network, no exec (`-confine
   require|auto|off`, default `require`: a kernel without Landlock or seccomp is exit 5;

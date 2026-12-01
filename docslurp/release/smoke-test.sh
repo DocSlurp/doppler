@@ -49,7 +49,7 @@ echo "pdftomarkdown: $(wc -c < "$SCRATCH/out.md") bytes of Markdown; first lines
 head -n 5 "$SCRATCH/out.md"
 
 # the filter on its own, fed by the pdftotext beside it
-clean "$BIN/pdftotext" -q -bbox-layout -wordmeta -rules "$PDF" - | clean "$BIN/doppler-md" > "$SCRATCH/pipe.md" \
+clean "$BIN/pdftotext" -q -bbox-layout -wordmeta -rules -annots "$PDF" - | clean "$BIN/doppler-md" > "$SCRATCH/pipe.md" \
   || fail "pdftotext | doppler-md failed"
 grep -q '[[:alnum:]]' "$SCRATCH/pipe.md" || fail "doppler-md wrote no Markdown"
 

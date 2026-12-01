@@ -51,6 +51,8 @@ pub(crate) enum Block {
         small: bool,
         lines: usize,
         size: f64,
+        /// the lines the text was read from, in order (for links: [`crate::annots`])
+        src: Vec<Rc<Line>>,
     },
     Table(PlacedTable),
     Rendered(Rc<Vec<String>>),
@@ -211,6 +213,7 @@ impl PageLayout {
         if p.ruled_header_spans {
             join_band_headers(&mut blocks, body);
         }
+        join_hyphen_breaks(&mut blocks, p);
         Some(Self { blocks })
     }
 
@@ -552,7 +555,7 @@ fn join_within_column(items: &mut Vec<FlowItem>, body: f64, p: &Params, budget: 
         }
         let FlowItem::Paragraph(b) = items.remove(j) else { return None };
         if let FlowItem::Paragraph(a) = &mut items[i] {
-            crate::prose::append_line(&mut a.text, strip(&b.text), p);
+            crate::prose::append_prose_line(&mut a.text, strip(&b.text), p);
             a.lines.extend(b.lines);
         }
         // the joined paragraph may be interrupted again
@@ -627,11 +630,131 @@ fn join_column_break(
         return None;
     }
     let FlowItem::Paragraph(next) = items.remove(k) else { return None };
-    if let Block::Text { text, .. } = &mut blocks[t.block] {
-        crate::prose::append_line(text, strip(&next.text), p);
+    if let Block::Text { text, src, .. } = &mut blocks[t.block] {
+        crate::prose::append_prose_line(text, strip(&next.text), p);
+        src.extend(next.lines.iter().cloned());
     }
     // the paragraph may run on into a third column
     Tail::of(&next).map(|folded| Tail { block: t.block, ..folded })
+}
+
+/// Two prose paragraphs in a row, the first ending in a letter and a hyphen and the second
+/// starting in lowercase on the next line of the first one's column, both in body print or
+/// both in small print:
+/// one paragraph that the layout broke at the hyphen (see [`crate::hyphens`]). Only neighbouring text blocks: never across a table, a
+/// picture or a rendered region, never into a heading, a caption or a list item.
+fn join_hyphen_breaks(blocks: &mut Vec<Block>, p: &Params) {
+    if !p.dehyphenate {
+        return;
+    }
+    // (a paragraph broken at a hyphen is one that something interrupted)
+    let interrupted = p.join_interrupted_paragraphs;
+    let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
+    for mut b in std::mem::take(blocks) {
+        let Some(a) = out.last_mut() else {
+            out.push(b);
+            continue;
+        };
+        let joins = match (&*a, &b) {
+            (
+                Block::Text { text: ta, heading: 0, caption: false, small: sa, src: src_a, .. },
+                Block::Text { text: tb, heading: 0, caption: false, list: false, small: sb, src: src_b, .. },
+            ) => {
+                interrupted
+                    && sa == sb
+                    && crate::prose::ends_hyphenated_letter(rstrip(ta))
+                    && strip(tb).chars().next().is_some_and(crate::pyc::is_lower)
+                    && next_line_below(src_a, src_b)
+            }
+            _ => false,
+        };
+        if !joins {
+            run_in_heading(a, &mut b, p);
+            out.push(b);
+            continue;
+        }
+        if let Block::Text { text: tb, lines: nb, src: sb, .. } = b
+            && let Block::Text { text, lines, src, .. } = a
+        {
+            let keep = rstrip(text).len();
+            text.truncate(keep);
+            crate::prose::append_prose_line(text, strip(&tb), p);
+            *lines += nb;
+            src.extend(sb);
+        }
+    }
+    *blocks = out;
+}
+
+/// A bold run-in heading broken at a hyphen (`How this publication is ar-`) whose last word
+/// goes on in bold at the start of the paragraph below (`ranged. Pub. 17 ...`): those bold
+/// words move into the heading, the paragraph keeps the rest.
+fn run_in_heading(a: &mut Block, b: &mut Block, p: &Params) {
+    let k = match (&*a, &*b) {
+        (
+            Block::Text { text: ta, heading, caption: false, src: src_a, .. },
+            Block::Text { text: tb, heading: 0, caption: false, list: false, src: src_b, .. },
+        ) if *heading != 0
+            && crate::prose::ends_hyphenated_letter(rstrip(ta))
+            && strip(tb).chars().next().is_some_and(crate::pyc::is_lower)
+            && src_a.last().is_some_and(|l| l.words.iter().all(|w| w.bold))
+            && next_line_below(src_a, src_b) =>
+        {
+            let fb = &src_b[0];
+            let k = fb.words.iter().take_while(|w| w.bold).count();
+            // the bold words, as the line's text has them, open the paragraph's text
+            let head = Line::new(fb.words[..k].to_vec(), fb.block, fb.flow);
+            (k > 0 && k < fb.words.len() && strip(tb).starts_with(strip(head.text()))).then_some(k)
+        }
+        _ => None,
+    };
+    let Some(k) = k else { return };
+    let Block::Text { text: tb, src: src_b, .. } = b else { return };
+    let fb = src_b[0].clone();
+    let moved = Line::new(fb.words[..k].to_vec(), fb.block, fb.flow);
+    let fragment = strip(moved.text()).to_string();
+    let Some(rest) = strip(tb).strip_prefix(&*fragment).map(|r| r.trim_start().to_string()) else { return };
+    *tb = rest;
+    src_b[0] = Rc::new(Line::new(fb.words[k..].to_vec(), fb.block, fb.flow));
+    if let Block::Text { text, src, .. } = a {
+        let keep = rstrip(text).len();
+        text.truncate(keep);
+        crate::prose::append_prose_line(text, &fragment, p);
+        src.push(Rc::new(moved));
+    }
+}
+
+/// A line that runs across columns (lines of several columns read as one): a gap of more
+/// than one and a half sizes between two of its words, or a word ending in a hyphen inside it
+/// before a lowercase word (a break of one column's line followed by the next column's text).
+fn spans_columns(l: &Line) -> bool {
+    let size = pmax(l.size(), 1.0);
+    l.words.windows(2).any(|w| {
+        w[1].x0 - w[0].x1 > 1.5 * size
+            || (crate::prose::ends_hyphenated_letter(&w[0].text)
+                && w[1].text.chars().next().is_some_and(crate::pyc::is_lower))
+    })
+}
+
+/// The first line of `b` is the next line of `a`'s column: just below `a`'s last line (within
+/// two and a half lines), starting at `a`'s left edge (an indent of up to three sizes), under it.
+fn next_line_below(a: &[Rc<Line>], b: &[Rc<Line>]) -> bool {
+    let (Some(la), Some(fb)) = (a.last(), b.first()) else { return false };
+    if la.rtl() || fb.rtl() {
+        return false;
+    }
+    if spans_columns(la) || spans_columns(fb) {
+        return false;
+    }
+    let size = pmax(la.size(), 1.0);
+    // the column's left edge from the paragraph's last lines (a bounded look, however long it
+    // has grown)
+    let left = left_of(&a[a.len().saturating_sub(8)..]);
+    fb.y0 > la.y0
+        && fb.base() - la.base() <= 2.5 * size
+        && fb.x0 >= left - size
+        && fb.x0 <= left + 3.0 * size
+        && fb.x0 < la.x1
 }
 
 /// Replace detected members with their table, keeping the untouched elements in input order
@@ -807,6 +930,7 @@ pub(crate) fn finish_region(items: Vec<FlowItem>, p: &Params) -> Vec<Block> {
                         small,
                         lines,
                         size,
+                        src: it.lines,
                     });
                 }
                 previous_table = false;
@@ -847,10 +971,19 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool)
                         grid_markdown_with(&rows, math)
                     }
                 },
-                Block::Text { text, caption: true, .. } => format!("*{text}*"),
-                Block::Text { text, heading, .. } if heading != 0 => format!("{} {text}", "#".repeat(heading as usize)),
-                Block::Text { text, list: true, .. } => format!("- {text}"),
-                Block::Text { text, .. } => text,
+                Block::Text { text, src, caption, heading, list, .. } => {
+                    // links last: every decision above was made on the plain text
+                    let text = crate::annots::link_text(&text, &crate::annots::linked_words(&src));
+                    if caption {
+                        format!("*{text}*")
+                    } else if heading != 0 {
+                        format!("{} {text}", "#".repeat(heading as usize))
+                    } else if list {
+                        format!("- {text}")
+                    } else {
+                        text
+                    }
+                }
             };
             vec![one]
         })

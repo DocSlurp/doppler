@@ -72,9 +72,31 @@ pub(crate) fn ends_hyphenated_letter(text: &str) -> bool {
 pub fn join_lines(lines: &[Rc<Line>], p: &Params) -> String {
     let mut text = String::new();
     for line in lines {
-        append_line(&mut text, strip(line.text()), p);
+        append_prose_line(&mut text, strip(line.text()), p);
     }
     text
+}
+
+/// [`append_line`] for prose: a line-end hyphen before a lowercase letter is kept when the
+/// document spells the word with it, or before a conjunction (see [`crate::hyphens`]).
+pub(crate) fn append_prose_line(text: &mut String, t: &str, p: &Params) {
+    if p.dehyphenate
+        && !text.is_empty()
+        && !(text.chars().next_back().is_some_and(is_cjk) && t.chars().next().is_some_and(is_cjk))
+        && ends_hyphenated_letter(text)
+        && t.chars().next().is_some_and(pyc::is_lower)
+    {
+        match crate::hyphens::decide(text, t, p.hyphen_words.as_ref()) {
+            crate::hyphens::Join::Word => {
+                text.pop();
+            }
+            crate::hyphens::Join::Hyphen => {}
+            crate::hyphens::Join::Suspended => text.push(' '),
+        }
+        text.push_str(t);
+        return;
+    }
+    append_line(text, t, p);
 }
 
 /// Continue `text` with the next line `t` (stripped): joined without a space across CJK text,
@@ -101,6 +123,10 @@ pub(crate) fn append_line(text: &mut String, t: &str, p: &Params) {
 /// A list marker at the start of a line: (kind, the line without a bullet).
 fn list_prefix(line: &Rc<Line>) -> (Option<Kind>, Rc<Line>) {
     let Some(w) = line.words.first() else { return (None, line.clone()) };
+    // a form check box (`[x]`, `[ ]`) heads a list item and stays in its text
+    if crate::annots::check_mark(w) {
+        return (Some(Kind::Bullet), line.clone());
+    }
     let first: &str = &w.text;
     if numbered(first) && line.words.len() > 1 {
         return (Some(Kind::Num), line.clone());
@@ -419,6 +445,7 @@ pub(crate) fn group_within(
                     invisible: false,
                     shown: None,
                     rot: 0,
+                    link: None,
                 };
                 Line::new(vec![w], line.block, line.flow)
             } else {

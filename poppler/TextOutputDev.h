@@ -59,6 +59,7 @@ class GfxFont;
 class GfxState;
 class UnicodeMap;
 class AnnotLink;
+class AnnotRecorder;
 
 class TextWord;
 class TextPool;
@@ -231,6 +232,9 @@ public:
     bool isInvisible() const { return invisible; }
     // At least one glyph is in a painting mode and has its centre inside the clip.
     bool isShown() const { return shown; }
+    // DocSlurp pdftotext -annots: the ordinal on the page (from 1) of the field widget whose
+    // appearance drew the word (0: the page's own text); see AnnotRecorder::recordedWidget
+    int getWidgetAnnot() const { return widget; }
     const AnnotLink *getLink() const { return link; }
     double getEdge(int i) const { return chars[i].edge; }
     // Per-character facts for glyph-level output (pdftotext -glyphs): the font-local char
@@ -282,6 +286,7 @@ private:
     bool underlined;
     bool invisible; // whether we are invisible (glyphless)
     bool shown = false; // a glyph of it is not render mode 3 and has its centre inside the clip
+    int widget = 0; // drawn by a field widget's appearance (getWidgetAnnot)
     TextWord *next; // next word in line
 
     double colorR, // word color
@@ -760,6 +765,9 @@ public:
     // drawn invisibly (render mode 3).
     void setPageFacts(PageFacts *factsA) { facts = factsA; }
     void setTaggedTextEvidence(TaggedTextEvidence *evidence) { taggedText = evidence; }
+    // DocSlurp pdftotext -annots: words begun now are the appearance of the widget drawn
+    // <ordinal>-th on the page (0: none)
+    void setWidgetAnnot(int ordinal) { inWidget = ordinal; }
     size_t getWordCount() const { return wordsAdded; }
     size_t getInvisibleWordCount() const { return invisibleWordsAdded; }
     size_t getVisibleWordCount() const { return wordsAdded - invisibleWordsAdded; }
@@ -853,6 +861,7 @@ private:
     bool rawOrder; // keep text in content stream order
     bool discardDiag; // discard diagonal text
     bool inlineLinkURIs = false;
+    int inWidget = 0; // setWidgetAnnot
     bool mergeCombining; // merge when combining and base characters
                          // are drawn on top of each other
 
@@ -1094,6 +1103,8 @@ public:
     bool getRulesTruncated() const;
     bool getContentTruncated() const { return contentReadBudget.truncated; }
     bool contentWasTruncated() const { return contentReadBudget.hadTruncated; }
+    // the run's content budget ran out (ContentReadBudget::documentExceeded): later pages read nothing
+    bool contentDocumentBudgetExceeded() const { return contentReadBudget.documentExceeded; }
     void enableContentReadBudget() { contentReadBudgetEnabled = true; }
     ContentReadBudget *getContentReadBudget() override { return contentReadBudgetEnabled ? &contentReadBudget : nullptr; }
 
@@ -1131,6 +1142,11 @@ public:
     ImageInfoCache *getImageInfoCache() override { return &imageInfoCache; }
     void beginAnnot(Annot *annot) override;
     void endAnnot(Annot *annot) override;
+    // DocSlurp pdftotext -annots: record each page's links and form field values (see
+    // AnnotRecords.h), reading through <xref>; words a widget's appearance draws carry its
+    // ordinal (TextWord::getWidgetAnnot). The records of the last page displayed:
+    void setAnnotRecords(XRef *xref);
+    const AnnotRecorder *getAnnotRecorder() const { return annotRecorder.get(); }
 
     // The scan verdict of the last page (see classifyScan) under <thresholds>.
     ScanVerdict getScan(const ScanThresholds &thresholds) const;
@@ -1206,6 +1222,9 @@ private:
 
     std::unique_ptr<ActualText> actualText;
     std::unique_ptr<TaggedTextEvidence> taggedText;
+    std::unique_ptr<AnnotRecorder> annotRecorder;
+    std::array<double, 6> annotPageCTM {};
+    std::vector<Annot *> pageAnnots; // the annotations drawn on the page, in order (-annots)
 };
 
 #endif

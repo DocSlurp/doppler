@@ -1,6 +1,6 @@
 //! `pdftomarkdown [--html] [--strict] [--report] [--params JSON] [-f N] [-l N] [--opw PW]
 //! [--upw PW] [--] FILE.pdf`: PDF to Markdown in one step. Runs the DocSlurp fork's
-//! `pdftotext -q -bbox-layout -wordmeta -rules -compact-layout FILE -`, converts its XHTML as
+//! `pdftotext -q -bbox-layout -wordmeta -rules -annots -compact-layout FILE -`, converts its XHTML as
 //! it arrives and writes the pages joined with form feeds on stdout. By default every page
 //! waits for the whole document; `--stream` (or `--window N`) writes each page once the next N
 //! are complete and the body sample (`--body-pages`, 16 pages with text) is taken, holding the
@@ -8,7 +8,7 @@
 //! range for repetition without writing them; with `--body-size`/`--body-color` the range's
 //! pages are the same bytes as in a whole run with the same window. `--strict` drops
 //! `-compact-layout` (full-precision coordinates): the same bytes as piping
-//! `pdftotext -bbox-layout -wordmeta -rules` into `doppler-md`.
+//! `pdftotext -bbox-layout -wordmeta -rules -annots` into `doppler-md`.
 //!
 //! `--images-dir DIR` also writes the marked pictures and figures (rendered by `pdfregions`)
 //! to DIR where the Markdown's links point; stdout is closed once the Markdown is complete,
@@ -65,7 +65,7 @@ usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --wind
 %WINDOW%  --page-info    report: page_info, per page its crop box size as pdfinfo prints it, its word and
                  invisible-word counts, and its text layer (none, invisible, visible or mixed)
   --strict       full-precision layout coordinates (pdftotext without -compact-layout):
-                 the same output as `pdftotext -bbox-layout -wordmeta -rules | doppler-md`
+                 the same output as `pdftotext -bbox-layout -wordmeta -rules -annots | doppler-md`
   --report       print a one-line JSON report to stderr (it always has the body_size and
                  body_color used, and with -f/-l a range object: see --context)
   --params JSON  override layout tuning parameters
@@ -91,6 +91,10 @@ its time limit; with --window or --stream the pages already written stay written
   --text-timeout-max M        cap on the total (3600; 0: no cap); --text-timeout 0
                               --text-timeout-per-page 0 runs pdftotext without a limit
                               (each 0 to 86400)
+  --text-max-memory MiB       pdftotext's address-space limit (pdftotext -max-memory: 4096; 0:
+                              none); past it the conversion fails with exit status 1. pdftotext
+                              also stops a run whose decoded page content passes its budget
+                              (64 MiB plus 1 MiB a page read, at most 4 GiB): exit status 1
 
 
 image links (with --markers or --images-dir; they shape the Markdown):
@@ -218,7 +222,7 @@ a changed threshold is recorded on the facts doc line, scanThresholds):
 
 --recover-fonts recovers missing text mappings from embedded glyph names and verified font outlines.
 pdftotext is $PDFTOTEXT, else pdftotext next to this executable; never one from PATH.
-It must be the DocSlurp fork (-bbox-layout -wordmeta -rules -compact-layout). pdfregions
+It must be the DocSlurp fork (-bbox-layout -wordmeta -rules -annots -compact-layout). pdfregions
 (image extraction) is $PDFREGIONS, else pdfregions next to this executable, else on PATH.
 ";
 
@@ -288,7 +292,9 @@ fn main() -> ExitCode {
     let mut facts_opts: Vec<OsString> = Vec::new();
     let mut scan = ScanThresholds::default();
     let mut text_timeout = TextTimeout::default();
-    let mut text_timeout_set = false;
+    let mut text_limits_set = false;
+    // pdftotext -max-memory, passed only when given (pdftotext's default otherwise)
+    let mut text_max_memory: Option<u32> = None;
     let mut args = std::env::args_os().skip(1);
     let mut options_done = false;
     while let Some(a) = args.next() {
@@ -397,8 +403,16 @@ fn main() -> ExitCode {
                 if let Err(e) = text_timeout.apply(s, value.as_deref()) {
                     return usage_error(&e);
                 }
-                text_timeout_set = true;
+                text_limits_set = true;
             }
+            "--text-max-memory" => match args.next().and_then(|v| v.into_string().ok()).and_then(|v| v.parse::<u32>().ok())
+            {
+                Some(n) if n <= 1 << 30 => {
+                    text_max_memory = Some(n);
+                    text_limits_set = true;
+                }
+                _ => return usage_error("--text-max-memory needs whole MiB from 0 to 1073741824"),
+            },
             "--images-plan-out" | "--images-plan" => {
                 let Some(path) = args.next() else {
                     return usage_error(&format!("{s} needs a FILE"));
@@ -490,8 +504,8 @@ fn main() -> ExitCode {
     if want_facts && plan_in.is_some() {
         return usage_error("--images-plan runs no pdftotext: it takes no --page-facts");
     }
-    if text_timeout_set && plan_in.is_some() {
-        return usage_error("--images-plan runs no pdftotext: it takes no --text-timeout options");
+    if text_limits_set && plan_in.is_some() {
+        return usage_error("--images-plan runs no pdftotext: it takes no --text-timeout or --text-max-memory options");
     }
     if (plan_out.is_some() || plan_in.is_some()) && input == "-" {
         return usage_error("an images plan needs a FILE, not standard input");
@@ -555,6 +569,9 @@ fn main() -> ExitCode {
     facts_opts.extend(scan.pdftotext_args());
     // pdftotext always runs under a wall-clock bound scaled from the page count
     facts_opts.extend(text_timeout.pdftotext_args());
+    if let Some(n) = text_max_memory {
+        facts_opts.extend(["-max-memory".into(), n.to_string().into()]);
+    }
     // the folder is created before anything runs: it must be new (a resumed one must exist,
     // with a manifest bound to this PDF and these settings)
     let flag = if images.resume { "--images-resume" } else { "--images-dir" };
@@ -679,7 +696,7 @@ fn convert(
         return ExitCode::FAILURE;
     }
     let child = Command::new(&exe)
-        .args(["-q", "-bbox-layout", "-wordmeta", "-rules"])
+        .args(["-q", "-bbox-layout", "-wordmeta", "-rules", "-annots"])
         .args(if strict { None } else { Some("-compact-layout") })
         .args(if opts.math { Some("-glyphs") } else { None })
         .args(if opts.markers { Some("-images") } else { None })
@@ -711,7 +728,7 @@ fn convert(
     };
     let no_page = format!(
         "no <page> in the output of {} (probably not the DocSlurp pdftotext, which needs \
-         -bbox-layout -wordmeta -rules)",
+         -bbox-layout -wordmeta -rules -annots)",
         exe.display()
     );
     let window = if estimate { doppler_md::Window { emit: Some(0), ..window } } else { window };
@@ -774,7 +791,7 @@ fn convert(
             Some(99) => eprintln!(
                 "pdftomarkdown: {} exited with status 99 (bad arguments: a page range past the last \
                  page, or not the DocSlurp pdftotext, which needs -bbox-layout -wordmeta -rules \
-                 -compact-layout)",
+                 -annots -compact-layout)",
                 exe.display()
             ),
             // -q hides poppler's message; name its documented exit codes instead
@@ -791,6 +808,12 @@ fn convert(
                 "pdftomarkdown: pdftotext ran past its time limit (status 6; see --text-timeout); no Markdown"
             ),
             Some(7) => eprintln!("pdftomarkdown: pdftotext exhausted its decoded content byte budget (status 7); output is incomplete"),
+            // the run's content budget (ContentReadBudget): pdftotext stopped after the page that
+            // spent it
+            Some(8) => eprintln!(
+                "pdftomarkdown: pdftotext exceeded the document's decoded content budget (status 8); no Markdown"
+            ),
+            Some(9) => eprintln!("pdftomarkdown: pdftotext ran out of memory (status 9; see --text-max-memory); no Markdown"),
             Some(n) => eprintln!("pdftomarkdown: {} exited with status {n}", exe.display()),
             None => eprintln!("pdftomarkdown: {} {}", exe.display(), status),
         }

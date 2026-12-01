@@ -58,6 +58,7 @@
 #include <cairo.h>
 #include <cairo-svg.h>
 #include "parseargs.h"
+#include "AddressSpaceLimit.h"
 #include "goo/GooString.h"
 #include "GlobalParams.h"
 #include "PDFDoc.h"
@@ -184,21 +185,6 @@ static void silenceStderr()
 #endif
 }
 
-static void limitMemory(long long mebibytes)
-{
-#ifndef _WIN32
-    if (mebibytes > 0) {
-        const rlim_t bytes = static_cast<rlim_t>(mebibytes) * 1024 * 1024;
-        struct rlimit current;
-        if (getrlimit(RLIMIT_AS, &current) == 0 && (current.rlim_max == RLIM_INFINITY || bytes < current.rlim_max)) {
-            const struct rlimit wanted = { bytes, current.rlim_max };
-            setrlimit(RLIMIT_AS, &wanted);
-        }
-    }
-#else
-    (void)mebibytes;
-#endif
-}
 
 static void outOfMemory()
 {
@@ -2418,7 +2404,7 @@ int main(int argc, char *argv[])
     }
 #endif
     maxOutputBytes = static_cast<unsigned long long>(maxOutput);
-    limitMemory(maxMemory);
+    limitAddressSpace(maxMemory);
     std::set_new_handler(outOfMemory);
 
     if (const char *t = getenv("PDFREGIONS_SVG_TOGETHER")) {
