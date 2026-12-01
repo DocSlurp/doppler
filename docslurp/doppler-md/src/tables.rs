@@ -751,7 +751,14 @@ fn split_numeric_columns(rows: &[Row], cols: Vec<(f64, f64)>, p: &Params) -> Vec
 /// between digits in one), the rest digits.
 fn scientific(c: &Line) -> bool {
     let sign = |ch: char| matches!(ch, '\u{b7}' | '\u{d7}' | '\u{22c5}');
-    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',');
+    // (a raised exponent may come as superscript digits)
+    let digits = |t: &str| {
+        !t.is_empty()
+            && t.chars().all(|c| {
+                c.is_ascii_digit()
+                    || matches!(c, '.' | ',' | '\u{2070}' | '\u{b9}' | '\u{b2}' | '\u{b3}' | '\u{2074}'..='\u{2079}')
+            })
+    };
     let times = |t: &str| t.chars().count() == 1 && t.chars().all(sign);
     let joined = |t: &str| t.split(sign).count() == 2 && t.split(sign).all(digits);
     let signs = c.words.iter().filter(|w| times(strip(&w.text)) || joined(strip(&w.text))).count();

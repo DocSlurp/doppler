@@ -85,14 +85,14 @@ fn two_numbers_in_one_cell_are_split_and_citations_stay_with_names() {
         t[0], "| Model | Test score / A | Test score / B | Training cost (ops) / A | Training cost (ops) / B |",
         "{md}"
     );
-    assert!(t.contains(&"| Delta model [38] | 24.6 | 39.92 | 2.3·1019 | 14.2·1020 |"), "{md}");
-    assert!(t.contains(&"| Beta + Gamma Ensemble [39] |  | 40.4 |  | 8.0·1020 |"), "{md}");
+    assert!(t.contains(&"| Delta model [38] | 24.6 | 39.92 | 2.3·10¹⁹ | 14.2·10²⁰ |"), "{md}");
+    assert!(t.contains(&"| Beta + Gamma Ensemble [39] |  | 40.4 |  | 8.0·10²⁰ |"), "{md}");
     // a value centred across both cost columns stays whole, in one of them
-    assert!(t.contains(&"| Ours (base) | 27.3 | 38.1 |  | 3.3·1018 |"), "{md}");
+    assert!(t.contains(&"| Ours (base) | 27.3 | 38.1 |  | 3.3·10¹⁸ |"), "{md}");
     let mut p = Params::default();
     p.numeric_column_split = false;
     let old = gfm("scicols.xhtml", &p);
-    assert!(old.contains("2.3·1019 14.2·1020"), "{old}");
+    assert!(old.contains("2.3·10¹⁹ 14.2·10²⁰"), "{old}");
 }
 
 #[test]

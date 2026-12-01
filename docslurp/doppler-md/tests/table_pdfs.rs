@@ -415,7 +415,7 @@ fn table_structure_pdfs_through_pdftotext() {
         "{md}"
     );
     let md = convert(&exe, "data/scicols.pdf", &[]);
-    assert!(table(&md).contains(&"| Delta model [38] | 24.6 | 39.92 | 2.3·1019 | 14.2·1020 |"), "{md}");
+    assert!(table(&md).contains(&"| Delta model [38] | 24.6 | 39.92 | 2.3·10¹⁹ | 14.2·10²⁰ |"), "{md}");
     let md = convert(&exe, "data/bookhead.pdf", &[]);
     assert_eq!(table(&md).iter().filter(|l| l.starts_with("| ---")).count(), 1, "one table:\n{md}");
     let md = convert(&exe, "data/newspaper.pdf", &[]);
