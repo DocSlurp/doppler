@@ -27,8 +27,9 @@ pub struct Spill {
 
 /// The default `--spill-pages` of pdftomarkdown (see PERF.md, two-pass whole-document runs).
 #[allow(dead_code)] // pdftomarkdown only
-pub const SPILL_PAGES: usize = 64;
-/// Input held before spilling whatever the page count (a few hostile pages can be large).
+pub const SPILL_PAGES: usize = 256;
+/// Input read before spilling whatever the page count (a few hostile pages can be large; held
+/// pages take about half their input's size).
 pub const SPILL_AFTER_BYTES: usize = 64 << 20;
 /// The largest temporary copy.
 pub const SPILL_MAX_BYTES: u64 = 16 << 30;
@@ -36,11 +37,18 @@ pub const SPILL_MAX_BYTES: u64 = 16 << 30;
 /// Where the input goes besides the parser.
 #[allow(clippy::large_enum_variant)] // one per run
 enum Phase<'p> {
-    /// pages are held by the converter; `tee` keeps the input while a spill may still come
+    /// pages are held by the converter; `tee` keeps the input (up to [`TEE_MEMORY`]) while a
+    /// spill may still come
     Memory { tee: Option<Vec<u8>> },
+    /// pages are held by the converter; the input also goes to `file` (a spill may still come)
+    Teeing { file: SpillFile, bytes: u64 },
     /// the input goes to `file`; the first pass counts its pages and drops them
     Spilled { file: SpillFile, stats: DocStatsPass<'p>, bytes: u64 },
 }
+
+/// Input kept in memory before it goes to the temporary file (a shorter document never makes
+/// one).
+const TEE_MEMORY: usize = 4 << 20;
 
 /// An unnamed temporary file: removed as soon as it is created (on Unix the open descriptor
 /// keeps it), else, or when that removal fails, when dropped.
@@ -210,67 +218,66 @@ impl<'p> Run<'p> {
         Ok(())
     }
 
-    /// One piece of input, to the parser (and the converter), or to the temporary file and the
-    /// first pass.
+    /// One piece of input: to the copy (in memory or the temporary file), then to the parser
+    /// and the converter, or the first pass once spilled.
     fn take(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        let max = self.spill.map_or(0, |s| s.max_bytes);
         match &mut self.phase {
-            Phase::Memory { tee } => {
-                if let Some(t) = tee {
-                    t.extend_from_slice(bytes);
-                }
-                self.decode(bytes, false);
-                self.feed();
-                self.maybe_spill()
-            }
-            Phase::Spilled { file, stats, bytes: total } => {
+            Phase::Memory { tee: Some(t) } => t.extend_from_slice(bytes),
+            Phase::Memory { tee: None } => {}
+            Phase::Teeing { file, bytes: total } | Phase::Spilled { file, bytes: total, .. } => {
                 *total = total.saturating_add(bytes.len() as u64);
-                let max = self.spill.map_or(0, |s| s.max_bytes);
                 if *total > max {
                     return Err(spill_error(format!(
                         "the input is longer than the temporary copy's limit ({max} bytes)"
                     )));
                 }
                 file.file.write_all(bytes).map_err(|e| spill_error(format!("writing the temporary copy: {e}")))?;
-                model::decode_lossy(&mut self.partial, bytes, false, &mut self.text);
-                self.parser.push(&self.text, &mut |page| stats.push(page));
-                self.text.clear();
-                Ok(())
             }
         }
-    }
-
-    /// Past the spill limits: the input so far goes to a temporary file, the pages held are
-    /// dropped and the first pass reads that input again. Without a temporary file the pages
-    /// stay held (the same output, more memory).
-    fn maybe_spill(&mut self) -> std::io::Result<()> {
-        let (Some(spill), Phase::Memory { tee: Some(tee) }) = (self.spill, &mut self.phase) else {
-            return Ok(());
-        };
-        if self.conv.pages_read() <= spill.after_pages && tee.len() <= spill.after_bytes {
+        if let Phase::Spilled { stats, .. } = &mut self.phase {
+            model::decode_lossy(&mut self.partial, bytes, false, &mut self.text);
+            self.parser.push(&self.text, &mut |page| stats.push(page));
+            self.text.clear();
             return Ok(());
         }
-        let tee = std::mem::take(tee);
-        let file = SpillFile::create().and_then(|mut f| {
-            f.file.write_all(&tee)?;
-            Ok(f)
-        });
-        let Ok(file) = file else {
-            self.phase = Phase::Memory { tee: None };
-            return Ok(());
-        };
-        let mut stats = DocStatsPass::new(self.p, self.o);
-        let mut parser = Parser::with_glyphs(self.o.math);
-        let mut partial = Vec::new();
-        let mut text = String::new();
-        model::decode_lossy(&mut partial, &tee, false, &mut text);
-        parser.push(&text, &mut |page| stats.push(page));
-        self.parser = parser;
-        self.partial = partial;
-        self.text.clear();
-        // the pages held go: the second pass reads them again
-        self.conv = self.fresh_converter();
-        self.phase = Phase::Spilled { file, stats, bytes: tee.len() as u64 };
+        self.decode(bytes, false);
+        self.feed();
+        self.advance();
         Ok(())
+    }
+
+    /// Moves towards two passes: the input copy goes from memory to a temporary file once it
+    /// outgrows [`TEE_MEMORY`] (or the pages their limit), and past the spill limits the pages
+    /// held become the first pass's counts ([`DocStatsPass::from_held`]) and are dropped; the
+    /// first pass goes on with the next page. Without a temporary file the pages stay held (the
+    /// same output, more memory).
+    fn advance(&mut self) {
+        let Some(spill) = self.spill else { return };
+        let pages = self.conv.pages_read();
+        let over = |bytes: u64| pages > spill.after_pages || bytes > spill.after_bytes as u64;
+        if let Phase::Memory { tee: Some(t) } = &mut self.phase
+            && (t.len() > TEE_MEMORY || over(t.len() as u64))
+        {
+            let tee = std::mem::take(t);
+            self.phase = match SpillFile::create().and_then(|mut f| f.file.write_all(&tee).map(|()| f)) {
+                Ok(file) => Phase::Teeing { file, bytes: tee.len() as u64 },
+                Err(_) => Phase::Memory { tee: None },
+            };
+        }
+        if let Phase::Teeing { bytes, .. } = &self.phase
+            && over(*bytes)
+        {
+            let fresh = self.fresh_converter();
+            let held = std::mem::replace(&mut self.conv, fresh);
+            let Some(stats) = DocStatsPass::from_held(held) else {
+                unreachable!("a spill only runs on a whole-document converter that has written nothing")
+            };
+            let Phase::Teeing { file, bytes } = std::mem::replace(&mut self.phase, Phase::Memory { tee: None }) else {
+                unreachable!()
+            };
+            self.phase = Phase::Spilled { file, stats, bytes };
+        }
     }
 
     /// A converter set up as this run's first one (before any input).

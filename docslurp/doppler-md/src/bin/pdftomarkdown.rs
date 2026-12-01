@@ -99,7 +99,7 @@ usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --wind
                  visible in the process list
 
   --spill-pages N  without --window or --stream every page waits for the last one: past N
-                 pages read (default 64; or 64 MiB of pdftotext output), convert in two passes
+                 pages read (default 256; or 64 MiB of pdftotext output), convert in two passes
                  over a temporary copy of pdftotext's output in $TMPDIR instead of holding the
                  pages: memory stays flat, the Markdown and report are the same bytes (0: hold
                  every page)

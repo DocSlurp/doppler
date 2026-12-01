@@ -985,6 +985,25 @@ impl<'p> DocStatsPass<'p> {
         self.stats.pages += 1;
     }
 
+    /// The first pass so far, from a whole-document converter's held pages: what
+    /// [`DocStatsPass::push`] of each of its pages would have counted (they were read the same
+    /// way), without reading them again. `None` (and the converter is dropped) unless `conv`
+    /// has no furniture window and no statistics given, and has written nothing.
+    pub fn from_held(conv: Converter<'p>) -> Option<Self> {
+        if conv.win.furniture.is_some() || conv.doc_stats.is_some() || conv.next > 0 {
+            return None;
+        }
+        let mut pass = DocStatsPass::new(conv.p, conv.o);
+        for (page, m) in &conv.ahead {
+            pass.body.add(page);
+            pass.stats.counts.add(m);
+        }
+        pass.stats.pages = conv.received;
+        pass.stats.text_pages = conv.text_pages;
+        pass.content_truncated = conv.report.content_truncated;
+        Some(pass)
+    }
+
     /// Pages counted so far.
     pub fn pages(&self) -> usize {
         self.stats.pages

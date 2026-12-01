@@ -670,8 +670,8 @@ status, not the output, says whether the conversion finished.
 ### Long documents without a window
 
 Without `--window` or `--stream` every page waits for the last one, and held pages cost about
-60 KB each (a 3,816-page manual peaked at 221 MB). `pdftomarkdown` therefore holds at most
-`--spill-pages` pages (64 by default; also at most 64 MiB of pdftotext output): past that, it
+30 to 55 KB each (3,976 pages of the Ghostscript manual peaked at 218 MiB). `pdftomarkdown` therefore holds at most
+`--spill-pages` pages (256 by default; also at most 64 MiB of pdftotext output): past that, it
 copies pdftotext's output to an unnamed temporary file in `$TMPDIR` (created `0600` and
 unlinked at once) and converts in two passes. The first pass reads each page as the converter
 would (pictures dropped without `--markers`, page-local watermarks stripped, math rewritten),
@@ -680,11 +680,15 @@ repetition counts and its words to the body estimate, and drops it. The second p
 copy again and writes each page as soon as it is read, with those counts and that body: exactly
 what holding every page decides, so the Markdown and the `--report` line are the same bytes
 (the library API is `DocStatsPass` and `Converter::with_doc_stats`). Memory stays flat: the
-counts, one page, and the parser's buffer. The cost is parsing the XHTML twice (pdftotext runs
-once), and the copy's size on disk (about 90 KB a page; at most 16 GiB, past which the
-conversion fails with exit status 1 before any Markdown is written). When the temporary file
-cannot be created the pages stay held, with the same output. `--spill-pages 0` always holds
-them. `doppler-md` takes `--spill-pages N` too (default 0, hold), which is how the golden set
+counts, one page, and the parser's buffer (the input copy stays in memory up to 4 MiB, then goes
+to the file; at the switch the pages held are counted as they are, not read again). The cost is
+parsing the XHTML twice (pdftotext runs once): 7% to 24% more CPU end to end on the measured
+documents, against 4x less peak memory (PERF.md); and the copy's size on disk (about 85 KB a
+page; at most 16 GiB, past which the conversion fails with exit status 1 before any Markdown is
+written; a full disk fails it the same way, and on a tmpfs `$TMPDIR` the copy is memory). When
+the temporary file cannot be created the pages stay held, with the same output. Only the whole
+document's body estimate takes two passes: `--body-pages` without a window (a sample of the
+first pages) holds the pages as before. `--spill-pages 0` always holds them. `doppler-md` takes `--spill-pages N` too (default 0, hold), which is how the golden set
 checks identity: `doppler-md --spill-pages 1 RAW` against `doppler-md RAW`.
 
 This keeps the whole-document furniture decisions, unlike `--window`: a furniture window by
