@@ -1094,6 +1094,8 @@ public:
     bool getRulesTruncated() const;
     bool getContentTruncated() const { return contentReadBudget.truncated; }
     bool contentWasTruncated() const { return contentReadBudget.hadTruncated; }
+    // the run's content budget ran out (ContentReadBudget::documentExceeded): later pages read nothing
+    bool contentDocumentBudgetExceeded() const { return contentReadBudget.documentExceeded; }
     void enableContentReadBudget() { contentReadBudgetEnabled = true; }
     ContentReadBudget *getContentReadBudget() override { return contentReadBudgetEnabled ? &contentReadBudget : nullptr; }
 

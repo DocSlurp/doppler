@@ -36,8 +36,6 @@ const PER_FILE_ONLY: [&str; 8] = [
 
 /// The longest manifest line (bytes); a longer one is reported as invalid and skipped.
 const MAX_LINE: usize = 1 << 20;
-/// The default address-space limit of each file's pdftotext in a batch (MiB).
-const TEXT_MAX_MEMORY: &str = "4096";
 
 /// `Some(exit status)` when `args` ask for a batch (`--batch` among the options).
 pub fn main(args: &[OsString]) -> Option<u8> {
@@ -314,8 +312,7 @@ fn convert_line(line: usize, bytes: &[u8], common: &[OsString], _exe: &Path, poo
     result.insert("input".into(), input.to_string_lossy().into_owned().into());
     result.insert("output".into(), output.to_string_lossy().into_owned().into());
     let start = Instant::now();
-    let mut args: Vec<OsString> = vec!["--text-max-memory".into(), TEXT_MAX_MEMORY.into()];
-    args.extend_from_slice(common);
+    let mut args: Vec<OsString> = common.to_vec();
     args.extend(own);
     args.push("--".into());
     args.push(input.clone().into_os_string());

@@ -103,8 +103,6 @@ usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --wind
                  over a temporary copy of pdftotext's output in $TMPDIR instead of holding the
                  pages: memory stays flat, the Markdown and report are the same bytes (0: hold
                  every page)
-  --text-max-memory MiB  pdftotext's address-space limit, 0 for none (default: none; 4096 in
-                 a batch); past it the conversion fails with exit status 1
 
 batch (--batch MANIFEST, - for stdin): one process converts many files, with one pdftotext
 worker (forked per file, so each file still gets a fresh pdftotext, its own time and memory
@@ -126,6 +124,10 @@ its time limit; with --window or --stream the pages already written stay written
   --text-timeout-max M        cap on the total (3600; 0: no cap); --text-timeout 0
                               --text-timeout-per-page 0 runs pdftotext without a limit
                               (each 0 to 86400)
+  --text-max-memory MiB       pdftotext's address-space limit (pdftotext -max-memory: 4096; 0:
+                              none); past it the conversion fails with exit status 1. pdftotext
+                              also stops a run whose decoded page content passes its budget
+                              (64 MiB plus 1 MiB a page read, at most 4 GiB): exit status 1
 
 
 image links (with --markers or --images-dir; they shape the Markdown):
@@ -308,9 +310,6 @@ impl TextTimeout {
     }
 }
 
-/// The largest `--text-max-memory` (MiB).
-const MAX_TEXT_MEMORY: u32 = 1 << 30;
-
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if let Some(code) = batch::main(&args) {
@@ -399,8 +398,9 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     let mut facts_opts: Vec<OsString> = Vec::new();
     let mut scan = ScanThresholds::default();
     let mut text_timeout = TextTimeout::default();
-    let mut text_timeout_set = false;
+    let mut text_limits_set = false;
     let mut spill_pages = cli::SPILL_PAGES;
+    // pdftotext -max-memory, passed only when given (pdftotext's default otherwise)
     let mut text_max_memory: Option<u32> = None;
     let mut args = args.into_iter();
     let mut options_done = false;
@@ -433,11 +433,6 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
                     None => return usage_error("--spill-pages needs a number of pages (0: never)"),
                 }
             }
-            "--text-max-memory" => {
-                match args.next().and_then(|n| n.into_string().ok()).and_then(|n| n.parse::<u32>().ok()) {
-                    Some(n) if n <= MAX_TEXT_MEMORY => text_max_memory = Some(n),
-                    _ => return usage_error(&format!("--text-max-memory needs MiB from 0 to {MAX_TEXT_MEMORY}")),
-                }
             }
             "--" => options_done = true,
             "--report" => want_report = true,
@@ -525,8 +520,16 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
                 if let Err(e) = text_timeout.apply(s, value.as_deref()) {
                     return usage_error(&e);
                 }
-                text_timeout_set = true;
+                text_limits_set = true;
             }
+            "--text-max-memory" => match args.next().and_then(|v| v.into_string().ok()).and_then(|v| v.parse::<u32>().ok())
+            {
+                Some(n) if n <= 1 << 30 => {
+                    text_max_memory = Some(n);
+                    text_limits_set = true;
+                }
+                _ => return usage_error("--text-max-memory needs whole MiB from 0 to 1073741824"),
+            },
             "--images-plan-out" | "--images-plan" => {
                 let Some(path) = args.next() else {
                     return usage_error(&format!("{s} needs a FILE"));
@@ -621,8 +624,8 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     if want_facts && plan_in.is_some() {
         return usage_error("--images-plan runs no pdftotext: it takes no --page-facts");
     }
-    if text_timeout_set && plan_in.is_some() {
-        return usage_error("--images-plan runs no pdftotext: it takes no --text-timeout options");
+    if text_limits_set && plan_in.is_some() {
+        return usage_error("--images-plan runs no pdftotext: it takes no --text-timeout or --text-max-memory options");
     }
     if (plan_out.is_some() || plan_in.is_some()) && input == "-" {
         return usage_error("an images plan needs a FILE, not standard input");
@@ -686,8 +689,8 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     facts_opts.extend(scan.pdftotext_args());
     // pdftotext always runs under a wall-clock bound scaled from the page count
     facts_opts.extend(text_timeout.pdftotext_args());
-    if let Some(mib) = text_max_memory {
-        facts_opts.extend(["-max-memory".into(), mib.to_string().into()]);
+    if let Some(n) = text_max_memory {
+        facts_opts.extend(["-max-memory".into(), n.to_string().into()]);
     }
     let spill = (spill_pages > 0).then_some(cli::Spill {
         after_pages: spill_pages,
@@ -954,6 +957,12 @@ fn convert(
             Some(7) => eprintln!(
                 "pdftomarkdown: pdftotext exhausted its decoded content byte budget (status 7); output is incomplete"
             ),
+            // the run's content budget (ContentReadBudget): pdftotext stopped after the page that
+            // spent it
+            Some(8) => eprintln!(
+                "pdftomarkdown: pdftotext exceeded the document's decoded content budget (status 8); no Markdown"
+            ),
+            Some(9) => eprintln!("pdftomarkdown: pdftotext ran out of memory (status 9; see --text-max-memory); no Markdown"),
             Some(n) => eprintln!("pdftomarkdown: {} exited with status {n}", exe.display()),
             None => eprintln!("pdftomarkdown: {} {}", exe.display(), status),
         }
