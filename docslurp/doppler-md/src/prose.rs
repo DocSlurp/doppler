@@ -333,6 +333,14 @@ pub(crate) fn group_within(
     let (mut cur_left, mut cur_right) = (0.0f64, 0.0f64);
     for e in seq {
         let line = match &e.item {
+            Seq::Table { table, .. } if !table.prose.is_empty() => {
+                // columns of running text read column by column: paragraphs, not a table
+                st.emit();
+                st.items.push(FlowItem::Rendered(Rc::new(table.prose.clone())));
+                prev = None;
+                prev_is_last = false;
+                continue;
+            }
             Seq::Table { table, x0, x1, y1, ruled } => {
                 st.emit();
                 let t = PlacedTable {
@@ -343,6 +351,7 @@ pub(crate) fn group_within(
                     y1: *y1,
                     header: None,
                     ruled: *ruled,
+                    quality: None,
                 };
                 st.items.push(FlowItem::Table(t));
                 prev = None;

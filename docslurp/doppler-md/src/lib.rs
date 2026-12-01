@@ -29,6 +29,7 @@ mod rotation;
 mod scripts;
 mod stitch;
 mod table_join;
+pub mod table_quality;
 pub use table_join::JoinedTable;
 pub mod tables;
 mod unicode_tables;
@@ -381,6 +382,11 @@ pub struct Report {
     pub joined_tables: Vec<JoinedTable>,
     /// Additional joined tables beyond the report's cap.
     pub joined_tables_dropped: usize,
+    /// every table written, with how it was found and how sure the layout is of it (only with
+    /// [`Options::markers`]; at most [`MAX_DOC_TABLES`])
+    pub tables: Vec<table_quality::TableNote>,
+    /// tables past [`MAX_DOC_TABLES`] that have no entry in `tables` (their markers stand)
+    pub tables_dropped: usize,
 }
 
 /// The most uncertain math regions a report lists for a document.
@@ -389,10 +395,52 @@ pub const MAX_MATH_REGIONS: usize = 1000;
 /// The most image entries a report keeps for a document (the producer's own document cap).
 pub const MAX_DOC_IMAGES: usize = 100_000;
 
+/// The most table entries a report keeps for a document.
+pub const MAX_DOC_TABLES: usize = 100_000;
+
 impl Report {
     /// Whether the input had any `<page>` (input that is not doppler XHTML has none).
     pub fn page_found(&self) -> bool {
         self.parse.pages > 0
+    }
+
+    /// The report's `tables` member (with a leading comma), or nothing without tables.
+    fn tables_json(&self) -> String {
+        use table_quality::fixed2;
+        if self.tables.is_empty() {
+            return String::new();
+        }
+        let one = |t: &table_quality::TableNote| {
+            let quality = match t.quality {
+                Some(q) => format!(
+                    "\"confidence\":{},\"grid_support\":{},\"column_alignment\":{},\"fill_ratio\":{},\"row_consistency\":{}",
+                    fixed2(q.confidence()),
+                    fixed2(q.grid_support),
+                    fixed2(q.column_alignment),
+                    fixed2(q.fill_ratio),
+                    fixed2(q.row_consistency)
+                ),
+                None => "\"confidence\":null".to_string(),
+            };
+            format!(
+                "{{\"page\":{},\"index\":{},\"method\":\"{}\",\"rows\":{},\"columns\":{},\"bbox\":[{:.2},{:.2},{:.2},{:.2}],{quality}}}",
+                t.page,
+                t.index,
+                t.method.as_str(),
+                t.rows,
+                t.columns,
+                coord(t.bbox.0),
+                coord(t.bbox.1),
+                coord(t.bbox.2),
+                coord(t.bbox.3)
+            )
+        };
+        let dropped = if self.tables_dropped > 0 {
+            format!(",\"tables_dropped\":{}", self.tables_dropped)
+        } else {
+            String::new()
+        };
+        format!(",\"tables\":[{}]{dropped}", self.tables.iter().map(one).collect::<Vec<_>>().join(","))
     }
 
     /// The body estimate alone, as a JSON object (`pdftomarkdown --estimate-body`).
@@ -560,7 +608,7 @@ impl Report {
                 budget += &format!(",\"images_notes_dropped\":{}", self.images_notes_dropped);
             }
             format!(",\"images\":[{}]{budget}", self.images.iter().map(one).collect::<Vec<_>>().join(","))
-        };
+        } + &self.tables_json();
         format!(
             concat!(
                 "{{\"page_found\":{},\"pages\":{},\"unclosed_pages\":{},\"lines\":{},\"words\":{},",
@@ -1459,6 +1507,14 @@ impl<'p> Converter<'p> {
                 }
                 if self.o.markers {
                     self.carry = layout.stitch(&self.carry, page.height, p, &self.seal);
+                    layout.mark_tables(
+                        &page,
+                        &drop,
+                        marked,
+                        &self.seal,
+                        &mut self.report.tables,
+                        &mut self.report.tables_dropped,
+                    );
                 }
                 Ok(layout)
             }
