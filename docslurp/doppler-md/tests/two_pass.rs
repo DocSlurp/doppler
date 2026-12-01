@@ -135,6 +135,16 @@ fn option_sets() -> Vec<(&'static str, Options, Window)> {
         ("math", Options { math: true, ..base }, Window::default()),
         ("rank", base, Window { headings: HeadingLevels::Rank, ..Window::default() }),
         ("body given", base, Window { body_size: Some(10.0), ..Window::default() }),
+        (
+            "sample, body given",
+            base,
+            Window {
+                body: Some(doppler_md::BodySample::TextPages(2)),
+                body_size: Some(10.0),
+                body_color: Some("#000000".into()),
+                ..Window::default()
+            },
+        ),
         ("range", base, Window { skip: 2, emit: Some(9), first_page: 5, ..Window::default() }),
     ]
 }
@@ -184,5 +194,10 @@ fn two_pass_page_table_joining_matches() {
 fn doc_stats_need_the_whole_document() {
     let p = Params::default();
     let stats = DocStatsPass::new(&p, Options::default()).finish();
-    assert!(Converter::with_doc_stats(&p, Options::default(), Window::furniture(Some(4)), stats).is_none());
+    assert!(Converter::with_doc_stats(&p, Options::default(), Window::furniture(Some(4)), stats.clone()).is_none());
+    // a body sample of the first pages is not the whole document's estimate
+    let sampled = Window { body: Some(doppler_md::BodySample::TextPages(2)), ..Window::default() };
+    assert!(Converter::with_doc_stats(&p, Options::default(), sampled.clone(), stats.clone()).is_none());
+    let given = Window { body_size: Some(9.0), body_color: Some("#000000".into()), ..sampled };
+    assert!(Converter::with_doc_stats(&p, Options::default(), given, stats).is_some());
 }

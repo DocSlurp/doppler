@@ -17,7 +17,7 @@
 //   client -> worker: "JOB1" with the job's descriptors attached (SCM_RIGHTS, at most 4):
 //     u32 deadline seconds (0: none; past it the child is killed with SIGKILL), u32 descriptor
 //     count (must be the number attached), i32 target number of each descriptor in the child
-//     (1, or 3 and up; the first is usually 1, stdout), u32 argument count (at most 1024), then
+//     (1, or 3 to 2^20; the first is usually 1, stdout), u32 argument count (at most 1024), then
 //     each argument NUL-terminated (argv[1] onwards). At most 1 MiB.
 //   worker -> client, per job, after the child has exited: "RES1": i32 kind (0 exited, 1 killed
 //     by a signal, 2 fork failed, 3 malformed job), i32 exit status, signal or errno, i32 1 when
@@ -38,6 +38,7 @@
 #include <cstdio>
 
 #ifndef _WIN32
+#    include <algorithm>
 #    include <cerrno>
 #    include <chrono>
 #    include <climits>
@@ -234,7 +235,7 @@ bool parseJob(const std::vector<unsigned char> &p, size_t fdCount, Job &job)
     }
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t t;
-        if (!u32(t) || t > INT_MAX || t == 0 || t == 2) {
+        if (!u32(t) || t > (1u << 20) || t == 0 || t == 2) {
             return false;
         }
         for (const int other : job.targets) {
@@ -273,9 +274,14 @@ bool parseJob(const std::vector<unsigned char> &p, size_t fdCount, Job &job)
     sigprocmask(SIG_SETMASK, &none, nullptr);
     close(ctl);
     // move the descriptors above every target first, so no dup2 closes one still to be placed
+    // and no target is closed afterwards
+    int above = 64;
+    for (const int t : job.targets) {
+        above = std::max(above, t + 1);
+    }
     std::vector<int> moved;
     for (const int fd : fds) {
-        const int m = fcntl(fd, F_DUPFD_CLOEXEC, 64);
+        const int m = fcntl(fd, F_DUPFD_CLOEXEC, above);
         if (m < 0) {
             _exit(127);
         }
@@ -363,7 +369,8 @@ Result runJob(int ctl, const Job &job, std::vector<int> &fds, int (*convert)(int
         r.kind = kindSignaled;
         r.value = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
     }
-    r.deadlineKilled = deadlinePassed ? 1 : 0;
+    // the alarm may fire just after a child exited by itself: only a killed one counts
+    r.deadlineKilled = deadlinePassed && r.kind == kindSignaled ? 1 : 0;
     r.userUs = static_cast<uint64_t>(ru.ru_utime.tv_sec) * 1000000 + static_cast<uint64_t>(ru.ru_utime.tv_usec);
     r.sysUs = static_cast<uint64_t>(ru.ru_stime.tv_sec) * 1000000 + static_cast<uint64_t>(ru.ru_stime.tv_usec);
 #    ifdef __APPLE__

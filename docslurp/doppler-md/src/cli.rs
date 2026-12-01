@@ -42,11 +42,12 @@ enum Phase<'p> {
     Spilled { file: SpillFile, stats: DocStatsPass<'p>, bytes: u64 },
 }
 
-/// An unnamed temporary file (removed as soon as it is created on Unix, else when dropped).
+/// An unnamed temporary file: removed as soon as it is created (on Unix the open descriptor
+/// keeps it), else, or when that removal fails, when dropped.
 struct SpillFile {
     file: std::fs::File,
-    #[cfg(not(unix))]
-    path: std::path::PathBuf,
+    /// the name still to remove
+    path: Option<std::path::PathBuf>,
 }
 
 impl SpillFile {
@@ -65,13 +66,8 @@ impl SpillFile {
             std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
             match open.open(&path) {
                 Ok(file) => {
-                    #[cfg(unix)]
-                    {
-                        std::fs::remove_file(&path)?;
-                        return Ok(SpillFile { file });
-                    }
-                    #[cfg(not(unix))]
-                    return Ok(SpillFile { file, path });
+                    let keep = !cfg!(unix) || std::fs::remove_file(&path).is_err();
+                    return Ok(SpillFile { file, path: keep.then_some(path) });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
                 Err(e) => return Err(e),
@@ -81,10 +77,11 @@ impl SpillFile {
     }
 }
 
-#[cfg(not(unix))]
 impl Drop for SpillFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if let Some(p) = &self.path {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
@@ -145,10 +142,14 @@ impl<'p> Run<'p> {
 
     /// Spill to a temporary file and convert in two passes past `spill`'s limits (see
     /// [`Spill`]); only without a furniture window (a window holds a bounded number of pages
-    /// anyway). Before any input.
+    /// anyway) and with the whole document's body estimate (or a given body). Before any input.
     #[allow(dead_code)] // pdftomarkdown only
     pub fn spill(&mut self, spill: Spill) {
-        if self.win.furniture.is_none() && self.conv.pages_read() == 0 {
+        // the first pass estimates the body over the whole document: only for the document
+        // sample (`--body-pages` without a window samples the first pages), or a given body
+        let body_given = self.win.body_size.is_some() && self.win.body_color.is_some();
+        let whole_body = self.win.body_sample() == BodySample::Document || body_given;
+        if self.win.furniture.is_none() && whole_body && self.conv.pages_read() == 0 {
             self.spill = Some(spill);
             self.phase = Phase::Memory { tee: Some(Vec::new()) };
         }

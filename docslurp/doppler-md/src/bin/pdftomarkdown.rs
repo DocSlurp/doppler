@@ -424,7 +424,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
                 print!("{}", USAGE.replace("%WINDOW%", cli::WINDOW_HELP));
                 return 0;
             }
-            "--batch" | "--page-facts-fd" | "-h" | "--help" if host.batch => {
+            "--batch" | "--page-facts-fd" | "--images-plan" | "-h" | "--help" if host.batch => {
                 return usage_error(&format!("{s} is not an option of a batch file"));
             }
             "--spill-pages" => {

@@ -343,6 +343,15 @@ fn batch_refuses_bad_arguments() {
     assert_eq!(std::fs::read(&a).unwrap(), pdf("a", 1), "the input is untouched");
     assert_eq!(lines[4]["exit_code"], 2, "{}", lines[4]);
     assert_eq!(lines[5]["status"], "invalid", "{}", lines[5]);
+    // options naming one file's output are not for every file
+    let out = Command::new(PDFTOMARKDOWN)
+        .args(["--page-facts", "facts.jsonl", "--batch"])
+        .arg(&manifest)
+        .env("PDFTOTEXT", &pdftotext)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
     // an input on the command line is not a batch
     let out = Command::new(PDFTOMARKDOWN)
         .arg("--batch")
@@ -365,11 +374,14 @@ fn spill_pages_write_the_same_bytes() {
     let file = dir.path("long.pdf");
     std::fs::write(&file, pdf("long", 40)).unwrap();
     let f = file.display().to_string();
+    // --body-pages without a window samples the first pages: no two passes (they estimate over
+    // the whole document), the same bytes
     for extra in [
         vec![],
         vec!["--html".to_string()],
         vec!["--report".into()],
         vec!["--page-markers".into(), "-f".into(), "3".into()],
+        vec!["--report".into(), "--body-pages".into(), "2".into()],
     ] {
         let run = |spill: &str| {
             let mut args = extra.clone();

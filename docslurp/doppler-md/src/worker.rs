@@ -39,12 +39,14 @@ pub enum Ended {
 }
 
 /// A finished pdftotext run.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Status {
     pub ended: Ended,
     /// the worker's backstop deadline killed it
     pub deadline: bool,
     pub usage: Option<Usage>,
+    /// how a process's own status reads (single runs print it as before)
+    shown: Option<String>,
 }
 
 impl Status {
@@ -62,6 +64,9 @@ impl Status {
 
 impl std::fmt::Display for Status {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(shown) = &self.shown {
+            return f.write_str(shown);
+        }
         match self.ended {
             Ended::Exited(c) => write!(f, "exited with status {c}"),
             Ended::Signaled(s) if self.deadline => write!(f, "was killed (signal {s}) past the worker's deadline"),
@@ -152,16 +157,16 @@ impl Text<'_> {
                     (None, Some(sig)) => Ended::Signaled(sig),
                     (None, None) => Ended::Signaled(0),
                 };
-                Ok(Status { ended, deadline: false, usage: None })
+                Ok(Status { ended, deadline: false, usage: None, shown: Some(s.to_string()) })
             }
             Text::Job { pool, stdout, status } => {
                 if let Some(s) = status {
-                    return Ok(*s);
+                    return Ok(s.clone());
                 }
                 // the reader is done with stdout (or gives up on it)
                 *stdout = None;
                 let s = pool.result();
-                *status = Some(s);
+                *status = Some(s.clone());
                 Ok(s)
             }
         }
@@ -216,7 +221,7 @@ impl Pool {
     }
 
     fn result(&mut self) -> Status {
-        let lost = Status { ended: Ended::WorkerLost, deadline: false, usage: None };
+        let lost = Status { ended: Ended::WorkerLost, deadline: false, usage: None, shown: None };
         let Some(w) = self.worker.as_mut() else { return lost };
         match w.result() {
             Ok(s) => s,
@@ -237,6 +242,24 @@ impl Pool {
     }
 }
 
+impl Pool {
+    /// [`Pool::start`] while `facts` (inheritable for a process per run) is kept from the
+    /// worker: a worker lives for the batch, and must not hold one file's descriptor open.
+    fn start_without(&mut self, exe: &Path, facts: Option<BorrowedFd<'_>>) {
+        if self.worker.is_some() || self.fallback {
+            return;
+        }
+        let saved = facts.and_then(|fd| rustix::io::fcntl_getfd(fd).ok().map(|flags| (fd, flags)));
+        if let Some((fd, flags)) = saved {
+            let _ = rustix::io::fcntl_setfd(fd, flags | rustix::io::FdFlags::CLOEXEC);
+        }
+        self.start(exe);
+        if let Some((fd, flags)) = saved {
+            let _ = rustix::io::fcntl_setfd(fd, flags);
+        }
+    }
+}
+
 impl Spawner for Pool {
     fn spawn(
         &mut self,
@@ -245,17 +268,19 @@ impl Spawner for Pool {
         facts: Option<(BorrowedFd<'_>, i32)>,
         deadline: u32,
     ) -> io::Result<Text<'_>> {
-        self.start(exe);
+        self.start_without(exe, facts.map(|(fd, _)| fd));
         if self.fallback {
             return Ok(Text::Process(process(exe, args, false)?));
         }
+        // a job the worker would refuse is refused here, without taking the worker down
+        let job = job_frame(args, facts.is_some(), deadline)?;
         // a worker that stopped between jobs fails the submit: one restart, then the job goes on
         let mut attempt = 0;
         let stdout = loop {
             let Some(w) = self.worker.as_mut() else {
                 return Ok(Text::Process(process(exe, args, false)?));
             };
-            match w.submit(args, facts, deadline) {
+            match w.submit(&job, facts) {
                 Ok(r) => break r,
                 Err(e) => {
                     self.drop_worker();
@@ -263,12 +288,45 @@ impl Spawner for Pool {
                     if attempt > 1 {
                         return Err(e);
                     }
-                    self.start(exe);
+                    self.start_without(exe, facts.map(|(fd, _)| fd));
                 }
             }
         };
         Ok(Text::Job { pool: self, stdout: Some(stdout), status: None })
     }
+}
+
+/// The JOB1 frame of a job (descriptors attached when it is sent): stdout, then the facts
+/// descriptor at its own number when there is one (`facts`).
+fn job_frame(args: &[OsString], facts: bool, deadline: u32) -> io::Result<Vec<u8>> {
+    if args.len() > MAX_ARGS {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "too many pdftotext arguments"));
+    }
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&deadline.to_le_bytes());
+    payload.extend_from_slice(&(1 + u32::from(facts)).to_le_bytes());
+    payload.extend_from_slice(&1i32.to_le_bytes());
+    // the facts target is filled in by submit (its descriptor number)
+    if facts {
+        payload.extend_from_slice(&0i32.to_le_bytes());
+    }
+    payload.extend_from_slice(&(args.len() as u32).to_le_bytes());
+    for a in args {
+        let bytes = a.as_encoded_bytes();
+        if bytes.contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a pdftotext argument contains a NUL byte"));
+        }
+        payload.extend_from_slice(bytes);
+        payload.push(0);
+    }
+    if payload.len() > MAX_PAYLOAD {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "pdftotext arguments too long"));
+    }
+    let mut frame = Vec::with_capacity(8 + payload.len());
+    frame.extend_from_slice(JOB);
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&payload);
+    Ok(frame)
 }
 
 impl Drop for Pool {
@@ -325,45 +383,16 @@ impl Worker {
         }
     }
 
-    /// Sends one job; its stdout is the returned reader.
-    fn submit(
-        &mut self,
-        args: &[OsString],
-        facts: Option<(BorrowedFd<'_>, i32)>,
-        deadline: u32,
-    ) -> io::Result<io::PipeReader> {
-        if args.len() > MAX_ARGS {
-            return Err(io::Error::other("too many pdftotext arguments"));
-        }
+    /// Sends one job (`frame` from [`job_frame`]); its stdout is the returned reader.
+    fn submit(&mut self, frame: &[u8], facts: Option<(BorrowedFd<'_>, i32)>) -> io::Result<io::PipeReader> {
         let (reader, writer) = io::pipe()?;
+        let mut frame = frame.to_vec();
         let mut fds: Vec<BorrowedFd<'_>> = vec![writer.as_fd()];
-        let mut targets: Vec<i32> = vec![1];
         if let Some((fd, n)) = facts {
             fds.push(fd);
-            targets.push(n);
+            // the second target, after the tag, length, deadline, count and stdout's target
+            frame[20..24].copy_from_slice(&n.to_le_bytes());
         }
-        let mut payload = Vec::new();
-        payload.extend_from_slice(&deadline.to_le_bytes());
-        payload.extend_from_slice(&(fds.len() as u32).to_le_bytes());
-        for t in &targets {
-            payload.extend_from_slice(&t.to_le_bytes());
-        }
-        payload.extend_from_slice(&(args.len() as u32).to_le_bytes());
-        for a in args {
-            let bytes = a.as_encoded_bytes();
-            if bytes.contains(&0) {
-                return Err(io::Error::other("a pdftotext argument contains a NUL byte"));
-            }
-            payload.extend_from_slice(bytes);
-            payload.push(0);
-        }
-        if payload.len() > MAX_PAYLOAD {
-            return Err(io::Error::other("pdftotext arguments too long"));
-        }
-        let mut frame = Vec::with_capacity(8 + payload.len());
-        frame.extend_from_slice(JOB);
-        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&payload);
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
         let mut control = SendAncillaryBuffer::new(&mut space);
         if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
@@ -403,7 +432,7 @@ impl Worker {
             _ => Ended::NotRun(i32_at(4)),
         };
         let usage = Usage { user_us: u64_at(16), sys_us: u64_at(24), max_rss_kib: u64_at(32), wall_us: u64_at(40) };
-        Ok(Status { ended, deadline: i32_at(8) != 0, usage: Some(usage) })
+        Ok(Status { ended, deadline: i32_at(8) != 0, usage: Some(usage), shown: None })
     }
 }
 

@@ -21,6 +21,19 @@ use crate::{Host, convert_args, diag, worker};
 
 /// The result lines' schema.
 pub const SCHEMA: &str = "pdftomarkdown-batch/1";
+/// Options a batch refuses on its command line: each names one file's output (a new folder or
+/// file), or is not a batch option at all.
+const PER_FILE_ONLY: [&str; 8] = [
+    "--images-dir",
+    "--images-resume",
+    "--images-plan",
+    "--images-plan-out",
+    "--page-facts",
+    "--page-facts-fd",
+    "-h",
+    "--help",
+];
+
 /// The longest manifest line (bytes); a longer one is reported as invalid and skipped.
 const MAX_LINE: usize = 1 << 20;
 /// The default address-space limit of each file's pdftotext in a batch (MiB).
@@ -34,10 +47,14 @@ pub fn main(args: &[OsString]) -> Option<u8> {
     };
     let mut common: Vec<OsString> = args[..at].to_vec();
     common.extend_from_slice(&args[at + 2..]);
-    // the options every file gets; inputs come from the manifest
+    // the options every file gets; inputs come from the manifest. Options that name one
+    // file's own output (or are not batch options) belong on its line
     let mut takes_value = false;
     for a in &common {
         let s = a.to_str().unwrap_or("");
+        if !takes_value && PER_FILE_ONLY.contains(&s) {
+            return Some(usage(&format!("{s} is not an option for every file of a batch")));
+        }
         if !takes_value && (s == "--" || s == "--batch" || !s.starts_with('-') || s == "-") {
             return Some(usage(&format!(
                 "a batch takes its inputs from the manifest: unexpected {}",
@@ -307,7 +324,13 @@ fn convert_line(line: usize, bytes: &[u8], common: &[OsString], _exe: &Path, poo
         Ok(pending) => match pending.file.try_clone() {
             Ok(file) => {
                 let mut host = Host::batch(pool, file);
-                let code = convert_args(args, &mut host);
+                // a panic in one file's conversion fails that file, not the batch (its pdftotext
+                // run is collected as the stack unwinds)
+                let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert_args(args, &mut host)));
+                let code = run.unwrap_or_else(|_| {
+                    diag::message("pdftomarkdown: internal error converting this file".into());
+                    101
+                });
                 let (pages, usage, spilled) = (host.pages, host.usage, host.spilled);
                 drop(host);
                 // the Markdown is complete with 0, and with 5 and 6 (images or facts in part)

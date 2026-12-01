@@ -1072,9 +1072,11 @@ impl<'p> Converter<'p> {
     /// over the same pages (see [`DocStats`]). Each page is written once it is read (after the
     /// heading seed with [`HeadingLevels::Rank`]), holding one page instead of the document;
     /// the pages and report are those of [`Converter::with`] with `win`. `win` must have no
-    /// furniture window (`None` otherwise: the statistics are of the whole document).
+    /// furniture window and estimate the body over the whole document ([`BodySample::Document`])
+    /// or be given it (`None` otherwise: the statistics are of the whole document).
     pub fn with_doc_stats(p: &'p Params, o: Options, win: Window, stats: DocStats) -> Option<Self> {
-        if win.furniture.is_some() {
+        let body_given = win.body_size.is_some() && win.body_color.is_some();
+        if win.furniture.is_some() || !(win.body_sample() == BodySample::Document || body_given) {
             return None;
         }
         let mut c = Self::with(p, o, win);
