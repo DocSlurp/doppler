@@ -24,7 +24,9 @@ for h in $HARNESSES; do
   cp "$SRC/doppler/fuzz/$h.options" "$OUT/"
   ldd "$OUT/$h" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }' \
     | grep -Ev '/(libc|libm|libpthread|libdl|librt|libstdc\+\+|libgcc_s|ld-linux[^/]*)\.so' \
-    | while read -r lib; do cp -nL "$lib" "$OUT/lib/"; done
+    | while read -r lib; do
+        if [ ! -e "$OUT/lib/$(basename "$lib")" ]; then cp -L "$lib" "$OUT/lib/"; fi
+      done
   patchelf --set-rpath '$ORIGIN/lib' "$OUT/$h"
 done
 cp "$SRC/doppler/fuzz/pdf.dict" "$OUT/"

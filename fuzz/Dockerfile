@@ -9,7 +9,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       fonts-dejavu-core fonts-liberation2 \
  && rm -rf /var/lib/apt/lists/* \
  && ln -s /usr/bin/clang-19 /usr/local/bin/clang && ln -s /usr/bin/clang++-19 /usr/local/bin/clang++ \
- && ln -s /usr/bin/llvm-symbolizer-19 /usr/local/bin/llvm-symbolizer
+ && ln -s /usr/bin/llvm-symbolizer-19 /usr/local/bin/llvm-symbolizer \
+ && ln -s /usr/bin/clang-19 /usr/local/bin/cc && ln -s /usr/bin/clang++-19 /usr/local/bin/c++
 # Rust nightly and cargo-fuzz for the doppler-md targets (docslurp/doppler-md/fuzz)
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain nightly \
