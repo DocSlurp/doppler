@@ -292,6 +292,9 @@ bool Catalog::initPageList()
     pages.clear();
     refPageMap.clear();
     pageTreePages = 0;
+    emptySubtrees.clear();
+    subtreeMarks.assign(1, { 0, 0 });
+    pageTreeLoops = 0;
     attrsList.push_back(std::make_unique<PageAttrs>(nullptr, obj.getDict()));
     pagesList = new std::vector<Object>();
     pagesList->push_back(std::move(obj));
@@ -361,6 +364,12 @@ bool Catalog::cacheSubTree()
 
     int kidsIdx = kidsIdxList->back();
     if (kidsIdx >= kidsArray->getLength()) {
+        if (!subtreeMarks.empty()) {
+            if (subtreeMarks.back() == std::make_pair(pageTreePages, pageTreeLoops)) {
+                emptySubtrees.insert(pagesRefList->back());
+            }
+            subtreeMarks.pop_back();
+        }
         pagesList->pop_back();
         pagesRefList->pop_back();
         attrsList.pop_back();
@@ -387,6 +396,11 @@ bool Catalog::cacheSubTree()
     }
     if (loop) {
         error(errSyntaxError, -1, "Loop in Pages tree");
+        ++pageTreeLoops;
+        kidsIdxList->back()++;
+        return true;
+    }
+    if (emptySubtrees.contains(kidRef.getRef())) {
         kidsIdxList->back()++;
         return true;
     }
@@ -422,6 +436,7 @@ bool Catalog::cacheSubTree()
         pagesRefList->push_back(kidRef.getRef());
         pagesList->push_back(std::move(kid));
         kidsIdxList->push_back(0);
+        subtreeMarks.emplace_back(pageTreePages, pageTreeLoops);
     } else {
         error(errSyntaxError, -1, "Kid object (page {0:uld}) is wrong type ({1:s})", pageTreePages + 1, kid.getTypeName());
         kidsIdxList->back()++;
