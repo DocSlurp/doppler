@@ -433,7 +433,6 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
                     None => return usage_error("--spill-pages needs a number of pages (0: never)"),
                 }
             }
-            }
             "--" => options_done = true,
             "--report" => want_report = true,
             "--html" => opts.tables = TableFormat::Html,
@@ -522,14 +521,15 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
                 }
                 text_limits_set = true;
             }
-            "--text-max-memory" => match args.next().and_then(|v| v.into_string().ok()).and_then(|v| v.parse::<u32>().ok())
-            {
-                Some(n) if n <= 1 << 30 => {
-                    text_max_memory = Some(n);
-                    text_limits_set = true;
+            "--text-max-memory" => {
+                match args.next().and_then(|v| v.into_string().ok()).and_then(|v| v.parse::<u32>().ok()) {
+                    Some(n) if n <= 1 << 30 => {
+                        text_max_memory = Some(n);
+                        text_limits_set = true;
+                    }
+                    _ => return usage_error("--text-max-memory needs whole MiB from 0 to 1073741824"),
                 }
-                _ => return usage_error("--text-max-memory needs whole MiB from 0 to 1073741824"),
-            },
+            }
             "--images-plan-out" | "--images-plan" => {
                 let Some(path) = args.next() else {
                     return usage_error(&format!("{s} needs a FILE"));
@@ -962,7 +962,9 @@ fn convert(
             Some(8) => eprintln!(
                 "pdftomarkdown: pdftotext exceeded the document's decoded content budget (status 8); no Markdown"
             ),
-            Some(9) => eprintln!("pdftomarkdown: pdftotext ran out of memory (status 9; see --text-max-memory); no Markdown"),
+            Some(9) => {
+                eprintln!("pdftomarkdown: pdftotext ran out of memory (status 9; see --text-max-memory); no Markdown")
+            }
             Some(n) => eprintln!("pdftomarkdown: {} exited with status {n}", exe.display()),
             None => eprintln!("pdftomarkdown: {} {}", exe.display(), status),
         }
