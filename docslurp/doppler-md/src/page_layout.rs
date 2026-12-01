@@ -231,7 +231,8 @@ impl PageLayout {
     }
 
     /// With `--markers`: a `<!-- doppler:table method=M confidence=C -->` comment before each table
-    /// (C empty when the table was too large to judge), and its entry in `notes`. `page` is the
+    /// (before its `table-continued` marker, which stays right above the table; C empty when the
+    /// table was too large to judge), and its entry in `notes`. `page` is the
     /// PDF page number; `seal` goes into the comments (see [`crate::images::seal`]).
     pub(crate) fn mark_tables(&mut self, page: u32, seal: &str, notes: &mut Vec<crate::table_quality::TableNote>) {
         use crate::table_quality::{Method, TableNote, fixed2};
@@ -241,10 +242,18 @@ impl PageLayout {
             if let Block::Table(t) = &b {
                 let method = if t.ruled { Method::Ruled } else { Method::Whitespace };
                 let confidence = t.quality.map(|q| fixed2(q.confidence())).unwrap_or_default();
-                out.push(Block::Rendered(Rc::new(vec![format!(
+                let marker = Block::Rendered(Rc::new(vec![format!(
                     "<!-- doppler{seal}:table method={} confidence={confidence} -->",
                     method.as_str()
-                )])));
+                )]));
+                // before a `table-continued` marker, which stays right above its table
+                let continued = matches!(out.last(), Some(Block::Rendered(parts))
+                    if parts.len() == 1 && parts[0].starts_with("<!-- doppler") && parts[0].contains(":table-continued "));
+                if continued {
+                    out.insert(out.len() - 1, marker);
+                } else {
+                    out.push(marker);
+                }
                 if notes.len() < crate::MAX_DOC_TABLES {
                     notes.push(TableNote {
                         page,

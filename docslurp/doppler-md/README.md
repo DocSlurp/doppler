@@ -614,8 +614,8 @@ five off and without `--markers` the output is byte-identical to 0.1.2):
   cells are unaffected.
 
 **Table method and confidence** (`--markers`). Each table written gets
-`<!-- doppler:table method=M confidence=C -->` right before it, after any
-`table-continued` marker, and the report's `tables` lists it:
+`<!-- doppler:table method=M confidence=C -->` before it (before its `table-continued`
+marker, if any, which stays right above the table), and the report's `tables` lists it:
 `{"page", "index", "method", "rows", "columns", "bbox", "confidence", "grid_support",
 "column_alignment", "fill_ratio", "row_consistency"}`. `method` is `ruled` (from drawn rules:
 a ruled grid, booktabs rules or cell boxes) or `whitespace` (from the gaps between words; a ruled

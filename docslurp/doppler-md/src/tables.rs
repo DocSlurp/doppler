@@ -746,14 +746,20 @@ fn split_numeric_columns(rows: &[Row], cols: Vec<(f64, f64)>, p: &Params) -> Vec
     out
 }
 
-/// One number in scientific notation set as words: `3.3 · 10` (and its exponent), `1.2 × 10^5`:
-/// at most four words, a multiplication sign among them, the others numbers.
+/// One number in scientific notation set as words: `3.3 · 10` or `3.3·10` and its raised
+/// exponent, `1.2 × 10 5`: two to four words, one multiplication sign (a word of its own or
+/// between digits in one), the rest digits.
 fn scientific(c: &Line) -> bool {
-    let times = |t: &str| matches!(t, "\u{b7}" | "\u{d7}" | "\u{22c5}" | "x");
-    (3..=4).contains(&c.words.len())
-        && c.words.iter().filter(|w| times(strip(&w.text))).count() == 1
+    let sign = |ch: char| matches!(ch, '\u{b7}' | '\u{d7}' | '\u{22c5}');
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',');
+    let times = |t: &str| t.chars().count() == 1 && t.chars().all(sign);
+    let joined = |t: &str| t.split(sign).count() == 2 && t.split(sign).all(digits);
+    let signs = c.words.iter().filter(|w| times(strip(&w.text)) || joined(strip(&w.text))).count();
+    (2..=4).contains(&c.words.len())
+        && signs == 1
         && c.words.iter().all(|w| {
-            times(strip(&w.text)) || strip(&w.text).bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',')
+            let t = strip(&w.text);
+            times(t) || joined(t) || digits(t)
         })
 }
 
@@ -2698,8 +2704,11 @@ fn ruled_header(
         for c in 0..nc - 1 {
             let (a, b) = (cols[c].1, cols[c + 1].0);
             let separated = if header_v {
-                let from = inner.partition_point(|r| r.0 < pmin(a, b) - 2.0);
-                let to = inner.partition_point(|r| r.0 <= pmax(a, b) + 2.0).max(from);
+                // a vertical rule between the two columns' middles (columns split at a numeric
+                // gap meet, so the gap alone may be empty)
+                let (ca, cb) = ((cols[c].0 + cols[c].1) / 2.0, (cols[c + 1].0 + cols[c + 1].1) / 2.0);
+                let from = inner.partition_point(|r| r.0 < pmin(pmin(a, b) - 2.0, ca));
+                let to = inner.partition_point(|r| r.0 <= pmax(pmax(a, b) + 2.0, cb)).max(from);
                 if !budget.scan(to - from) {
                     return None;
                 }
