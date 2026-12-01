@@ -49,6 +49,12 @@ impl FactsFile {
         self.file.as_ref().map_or(-1, |f| f.as_raw_fd())
     }
 
+    /// The descriptor (to hand to a batch worker's job).
+    #[allow(dead_code)]
+    pub fn fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.file.as_ref().map(|f| f.as_fd())
+    }
+
     /// Lets a child started now inherit the descriptor (`true`), or no longer (`false`).
     pub fn set_inheritable(&self, on: bool) -> Result<(), String> {
         let Some(f) = &self.file else { return Err("closed".into()) };

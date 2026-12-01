@@ -138,6 +138,15 @@ treat it as an internal backend and do not depend on its flags or output format.
 | `... \| doppler-md --html` | `pdftomarkdown --html FILE.pdf` |
 
 
+Many files: `pdftomarkdown --batch MANIFEST.jsonl` (one JSON object per line: `input`,
+`output` and that file's options) converts them in one process with a long-lived pdftotext fork
+server (`pdftotext -worker`), about twice the files per second on one-page PDFs, each file with
+its own pdftotext process, limits and converter, and the same bytes as a single run; results are
+JSON Lines on stdout. Long documents without a window are converted in two passes over a
+temporary copy of pdftotext's output past 256 pages (`--spill-pages`), so memory stays flat and
+the Markdown is unchanged. See
+[doppler-md](docslurp/doppler-md/README.md#batches---batch).
+
 Streaming: use `pdftomarkdown --stream` (a 4-page furniture window, body size and colour from
 the first 16 pages with text) or no window. The two are separate options: `--window N` is how
 far either side running headers, footers and repeated watermarks are looked for (16 differs

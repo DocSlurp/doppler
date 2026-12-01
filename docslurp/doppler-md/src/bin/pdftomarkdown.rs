@@ -24,8 +24,9 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 
 use doppler_md::extract::outdir::{NewFile, OutDir};
 use doppler_md::extract::regions::{self, Renderer};
@@ -33,12 +34,25 @@ use doppler_md::extract::settings::Settings;
 use doppler_md::extract::{manifest, plan, resume};
 use doppler_md::{Options, Params, TableFormat};
 
+#[path = "../batch.rs"]
+mod batch;
 #[path = "../cli.rs"]
 mod cli;
+#[path = "../diag.rs"]
+mod diag;
 #[path = "../facts_file.rs"]
 mod facts_file;
 #[path = "../scan_thresholds.rs"]
 mod scan_thresholds;
+#[path = "../worker.rs"]
+mod worker;
+
+/// Every diagnostic below goes through [`diag`]: to stderr, or into a batch file's result line.
+macro_rules! eprintln {
+    ($($t:tt)*) => {
+        crate::diag::message(format!($($t)*))
+    };
+}
 
 use facts_file::FactsFile;
 use scan_thresholds::ScanThresholds;
@@ -47,7 +61,8 @@ const USAGE: &str = "\
 usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --window N] [--body-pages N]
                      [--body-size PT] [--body-color C] [--report] [--params JSON] [-f N] [-l N] [--context N]
                      [--heading-levels size|rank] [--estimate-body] [--opw PW] [--upw PW]
-                     [--images-dir DIR [image options]] [--] FILE.pdf
+                     [--images-dir DIR [image options]] [--spill-pages N] [--] FILE.pdf
+       pdftomarkdown [options for every file] --batch MANIFEST.jsonl|-
 
   --html         write tables as HTML <table> blocks (prose stays Markdown)
   --join-page-tables  join compatible tables across consecutive page slots; the report
@@ -82,6 +97,24 @@ usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --wind
                  when the sample is longer); no Markdown. Give the values back exactly
   --opw, --upw   owner and user password (also -opw, -upw); as with pdftotext they are
                  visible in the process list
+
+  --spill-pages N  without --window or --stream every page waits for the last one: past N
+                 pages read (default 256; or 64 MiB of pdftotext output), convert in two passes
+                 over a temporary copy of pdftotext's output in $TMPDIR instead of holding the
+                 pages: memory stays flat, the Markdown and report are the same bytes (0: hold
+                 every page)
+
+batch (--batch MANIFEST, - for stdin): one process converts many files, with one pdftotext
+worker (forked per file, so each file still gets a fresh pdftotext, its own time and memory
+limits and its own converter). Each MANIFEST line is a JSON object {\"input\": \"a.pdf\",
+\"output\": \"a.md\", ...}: its other keys are that file's options, after the command line's (a key
+k is --k, -k for one letter, _ for -; true adds a flag, a number or string is its value;
+\"args\": [...] adds arguments as they are; \"id\" is echoed). The Markdown goes to a temporary file
+beside the output, renamed over it when complete (exit status 0, 5 or 6); a failed file leaves
+none. Stdout is JSON Lines (pdftomarkdown-batch/1): a header line, one line per manifest line
+(status ok, partial, failed or invalid; exit_code, the single run's; pages; timings; messages,
+which a single run prints on stderr; report with --report), and a summary line. Exit status 0
+when every file converted, 1 otherwise, 2 for a usage error.
 
 pdftotext time limit (always on: 60 s plus 1 s per page of the range, at most 3600 s; past it
 the conversion fails with exit status 1 and no Markdown, and stderr says pdftotext ran past
@@ -259,6 +292,12 @@ impl TextTimeout {
         Ok(())
     }
 
+    /// The batch worker's own deadline for a job, past pdftotext's: the cap plus a margin
+    /// (0: none, when there is no cap).
+    fn backstop(&self) -> u32 {
+        if self.max > 0 { self.max.saturating_add(30) } else { 0 }
+    }
+
     fn pdftotext_args(&self) -> [OsString; 6] {
         [
             "-timeout".into(),
@@ -272,6 +311,73 @@ impl TextTimeout {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(code) = batch::main(&args) {
+        return ExitCode::from(code);
+    }
+    let mut text = worker::Processes { stdin: true };
+    let mut host = Host::single(&mut text);
+    ExitCode::from(convert_args(args, &mut host))
+}
+
+/// Where one conversion's Markdown goes and how it runs pdftotext: stdout and a process for
+/// a single run, a file and the worker for a batch's file.
+pub struct Host<'a> {
+    out: Output,
+    text: &'a mut dyn worker::Spawner,
+    /// a batch file: some options are not per file, and the input must be a file
+    batch: bool,
+    /// filled in by the conversion: pages converted (for a batch's result line)
+    pages: Option<usize>,
+    /// pdftotext's resource use, when its worker measured it
+    usage: Option<worker::Usage>,
+    /// the input went through a temporary file (two passes)
+    spilled: bool,
+}
+
+/// The Markdown's destination.
+pub enum Output {
+    Stdout,
+    File(std::fs::File),
+}
+
+impl<'a> Host<'a> {
+    pub fn single(text: &'a mut dyn worker::Spawner) -> Self {
+        Host { out: Output::Stdout, text, batch: false, pages: None, usage: None, spilled: false }
+    }
+
+    pub fn batch(text: &'a mut dyn worker::Spawner, out: std::fs::File) -> Self {
+        Host { out: Output::File(out), text, batch: true, pages: None, usage: None, spilled: false }
+    }
+}
+
+impl Output {
+    fn writer(&self) -> std::io::Result<Box<dyn std::io::Write>> {
+        Ok(match self {
+            Output::Stdout => Box::new(std::io::stdout().lock()),
+            Output::File(f) => Box::new(f.try_clone()?),
+        })
+    }
+
+    /// A line of output instead of Markdown (`--estimate-body`).
+    fn write_line(&self, line: &str) -> std::io::Result<()> {
+        let mut w = self.writer()?;
+        w.write_all(line.as_bytes())?;
+        w.write_all(b"\n")?;
+        w.flush()
+    }
+
+    /// The Markdown is complete: a reader of stdout sees EOF while the process goes on (a
+    /// batch's file is finished by the batch).
+    fn close(&self) {
+        if let Output::Stdout = self {
+            close_stdout();
+        }
+    }
+}
+
+/// One conversion from its arguments (without the program name); its exit status.
+fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     let mut params = Params::default();
     let mut opts = Options::default();
     let mut want_report = false;
@@ -293,9 +399,10 @@ fn main() -> ExitCode {
     let mut scan = ScanThresholds::default();
     let mut text_timeout = TextTimeout::default();
     let mut text_limits_set = false;
+    let mut spill_pages = cli::SPILL_PAGES;
     // pdftotext -max-memory, passed only when given (pdftotext's default otherwise)
     let mut text_max_memory: Option<u32> = None;
-    let mut args = std::env::args_os().skip(1);
+    let mut args = args.into_iter();
     let mut options_done = false;
     while let Some(a) = args.next() {
         let s = if options_done { None } else { a.to_str() };
@@ -313,9 +420,18 @@ fn main() -> ExitCode {
             None => {}
         }
         match s {
-            "-h" | "--help" => {
+            "-h" | "--help" if !host.batch => {
                 print!("{}", USAGE.replace("%WINDOW%", cli::WINDOW_HELP));
-                return ExitCode::SUCCESS;
+                return 0;
+            }
+            "--batch" | "--page-facts-fd" | "--images-plan" | "-h" | "--help" if host.batch => {
+                return usage_error(&format!("{s} is not an option of a batch file"));
+            }
+            "--spill-pages" => {
+                match args.next().and_then(|n| n.into_string().ok()).and_then(|n| n.parse::<usize>().ok()) {
+                    Some(n) => spill_pages = n,
+                    None => return usage_error("--spill-pages needs a number of pages (0: never)"),
+                }
             }
             "--" => options_done = true,
             "--report" => want_report = true,
@@ -338,7 +454,7 @@ fn main() -> ExitCode {
                 };
                 if let Err(e) = params.apply_json(&json) {
                     eprintln!("pdftomarkdown: {e}");
-                    return ExitCode::from(2);
+                    return 2;
                 }
             }
             // poppler reads page numbers into an int with atoi: keep them in 1..=i32::MAX
@@ -405,14 +521,15 @@ fn main() -> ExitCode {
                 }
                 text_limits_set = true;
             }
-            "--text-max-memory" => match args.next().and_then(|v| v.into_string().ok()).and_then(|v| v.parse::<u32>().ok())
-            {
-                Some(n) if n <= 1 << 30 => {
-                    text_max_memory = Some(n);
-                    text_limits_set = true;
+            "--text-max-memory" => {
+                match args.next().and_then(|v| v.into_string().ok()).and_then(|v| v.parse::<u32>().ok()) {
+                    Some(n) if n <= 1 << 30 => {
+                        text_max_memory = Some(n);
+                        text_limits_set = true;
+                    }
+                    _ => return usage_error("--text-max-memory needs whole MiB from 0 to 1073741824"),
                 }
-                _ => return usage_error("--text-max-memory needs whole MiB from 0 to 1073741824"),
-            },
+            }
             "--images-plan-out" | "--images-plan" => {
                 let Some(path) = args.next() else {
                     return usage_error(&format!("{s} needs a FILE"));
@@ -443,6 +560,9 @@ fn main() -> ExitCode {
     let Some(input) = input else {
         return usage_error("no input FILE");
     };
+    if host.batch && input == "-" {
+        return usage_error("a batch file's input must be a FILE, not standard input");
+    }
     if let Err(e) = images.check() {
         return usage_error(&e);
     }
@@ -539,7 +659,7 @@ fn main() -> ExitCode {
         Some(Ok(f)) => Some(f),
         Some(Err(e)) => {
             eprintln!("pdftomarkdown: --images-plan-out: {e}");
-            return ExitCode::from(2);
+            return 2;
         }
         None => None,
     };
@@ -548,7 +668,7 @@ fn main() -> ExitCode {
         Some(Ok(f)) => Some(f),
         Some(Err(e)) => {
             eprintln!("pdftomarkdown: --page-facts: {e}");
-            return ExitCode::from(2);
+            return 2;
         }
         None => None,
     };
@@ -572,6 +692,11 @@ fn main() -> ExitCode {
     if let Some(n) = text_max_memory {
         facts_opts.extend(["-max-memory".into(), n.to_string().into()]);
     }
+    let spill = (spill_pages > 0).then_some(cli::Spill {
+        after_pages: spill_pages,
+        after_bytes: cli::SPILL_AFTER_BYTES,
+        max_bytes: cli::SPILL_MAX_BYTES,
+    });
     // the folder is created before anything runs: it must be new (a resumed one must exist,
     // with a manifest bound to this PDF and these settings)
     let flag = if images.resume { "--images-resume" } else { "--images-dir" };
@@ -581,7 +706,7 @@ fn main() -> ExitCode {
         Some(Ok(d)) => Some(d),
         Some(Err(e)) => {
             eprintln!("pdftomarkdown: {flag}: {e}");
-            return ExitCode::from(2);
+            return 2;
         }
         None => None,
     };
@@ -611,7 +736,7 @@ fn main() -> ExitCode {
                 Ok(p) => Some(p),
                 Err(e) => {
                     eprintln!("pdftomarkdown: --images-resume: refused: {e}");
-                    return ExitCode::from(2);
+                    return 2;
                 }
             }
         }
@@ -638,6 +763,9 @@ fn main() -> ExitCode {
             &facts_opts,
             facts_file,
             bound,
+            spill,
+            text_timeout.backstop(),
+            host,
         ),
     };
     // a folder left over is a failed or skipped extraction
@@ -671,13 +799,16 @@ fn convert(
     facts_opts: &[OsString],
     mut facts_file: Option<FactsFile>,
     (files_settings, previous): (&str, Option<&resume::Previous>),
-) -> ExitCode {
+    spill: Option<cli::Spill>,
+    deadline: u32,
+    host: &mut Host<'_>,
+) -> u8 {
     // the plan names the bytes converted: hash them first
     let plan_out = match plan_out.map(|(f, pages, settings)| binding(file, pages, settings).map(|b| (f, b))) {
         Some(Ok(p)) => Some(p),
         Some(Err(e)) => {
             eprintln!("pdftomarkdown: --images-plan-out: {e}");
-            return ExitCode::FAILURE;
+            return 1;
         }
         None => None,
     };
@@ -685,7 +816,7 @@ fn convert(
         Ok(exe) => exe,
         Err(e) => {
             eprintln!("pdftomarkdown: {e}");
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     // the facts descriptor is inherited by pdftotext only
@@ -693,37 +824,48 @@ fn convert(
         && let Err(e) = f.set_inheritable(true)
     {
         eprintln!("pdftomarkdown: --page-facts: {e}");
-        return ExitCode::FAILURE;
+        return 1;
     }
-    let child = Command::new(&exe)
-        .args(["-q", "-bbox-layout", "-wordmeta", "-rules", "-annots"])
-        .args(if strict { None } else { Some("-compact-layout") })
-        .args(if opts.math { Some("-glyphs") } else { None })
-        .args(if opts.markers { Some("-images") } else { None })
-        .args(if page_sizes { Some("-crop-sizes") } else { None })
-        .args(pass)
-        .args(facts_opts)
-        .arg(file)
-        .arg("-")
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn();
+    let mut args: Vec<OsString> =
+        ["-q", "-bbox-layout", "-wordmeta", "-rules", "-annots"].iter().map(OsString::from).collect();
+    for (on, flag) in
+        [(!strict, "-compact-layout"), (opts.math, "-glyphs"), (opts.markers, "-images"), (page_sizes, "-crop-sizes")]
+    {
+        if on {
+            args.push(flag.into());
+        }
+    }
+    args.extend(pass.iter().cloned());
+    args.extend(facts_opts.iter().cloned());
+    args.push(file.clone());
+    args.push("-".into());
+    let facts = facts_file.as_ref().and_then(|f| Some((f.fd()?, f.raw_fd())));
+    let writer = host.out.writer();
+    let child = host.text.spawn(&exe, &args, facts, deadline);
     if let Some(f) = &facts_file
         && let Err(e) = f.set_inheritable(false)
     {
         eprintln!("pdftomarkdown: --page-facts: {e}");
         if let Ok(mut c) = child {
-            let _ = c.kill();
+            c.kill();
             let _ = c.wait();
         }
-        return ExitCode::FAILURE;
+        return 1;
     }
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
             eprintln!("pdftomarkdown: cannot run {}: {e}", exe.display());
-            return ExitCode::FAILURE;
+            return 1;
+        }
+    };
+    let writer = match writer {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("pdftomarkdown: {e}");
+            child.kill();
+            let _ = child.wait();
+            return 1;
         }
     };
     let no_page = format!(
@@ -732,7 +874,10 @@ fn convert(
         exe.display()
     );
     let window = if estimate { doppler_md::Window { emit: Some(0), ..window } } else { window };
-    let mut run = cli::Run::new(params, opts, window);
+    let mut run = cli::Run::with_output(params, opts, window, writer);
+    if let Some(spill) = spill {
+        run.spill(spill);
+    }
     if join_page_tables && !run.enable_page_table_joining() {
         return usage_error("cannot join page tables with marker mode");
     }
@@ -740,22 +885,23 @@ fn convert(
         run.stop_at_body();
     }
     run.set_link_style(images.link_style());
-    let read = match child.stdout.take() {
+    let read = match child.take_stdout() {
         Some(mut out) => run.read_from(&mut out),
         None => Ok(()),
     };
+    host.spilled = run.spilled();
     if estimate && read.is_ok() && run.body_known() && !run.content_truncated() {
         // the sample is complete: the rest of the document is not needed
-        let _ = child.kill();
+        child.kill();
         let _ = child.wait();
+        drop(child);
         let (report, _) = run.finish_report();
-        println!("{}", report.body_to_json());
-        return ExitCode::SUCCESS;
+        return estimate_line(&host.out, &report);
     }
     // the pipe is closed here: after a write error on our stdout pdftotext stops on EPIPE
     // instead of blocking, and its status no longer matters
     if run.write_failed() {
-        let _ = child.kill();
+        child.kill();
         let _ = child.wait();
         commit_facts(facts_file.take());
         return run.finish("pdftomarkdown", want_report, &no_page);
@@ -764,9 +910,11 @@ fn convert(
         Ok(s) => s,
         Err(e) => {
             eprintln!("pdftomarkdown: cannot wait for {}: {e}", exe.display());
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
+    drop(child);
+    host.usage = status.usage;
     // the facts file appears as soon as pdftotext is done, before image extraction, whatever
     // the conversion's outcome (its lines say what was read; one without a run line is
     // incomplete); one pdftotext never wrote to is removed
@@ -781,7 +929,7 @@ fn convert(
     }
     if let Err(e) = read {
         eprintln!("pdftomarkdown: reading the output of {}: {e}", exe.display());
-        return ExitCode::FAILURE;
+        return 1;
     }
     // a failed pdftotext leaves stdout empty, except for the pages a --window run already wrote
     if !status_ok {
@@ -807,33 +955,37 @@ fn convert(
             Some(6) => eprintln!(
                 "pdftomarkdown: pdftotext ran past its time limit (status 6; see --text-timeout); no Markdown"
             ),
-            Some(7) => eprintln!("pdftomarkdown: pdftotext exhausted its decoded content byte budget (status 7); output is incomplete"),
+            Some(7) => eprintln!(
+                "pdftomarkdown: pdftotext exhausted its decoded content byte budget (status 7); output is incomplete"
+            ),
             // the run's content budget (ContentReadBudget): pdftotext stopped after the page that
             // spent it
             Some(8) => eprintln!(
                 "pdftomarkdown: pdftotext exceeded the document's decoded content budget (status 8); no Markdown"
             ),
-            Some(9) => eprintln!("pdftomarkdown: pdftotext ran out of memory (status 9; see --text-max-memory); no Markdown"),
+            Some(9) => {
+                eprintln!("pdftomarkdown: pdftotext ran out of memory (status 9; see --text-max-memory); no Markdown")
+            }
             Some(n) => eprintln!("pdftomarkdown: {} exited with status {n}", exe.display()),
             None => eprintln!("pdftomarkdown: {} {}", exe.display(), status),
         }
-        return ExitCode::FAILURE;
+        return 1;
     }
     let (mut report, written) = run.finish_report();
     if report.content_truncated {
         eprintln!("pdftomarkdown: decoded content byte budget exhausted; output is incomplete");
-        return ExitCode::FAILURE;
+        return 1;
     }
     if estimate {
         // every page read is context here (none is written): the estimate stands when any was
         // read. The sample ended with the input (a short document or range, or no window)
         if report.pages_read == 0 {
             eprintln!("pdftomarkdown: {no_page}");
-            return ExitCode::from(2);
+            return 2;
         }
-        println!("{}", report.body_to_json());
-        return ExitCode::SUCCESS;
+        return estimate_line(&host.out, &report);
     }
+    host.pages = Some(report.parse.pages);
     // a page facts file that could not be written: the Markdown stands, exit status 6
     let mut code = if facts_failed { Some(6) } else { None };
     if let Some((f, b)) = plan_out
@@ -849,14 +1001,14 @@ fn convert(
     // a resume range past the converted pages: nothing extracted, the folder unchanged
     let range = if extract { resume_range(images, previous, opts.first_page, report.parse.pages) } else { Ok(()) };
     if let Err(e) = range {
-        close_stdout();
+        host.out.close();
         eprintln!("pdftomarkdown: {e}");
         *out_dir = None;
         code = Some(2);
     } else if let Some(dir) = out_dir.as_mut().filter(|_| extract) {
         // the Markdown is complete and its links final: EOF on stdout says so, before the
         // images are extracted (the report and exit status still come after)
-        close_stdout();
+        host.out.close();
         let r = source_sha256(file).and_then(|sha| {
             doppler_md::extract::extract(
                 &mut report,
@@ -889,8 +1041,19 @@ fn convert(
     }
     let conclusion = cli::conclude("pdftomarkdown", &report, written, want_report, &no_page);
     match code {
-        Some(c) if conclusion == ExitCode::SUCCESS => ExitCode::from(c),
+        Some(c) if conclusion == 0 => c,
         _ => conclusion,
+    }
+}
+
+/// `--estimate-body`'s line, where the Markdown would go.
+fn estimate_line(out: &Output, report: &doppler_md::Report) -> u8 {
+    match out.write_line(&report.body_to_json()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("pdftomarkdown: {e}");
+            1
+        }
     }
 }
 
@@ -999,7 +1162,7 @@ fn extract_from_plan(
     passwords: &[OsString],
     out_dir: &mut Option<OutDir>,
     (files_settings, previous): (&str, Option<&resume::Previous>),
-) -> ExitCode {
+) -> u8 {
     use std::io::Read as _;
     let mut text = String::new();
     let read = std::fs::File::open(plan_path)
@@ -1018,17 +1181,17 @@ fn extract_from_plan(
         Ok(n) => n,
         Err(e) => {
             eprintln!("pdftomarkdown: --images-plan: {e}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
     // the converted page count scales the default --images-deadline, as after the conversion
     let parse = doppler_md::ParseReport { pages: converted, ..Default::default() };
     let mut report = doppler_md::Report { images: notes, parse, ..Default::default() };
-    let Some(dir) = out_dir.as_mut() else { return ExitCode::from(2) };
+    let Some(dir) = out_dir.as_mut() else { return 2 };
     if let Err(e) = resume_range(images, previous, pages.0, converted) {
         eprintln!("pdftomarkdown: {e}");
         *out_dir = None;
-        return ExitCode::from(2);
+        return 2;
     }
     let r = source_sha256(file).and_then(|sha| {
         doppler_md::extract::extract(
@@ -1044,11 +1207,11 @@ fn extract_from_plan(
     match r {
         Ok(summary) => {
             *out_dir = None;
-            if summary.complete { ExitCode::SUCCESS } else { ExitCode::from(5) }
+            if summary.complete { 0 } else { 5 }
         }
         Err(e) => {
             eprintln!("pdftomarkdown: image extraction failed: {e}");
-            ExitCode::from(6)
+            6
         }
     }
 }
@@ -1077,7 +1240,8 @@ fn pdftotext() -> Result<PathBuf, String> {
     }
 }
 
-fn usage_error(msg: &str) -> ExitCode {
-    eprint!("pdftomarkdown: {msg}\n{}", USAGE.replace("%WINDOW%", cli::WINDOW_HELP));
-    ExitCode::from(2)
+fn usage_error(msg: &str) -> u8 {
+    eprintln!("pdftomarkdown: {msg}");
+    diag::usage(&USAGE.replace("%WINDOW%", cli::WINDOW_HELP));
+    2
 }
