@@ -28,6 +28,8 @@ pub(crate) struct PlacedTable {
     pub y1: f64,
     pub header: Option<Vec<String>>,
     pub ruled: bool,
+    /// how sure the layout is of the table's structure (see [`crate::table_quality`])
+    pub quality: Option<crate::table_quality::Quality>,
 }
 
 pub(crate) enum FlowItem {
@@ -127,8 +129,16 @@ impl PageLayout {
                 .into_iter()
                 .filter(|(_, t, _)| !crate::tables::not_table_content(&t.rows))
                 .map(|(members, table, (x0, y0, x1, y1))| {
-                    let table =
-                        Rc::new(PlacedTable { table: Rc::new(table), x0, x1, y0, y1, header: None, ruled: true });
+                    let table = Rc::new(PlacedTable {
+                        table: Rc::new(table),
+                        x0,
+                        x1,
+                        y0,
+                        y1,
+                        header: None,
+                        ruled: true,
+                        quality: None,
+                    });
                     ruled.push(table.clone());
                     (members, Elem { line: None, table: Some(Placed::Table(table)), x0, x1, y0, y1 })
                 });
@@ -201,6 +211,16 @@ impl PageLayout {
         if p.ruled_header_spans {
             join_band_headers(&mut blocks, body);
         }
+        // how sure the layout is of each table (bounded: see `table_quality`)
+        if blocks.iter().any(|b| matches!(b, Block::Table(_))) {
+            let mut index = crate::table_quality::LineIndex::new(page, drop);
+            for b in &mut blocks {
+                if let Block::Table(t) = b {
+                    t.quality =
+                        crate::table_quality::assess(page, &mut index, &t.table, t.ruled, (t.x0, t.y0, t.x1, t.y1));
+                }
+            }
+        }
         Some(Self { blocks })
     }
 
@@ -208,6 +228,39 @@ impl PageLayout {
     /// leaves open.
     pub(crate) fn stitch(&mut self, prev: &Carry, page_height: f64, p: &Params, seal: &str) -> Carry {
         stitch(&mut self.blocks, prev, page_height, p, seal)
+    }
+
+    /// With `--markers`: a `<!-- doppler:table method=M confidence=C -->` comment before each table
+    /// (C empty when the table was too large to judge), and its entry in `notes`. `page` is the
+    /// PDF page number; `seal` goes into the comments (see [`crate::images::seal`]).
+    pub(crate) fn mark_tables(&mut self, page: u32, seal: &str, notes: &mut Vec<crate::table_quality::TableNote>) {
+        use crate::table_quality::{Method, TableNote, fixed2};
+        let mut out = Vec::with_capacity(self.blocks.len() + 4);
+        let mut index = 0;
+        for b in self.blocks.drain(..) {
+            if let Block::Table(t) = &b {
+                let method = if t.ruled { Method::Ruled } else { Method::Whitespace };
+                let confidence = t.quality.map(|q| fixed2(q.confidence())).unwrap_or_default();
+                out.push(Block::Rendered(Rc::new(vec![format!(
+                    "<!-- doppler{seal}:table method={} confidence={confidence} -->",
+                    method.as_str()
+                )])));
+                if notes.len() < crate::MAX_DOC_TABLES {
+                    notes.push(TableNote {
+                        page,
+                        index,
+                        method,
+                        rows: t.table.rows.len() + usize::from(t.header.is_some()),
+                        columns: t.table.cols.len(),
+                        bbox: (t.x0, t.y0, t.x1, t.y1),
+                        quality: t.quality,
+                    });
+                }
+                index += 1;
+            }
+            out.push(b);
+        }
+        self.blocks = out;
     }
 
     /// Sets the level of every heading of at least `heading_ratio` times the body by its size's
@@ -640,7 +693,7 @@ fn assign_region(
             if repeats_panel_labels(&grid, y0, ruled, budget)? {
                 continue;
             }
-            let table = PlacedTable { table: Rc::new(grid), x0, x1, y0, y1, header: None, ruled: false };
+            let table = PlacedTable { table: Rc::new(grid), x0, x1, y0, y1, header: None, ruled: false, quality: None };
             // Gutter tables sort at x=0 on a tied top edge, while title tests use their
             // actual extent. These placements no longer participate in region splitting.
             let placement = Elem { line: None, table: Some(Placed::Table(Rc::new(table))), x0: 0.0, x1, y0, y1: y0 };
@@ -836,10 +889,12 @@ fn table_title(it: &Paragraph, tab: &PlacedTable, p: &Params) -> bool {
     grid[0].iter().any(|c| !strip(c).is_empty() && data_cell(strip(c)))
 }
 
-/// A header drawn between two rules (one band of text without numbers, [`Table::band_header`])
-/// whose body was read from its gutters as a table of its own right under the lower rule: one
-/// table. Each header column goes to the body column it overlaps most (in order, no two to one
-/// column); the header's lines join column by column into one header row.
+/// A header drawn between rules (a short ruled table whose first row holds no number,
+/// [`Table::band_header`]) whose body was read from its gutters as a table of its own right
+/// under the lower rule, at least twice as long: one table. Each header column goes to the body
+/// column it overlaps most (in order, no two to one column). Header rows without numbers are
+/// the stacked lines of one header row and join column by column; otherwise the header's rows
+/// stay rows (a row of column numbers under the header).
 fn join_band_headers(blocks: &mut Vec<Block>, body: f64) {
     let mut i = 0;
     while i + 1 < blocks.len() {
@@ -861,8 +916,11 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
         || b.header.is_some()
         || !tb.head.is_empty()
         || tb.band_header
+        || !a.ruled
+        || b.ruled
         || ha.rows.is_empty()
-        || tb.rows.len() < 2
+        || tb.rows.len() < 3
+        || tb.rows.len() < 2 * ha.rows.len()
         || ha.cols.len() < 2
         || ha.cols.len() > tb.cols.len()
         || ha.rows.iter().any(|r| r.len() != ha.cols.len())
@@ -890,21 +948,30 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
         }
         map.push(best.0);
     }
-    let mut header = vec![String::new(); tb.cols.len()];
-    for row in &ha.rows {
+    let spread = |row: &Vec<String>| {
+        let mut out = vec![String::new(); tb.cols.len()];
         for (cell, &k) in row.iter().zip(&map) {
-            if !cell.is_empty() {
-                if header[k].is_empty() {
-                    header[k] = cell.clone();
-                } else {
-                    header[k].push(' ');
-                    header[k].push_str(cell);
+            out[k].clone_from(cell);
+        }
+        out
+    };
+    let mut rows = Vec::with_capacity(tb.rows.len() + ha.rows.len());
+    if ha.rows.iter().flatten().all(|c| !c.bytes().any(|b| b.is_ascii_digit())) {
+        let mut header = vec![String::new(); tb.cols.len()];
+        for row in &ha.rows {
+            for (k, cell) in spread(row).into_iter().enumerate() {
+                if !cell.is_empty() {
+                    if !header[k].is_empty() {
+                        header[k].push(' ');
+                    }
+                    header[k].push_str(&cell);
                 }
             }
         }
+        rows.push(header);
+    } else {
+        rows.extend(ha.rows.iter().map(spread));
     }
-    let mut rows = Vec::with_capacity(tb.rows.len() + 1);
-    rows.push(header);
     rows.extend(tb.rows.iter().cloned());
     let table = Table { rows, cols: tb.cols.clone(), sparse: tb.sparse, header_row: true, ..Table::default() };
     Some(PlacedTable {
@@ -915,5 +982,6 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
         y1: b.y1,
         header: None,
         ruled: b.ruled,
+        quality: None,
     })
 }

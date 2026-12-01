@@ -325,6 +325,7 @@ pub(crate) fn group_within(
                     y1: *y1,
                     header: None,
                     ruled: *ruled,
+                    quality: None,
                 };
                 st.items.push(FlowItem::Table(t));
                 prev = None;

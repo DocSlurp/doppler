@@ -815,8 +815,9 @@ pub struct Table {
     /// a multi-level header (upper cells spanning several columns or header rows), top level
     /// first; `rows[0]` is then its compound row (see [`compound_header`]). Empty otherwise
     pub head: Vec<Vec<HeadCell>>,
-    /// one band between two rules, holding text but no number: a header the table's body
-    /// (read from its gutters) may follow right under the lower rule
+    /// a short ruled table (three bands at most, six rows at most) whose first row holds no
+    /// number: a header the table's body (read from its gutters) may follow right under its
+    /// lower rule
     pub band_header: bool,
     /// not a table: columns of running text, read column by column as these paragraphs
     /// ([`prose_columns`]); the layout writes them in the table's place
@@ -3552,8 +3553,9 @@ pub fn ruled_tables(
         if format == TableFormat::Html && !extended {
             grid.spans = ruled_html(page, &members, (x0, y0, x1, y1), p, budget).ok()?;
         }
-        if p.ruled_header_spans && ys.len() == 2 && !extended {
-            grid.band_header = grid.rows.iter().flatten().all(|c| !c.bytes().any(|b| b.is_ascii_digit()));
+        if p.ruled_header_spans && !extended && ys.len() <= 4 && grid.rows.len() <= 6 && grid.head.is_empty() {
+            grid.band_header =
+                grid.rows.first().is_some_and(|r| r.iter().all(|c| !c.bytes().any(|b| b.is_ascii_digit())));
         }
         for &i in &members {
             used[i] = true;
