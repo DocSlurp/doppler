@@ -11,21 +11,24 @@
 //! captions and list items, only after the layout has decided everything from the plain text
 //! (the same paragraphs, headings and tables as without links); table cells keep plain text.
 //!
-//! **Form fields.** A text or choice field's value is placed after its label: the nearest line
-//! on the field's row that ends left of it (the value goes into that line after the label), else
-//! the nearest line just above it (the value goes on a line of its own below the label), else on
-//! a line of its own where the field is. A check box or radio button is `[x]` (on) or `[ ]` (off)
-//! at its place in its row: before a label to its right, that line becomes a list item
-//! (`- [x] I agree`), one per widget. The words the field's appearance drew are not used (the
-//! producer marks them `widget="1"`). Values are document data, written as content only.
+//! **Form fields.** A text or choice field's value is written after its label: after the
+//! nearest word on the field's row that ends left of it (`Full name: Ada Lovelace`), else after
+//! the last word of the nearest line just above it, else on a line of its own where the field
+//! is. A check box or radio button is `[x]` (on) or `[ ]` (off) by its label: before the
+//! nearest word right of it on its row (the line then opens a list item, one per widget:
+//! `- [x] I agree`), else after the nearest word left of it. A value or mark joins its label
+//! word's text, so no line moves and the tables found from geometry stay the same. The words the
+//! field's appearance drew are not used (the producer marks them `widget="1"`). Values are
+//! document data, written as content only.
 //!
 //! Work is bounded: at most [`crate::model::MAX_PAGE_LINKS`] links and
 //! [`crate::model::MAX_PAGE_FIELDS`] fields a page (the parser's caps), and [`MAX_PAGE_WORK`]
 //! word visits a page for each of the two; past it the page's links are not applied and its
 //! remaining fields go on lines of their own after its other lines.
 //!
-//! A line that starts with a word `[x]` or `[ ]` opens a list item: the marks this module writes
-//! (a PDF's own `[x]` at the start of a line does too).
+//! A line whose first word opens with `[x] ` or `[ ] ` (with the space a PDF's own word does not
+//! hold) or is `[x]` or `[ ]` opens a list item (a PDF's own word `[x]` at the start of a line
+//! does too).
 
 use std::rc::Rc;
 
@@ -189,29 +192,6 @@ pub(crate) fn link_text(text: &str, words: &[(Rc<str>, Option<Rc<str>>)]) -> Str
     out
 }
 
-/// A synthetic word for a field: `text` at `x0..x1`, in the size, baseline and colour of `like`.
-fn field_word(text: &str, x0: f64, x1: f64, like: &Word) -> Word {
-    Word {
-        x0,
-        y0: like.y0,
-        x1: pmax(x1, x0 + 1.0),
-        y1: like.y1,
-        text: Rc::from(text),
-        bold: false,
-        italic: false,
-        math_font: false,
-        size: like.size,
-        base: like.base,
-        space: true,
-        color: like.color.clone(),
-        rot: 0,
-        invisible: false,
-        shown: None,
-        glyphs: Default::default(),
-        link: None,
-    }
-}
-
 /// A word for a field with no line to join: sized from the field's box.
 fn lone_word(text: &str, f: &FieldBox) -> Word {
     let size = (0.7 * (f.y1 - f.y0)).clamp(6.0, 14.0);
@@ -235,7 +215,7 @@ fn lone_word(text: &str, f: &FieldBox) -> Word {
         glyphs: Default::default(),
         link: None,
     };
-    field_word(text, f.x0, f.x1, &like)
+    Word { text: Rc::from(text), x1: pmax(f.x1, f.x0 + 1.0), ..like }
 }
 
 /// Whether a line lies on the row of a field: its baseline within the field's box (a little
@@ -289,7 +269,19 @@ fn push_lone(page: &mut Page, w: Word) {
     page.lines.insert(at, Rc::new(Line::new(vec![w], block, flow)));
 }
 
-/// A text value after its label: left of it on its row, else just above it.
+/// `w` with `text` written after its own (the value of a field it labels).
+fn with_after(w: &Word, text: &str) -> Word {
+    Word { text: Rc::from(format!("{} {text}", w.text)), ..w.clone() }
+}
+
+/// `w` with `text` written before its own (a check box left of its label).
+fn with_before(w: &Word, text: &str) -> Word {
+    Word { text: Rc::from(format!("{text} {}", w.text)), ..w.clone() }
+}
+
+/// A text value after its label: the last word ending left of the field on its row, else the
+/// last word of the nearest line just above it. The value joins that word's text, so no line
+/// changes its geometry (tables are found from geometry).
 fn place_value(page: &mut Page, f: &FieldBox, v: &str) -> bool {
     // the label on the row: the line with a word ending left of the field nearest to it
     let mut best: Option<(f64, usize, usize)> = None;
@@ -308,86 +300,73 @@ fn place_value(page: &mut Page, f: &FieldBox, v: &str) -> bool {
             continue;
         }
         if best.is_none_or(|(g, _, _)| gap < g) {
-            best = Some((gap, li, k));
+            best = Some((gap, li, k - 1));
         }
     }
-    if let Some((_, li, k)) = best {
-        let l = page.lines[li].clone();
-        let label = &l.words[k - 1];
-        let x0 = pmax(f.x0, label.x1 + 1.0);
-        let x1 = l.words.get(k).map_or(f.x1, |n| pmin(f.x1, n.x0 - 1.0));
-        let mut ws = l.words.clone();
-        ws[k - 1].space = true;
-        ws.insert(k, field_word(v, x0, x1, label));
-        page.lines[li] = Rc::new(Line::new_like(ws, &l));
-        return true;
-    }
-    // a label above: the nearest line ending above the field, close to it, over it
-    let mut above: Option<(f64, usize)> = None;
-    for (li, l) in page.lines.iter().enumerate() {
-        let s = pmax(l.size(), 1.0);
-        let d = f.y0 - l.y1;
-        if d < -0.5 * s || d > 2.5 * s || l.x0 >= f.x1 || l.x1 <= f.x0 || l.words.iter().any(|w| w.rot != 0) {
-            continue;
+    if best.is_none() {
+        // a label above: the nearest line ending above the field, close to it, over it
+        let mut above: Option<(f64, usize)> = None;
+        for (li, l) in page.lines.iter().enumerate() {
+            let s = pmax(l.size(), 1.0);
+            let d = f.y0 - l.y1;
+            if d < -0.5 * s || d > 2.5 * s || l.x0 >= f.x1 || l.x1 <= f.x0 || l.words.iter().any(|w| w.rot != 0) {
+                continue;
+            }
+            if above.is_none_or(|(b, _)| d < b) {
+                above = Some((d, li));
+            }
         }
-        if above.is_none_or(|(b, _)| d < b) {
-            above = Some((d, li));
-        }
+        best = above.and_then(|(_, li)| page.lines[li].words.len().checked_sub(1).map(|k| (0.0, li, k)));
     }
-    let Some((_, li)) = above else { return false };
+    let Some((_, li, k)) = best else { return false };
     let l = page.lines[li].clone();
-    let Some(like) = l.words.first() else { return false };
-    let size = like.size;
-    // below the label, inside the field where it can be
-    let base = pmax(l.base() + 1.2 * size, pmin(f.y1 - 0.2 * size, f.y0 + size));
-    let mut w = field_word(v, f.x0 + 1.0, f.x1, like);
-    w.base = base;
-    w.y0 = base - size;
-    w.y1 = base + 0.25 * size;
-    page.lines.insert(li + 1, Rc::new(Line::new(vec![w], l.block, l.flow)));
+    let mut ws = l.words.clone();
+    ws[k] = with_after(&ws[k], v);
+    page.lines[li] = Rc::new(Line::new_like(ws, &l));
     true
 }
 
-/// A check box or radio button at its place in its row.
+/// A check box or radio button by its label: before the nearest word right of it on its row
+/// (it then opens the line, and a list item), else after the nearest word left of it. The mark
+/// joins that word's text, so no line changes its geometry.
 fn place_check(page: &mut Page, f: &FieldBox, mark: &str) -> bool {
-    // the line on the row nearest to the box (a label right of it, or text around it)
-    let mut best: Option<(f64, usize)> = None;
+    // (distance, line, word, the word is right of the box)
+    let mut best: Option<(f64, usize, usize, bool)> = None;
     for (li, l) in page.lines.iter().enumerate() {
         if !on_row(l, f) {
             continue;
         }
         let s = pmax(l.size(), 1.0);
-        let d = if l.x0 >= f.x1 {
-            l.x0 - f.x1
-        } else if l.x1 <= f.x0 {
-            f.x0 - l.x1
-        } else {
-            0.0
-        };
-        if d > 3.0 * s {
-            continue;
-        }
-        if best.is_none_or(|(b, _)| d < b) {
-            best = Some((d, li));
+        for (k, w) in l.words.iter().enumerate() {
+            let (d, right) = if w.x0 >= f.x1 - 0.25 * s {
+                (w.x0 - f.x1, true)
+            } else if w.x1 <= f.x0 + 0.25 * s {
+                (f.x0 - w.x1, false)
+            } else {
+                continue; // a word under the box: its own text
+            };
+            let d = pmax(d, 0.0);
+            if d > 3.0 * s {
+                continue;
+            }
+            // a label right of the box wins a tie: check boxes come first in most forms
+            if best.is_none_or(|(b, _, _, r)| d < b || (d == b && right && !r)) {
+                best = Some((d, li, k, right));
+            }
         }
     }
-    let Some((_, li)) = best else { return false };
+    let Some((_, li, k, right)) = best else { return false };
     let l = page.lines[li].clone();
-    let k = l.words.iter().take_while(|w| (w.x0 + w.x1) / 2.0 < (f.x0 + f.x1) / 2.0).count();
-    let Some(like) = l.words.get(k.min(l.words.len().saturating_sub(1))) else { return false };
     let mut ws = l.words.clone();
-    if k > 0 {
-        ws[k - 1].space = true;
-    }
-    ws.insert(k, field_word(mark, f.x0, f.x1, like));
+    ws[k] = if right { with_before(&ws[k], mark) } else { with_after(&ws[k], mark) };
     page.lines[li] = Rc::new(Line::new_like(ws, &l));
     true
 }
 
-/// Whether a word is a check box mark this module wrote (`[x]` or `[ ]`; a PDF's own word
-/// cannot hold a space).
+/// Whether a word opens with a check box mark this module wrote (`[x] ` or `[ ] `, with the
+/// space a PDF's own word does not hold).
 pub(crate) fn check_mark(w: &Word) -> bool {
-    &*w.text == "[x]" || &*w.text == "[ ]"
+    w.text.starts_with("[x] ") || w.text.starts_with("[ ] ") || &*w.text == "[x]" || &*w.text == "[ ]"
 }
 
 #[cfg(test)]

@@ -1226,19 +1226,21 @@ scripts as LaTeX itself). Everything else is unchanged.
   end the link, start another or break the line; `[`, `]` and `\` in the link text are escaped.
   Links are written in paragraphs, headings, captions and list items after every layout decision
   was made on the plain text; table cells keep plain text. Page facts never carry URIs.
-- **Form fields** (`pdftotext -annots`). A filled text or choice field's value goes after its
-  label: into the nearest line on its row that ends left of it (`Full name: Ada Lovelace`), else
-  on a line below the nearest line just above it, else on a line of its own where the field is.
-  A check box or radio button is `[x]` (on: its `/AS` is not Off) or `[ ]` at its place in its
-  row; before a label to its right it opens a list item, one per widget
-  (`- [x] I agree to the terms`; a PDF's own word `[x]` at the start of a line does the same).
-  The words the field's appearance drew are dropped (pdftotext marks them `widget="1"`). Values
-  are document data and are written as content only; password fields, fields that are not shown
-  (hidden, no view, optional content off, an empty or off-page box), push buttons and
-  signatures are not written. At most 1,000 links and
-  1,000 fields a page; past 4 million word visits a page the page's links are not applied and
-  its fields go on lines of their own after its other lines. Page facts count filled fields
-  (`filledFields`, the same count as `forms.filled`), never their values.
+- **Form fields** (`pdftotext -annots`). A filled text or choice field's value is written after
+  its label: after the nearest word on its row that ends left of it (`Full name: Ada Lovelace`),
+  else after the last word of the nearest line just above it, else on a line of its own where
+  the field is. A check box or radio button is `[x]` (on: its `/AS` is not Off) or `[ ]` by its
+  label: before the nearest word right of it on its row, which then opens a list item, one per
+  widget (`- [x] I agree to the terms`), else after the nearest word left of it. A value or mark
+  joins its label word's text, so no line moves and tables (found from geometry) stay the same;
+  a line opening with a PDF's own word `[x]` is a list item too. The words the field's
+  appearance drew are dropped (pdftotext marks them `widget="1"`). Values are document data and
+  are written as content only; password fields, fields that are not shown (hidden, no view,
+  optional content off, an empty or off-page box), push buttons and signatures are not
+  written. At most 1,000 links and 1,000 fields a page; past 4 million word visits a page the
+  page's links are not applied and its fields go on lines of their own after its other lines.
+  Page facts count filled fields (`filledFields`, the same count as `forms.filled`), never
+  their values.
 - **Line-end hyphens.** A prose line ending in a letter and a hyphen before a line starting in
   lowercase is one word broken by the layout: joined with the hyphen kept when the hyphenated
   form appears as a word elsewhere within the furniture window (the whole document without
