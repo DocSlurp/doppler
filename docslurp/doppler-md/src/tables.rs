@@ -3218,6 +3218,9 @@ mod span_tests {
             fonts: vec![],
             extra_glyphs: vec![],
             glyphs_truncated: false,
+            links: Vec::new(),
+            fields: Vec::new(),
+            annots_truncated: false,
         };
         for (x0, y0, x1, y1) in [
             (0., 0., 300., 0.),
@@ -3254,6 +3257,7 @@ mod span_tests {
                 invisible: false,
                 shown: None,
                 glyphs: Default::default(),
+                link: None,
             };
             page.lines.push(Rc::new(Line::new(vec![word], 0, 0)));
         }

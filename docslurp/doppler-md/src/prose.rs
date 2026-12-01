@@ -77,6 +77,7 @@ pub fn join_lines(lines: &[Rc<Line>], p: &Params) -> String {
     text
 }
 
+
 /// Continue `text` with the next line `t` (stripped): joined without a space across CJK text,
 /// a hyphen before a lowercase letter (`dehyphenate`) or a soft hyphen, else with one space.
 #[allow(clippy::if_same_then_else)] // mirrors the Python elif chain
@@ -101,6 +102,10 @@ pub(crate) fn append_line(text: &mut String, t: &str, p: &Params) {
 /// A list marker at the start of a line: (kind, the line without a bullet).
 fn list_prefix(line: &Rc<Line>) -> (Option<Kind>, Rc<Line>) {
     let Some(w) = line.words.first() else { return (None, line.clone()) };
+    // a form check box (`[x]`, `[ ]`) heads a list item and stays in its text
+    if crate::annots::check_mark(w) {
+        return (Some(Kind::Bullet), line.clone());
+    }
     let first: &str = &w.text;
     if numbered(first) && line.words.len() > 1 {
         return (Some(Kind::Num), line.clone());
@@ -410,6 +415,7 @@ pub(crate) fn group_within(
                     invisible: false,
                     shown: None,
                     rot: 0,
+                    link: None,
                 };
                 Line::new(vec![w], line.block, line.flow)
             } else {

@@ -1,6 +1,6 @@
 //! `pdftomarkdown [--html] [--strict] [--report] [--params JSON] [-f N] [-l N] [--opw PW]
 //! [--upw PW] [--] FILE.pdf`: PDF to Markdown in one step. Runs the DocSlurp fork's
-//! `pdftotext -q -bbox-layout -wordmeta -rules -compact-layout FILE -`, converts its XHTML as
+//! `pdftotext -q -bbox-layout -wordmeta -rules -annots -compact-layout FILE -`, converts its XHTML as
 //! it arrives and writes the pages joined with form feeds on stdout. By default every page
 //! waits for the whole document; `--stream` (or `--window N`) writes each page once the next N
 //! are complete and the body sample (`--body-pages`, 16 pages with text) is taken, holding the
@@ -8,7 +8,7 @@
 //! range for repetition without writing them; with `--body-size`/`--body-color` the range's
 //! pages are the same bytes as in a whole run with the same window. `--strict` drops
 //! `-compact-layout` (full-precision coordinates): the same bytes as piping
-//! `pdftotext -bbox-layout -wordmeta -rules` into `doppler-md`.
+//! `pdftotext -bbox-layout -wordmeta -rules -annots` into `doppler-md`.
 //!
 //! `--images-dir DIR` also writes the marked pictures and figures (rendered by `pdfregions`)
 //! to DIR where the Markdown's links point; stdout is closed once the Markdown is complete,
@@ -65,7 +65,7 @@ usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --wind
 %WINDOW%  --page-info    report: page_info, per page its crop box size as pdfinfo prints it, its word and
                  invisible-word counts, and its text layer (none, invisible, visible or mixed)
   --strict       full-precision layout coordinates (pdftotext without -compact-layout):
-                 the same output as `pdftotext -bbox-layout -wordmeta -rules | doppler-md`
+                 the same output as `pdftotext -bbox-layout -wordmeta -rules -annots | doppler-md`
   --report       print a one-line JSON report to stderr (it always has the body_size and
                  body_color used, and with -f/-l a range object: see --context)
   --params JSON  override layout tuning parameters
@@ -218,7 +218,7 @@ a changed threshold is recorded on the facts doc line, scanThresholds):
 
 --recover-fonts recovers missing text mappings from embedded glyph names and verified font outlines.
 pdftotext is $PDFTOTEXT, else pdftotext next to this executable; never one from PATH.
-It must be the DocSlurp fork (-bbox-layout -wordmeta -rules -compact-layout). pdfregions
+It must be the DocSlurp fork (-bbox-layout -wordmeta -rules -annots -compact-layout). pdfregions
 (image extraction) is $PDFREGIONS, else pdfregions next to this executable, else on PATH.
 ";
 
@@ -679,7 +679,7 @@ fn convert(
         return ExitCode::FAILURE;
     }
     let child = Command::new(&exe)
-        .args(["-q", "-bbox-layout", "-wordmeta", "-rules"])
+        .args(["-q", "-bbox-layout", "-wordmeta", "-rules", "-annots"])
         .args(if strict { None } else { Some("-compact-layout") })
         .args(if opts.math { Some("-glyphs") } else { None })
         .args(if opts.markers { Some("-images") } else { None })
@@ -711,7 +711,7 @@ fn convert(
     };
     let no_page = format!(
         "no <page> in the output of {} (probably not the DocSlurp pdftotext, which needs \
-         -bbox-layout -wordmeta -rules)",
+         -bbox-layout -wordmeta -rules -annots)",
         exe.display()
     );
     let window = if estimate { doppler_md::Window { emit: Some(0), ..window } } else { window };
@@ -774,7 +774,7 @@ fn convert(
             Some(99) => eprintln!(
                 "pdftomarkdown: {} exited with status 99 (bad arguments: a page range past the last \
                  page, or not the DocSlurp pdftotext, which needs -bbox-layout -wordmeta -rules \
-                 -compact-layout)",
+                 -annots -compact-layout)",
                 exe.display()
             ),
             // -q hides poppler's message; name its documented exit codes instead

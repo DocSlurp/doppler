@@ -49,6 +49,8 @@ pub(crate) enum Block {
         small: bool,
         lines: usize,
         size: f64,
+        /// the lines the text was read from, in order (for links: [`crate::annots`])
+        src: Vec<Rc<Line>>,
     },
     Table(PlacedTable),
     Rendered(Rc<Vec<String>>),
@@ -551,8 +553,9 @@ fn join_column_break(
         return None;
     }
     let FlowItem::Paragraph(next) = items.remove(k) else { return None };
-    if let Block::Text { text, .. } = &mut blocks[t.block] {
+    if let Block::Text { text, src, .. } = &mut blocks[t.block] {
         crate::prose::append_line(text, strip(&next.text), p);
+        src.extend(next.lines.iter().cloned());
     }
     // the paragraph may run on into a third column
     Tail::of(&next).map(|folded| Tail { block: t.block, ..folded })
@@ -731,6 +734,7 @@ pub(crate) fn finish_region(items: Vec<FlowItem>, p: &Params) -> Vec<Block> {
                         small,
                         lines,
                         size,
+                        src: it.lines,
                     });
                 }
                 previous_table = false;
@@ -764,10 +768,19 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool)
                         grid_markdown_with(&rows, math)
                     }
                 },
-                Block::Text { text, caption: true, .. } => format!("*{text}*"),
-                Block::Text { text, heading, .. } if heading != 0 => format!("{} {text}", "#".repeat(heading as usize)),
-                Block::Text { text, list: true, .. } => format!("- {text}"),
-                Block::Text { text, .. } => text,
+                Block::Text { text, src, caption, heading, list, .. } => {
+                    // links last: every decision above was made on the plain text
+                    let text = crate::annots::link_text(&text, &crate::annots::linked_words(&src));
+                    if caption {
+                        format!("*{text}*")
+                    } else if heading != 0 {
+                        format!("{} {text}", "#".repeat(heading as usize))
+                    } else if list {
+                        format!("- {text}")
+                    } else {
+                        text
+                    }
+                }
             };
             vec![one]
         })

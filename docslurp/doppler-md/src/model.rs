@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use crate::patterns::leading_punct;
-use crate::pyc::{self, median, pmax, py_float};
+use crate::pyc::{self, median, pmax, py_float, strip};
 
 pub fn is_rtl(c: char) -> bool {
     matches!(c, '\u{0590}'..='\u{08ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
@@ -61,6 +61,8 @@ pub struct Word {
     /// This word's glyph records (`pdftotext -glyphs`) as a range of [`Page::glyphs`]; empty
     /// without glyph records.
     pub glyphs: GlyphRange,
+    /// The URI of the link annotation over the word (`pdftotext -annots`, see [`crate::annots`]).
+    pub link: Option<Rc<str>>,
 }
 
 /// A range of [`Page::glyphs`].
@@ -192,6 +194,16 @@ impl Line {
             rtl: OnceCell::new(),
             text: OnceCell::new(),
         }
+    }
+
+    /// A line of `words` that keeps `like`'s size and baseline (the medians over its words): a
+    /// line whose words were rewritten (merged or inserted) keeps the statistics its layout
+    /// is decided by.
+    pub fn new_like(words: Vec<Word>, like: &Line) -> Line {
+        let l = Line::new(words, like.block, like.flow);
+        let _ = l.size.set(like.size());
+        let _ = l.base.set(like.base());
+        l
     }
 
     pub fn size(&self) -> f64 {
@@ -380,6 +392,45 @@ pub struct Graphic {
 /// The most vector drawing clusters one page keeps (the producer writes at most 256).
 pub const MAX_PAGE_GRAPHICS: usize = 1024;
 
+/// A link annotation to an http, https or mailto URI (`pdftotext -annots`): where it lies, and
+/// the URI as the producer wrote it (checked again before it is written, see
+/// [`crate::annots`]).
+#[derive(Clone, Debug)]
+pub struct LinkBox {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub uri: Rc<str>,
+}
+
+/// What a form field shows (`pdftotext -annots`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldValue {
+    /// a text or choice field's value (document data)
+    Text(Rc<str>),
+    /// a check box or radio button, on or off
+    Check(bool),
+}
+
+/// A filled form field widget (`pdftotext -annots`).
+#[derive(Clone, Debug)]
+pub struct FieldBox {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub value: FieldValue,
+}
+
+/// Links and form fields one page keeps (the producer writes at most 1,000 records a page).
+pub const MAX_PAGE_LINKS: usize = 1000;
+pub const MAX_PAGE_FIELDS: usize = 1000;
+/// The longest field value kept, in characters (the producer writes at most 1,000).
+pub const MAX_FIELD_CHARS: usize = 1000;
+/// The longest URI kept, in bytes (the producer writes at most 2,048).
+pub const MAX_URI_BYTES: usize = 2048;
+
 #[derive(Debug)]
 pub struct Page {
     /// The producer exhausted its decoded content read budget.
@@ -411,6 +462,12 @@ pub struct Page {
     pub extra_glyphs: Vec<Glyph>,
     /// the producer or the parser dropped glyph records of this page
     pub glyphs_truncated: bool,
+    /// link annotations (`pdftotext -annots`)
+    pub links: Vec<LinkBox>,
+    /// filled form fields (`pdftotext -annots`)
+    pub fields: Vec<FieldBox>,
+    /// the producer or the parser dropped links or fields of this page
+    pub annots_truncated: bool,
 }
 
 impl Page {
@@ -426,7 +483,7 @@ impl Page {
 }
 
 /// The attribute names the converter reads.
-const KEYS: [&str; 35] = [
+const KEYS: [&str; 40] = [
     "xMin",
     "yMin",
     "xMax",
@@ -462,6 +519,11 @@ const KEYS: [&str; 35] = [
     "rebuilt",
     "contentTruncated",
     "shown",
+    "uri",
+    "value",
+    "checked",
+    "widget",
+    "annotsTruncated",
 ];
 
 fn key_index(name: &str) -> Option<usize> {
@@ -502,6 +564,11 @@ fn key_index(name: &str) -> Option<usize> {
         "rebuilt" => 32,
         "contentTruncated" => 33,
         "shown" => 34,
+        "uri" => 35,
+        "value" => 36,
+        "checked" => 37,
+        "widget" => 38,
+        "annotsTruncated" => 39,
         _ => return None,
     })
 }
@@ -676,6 +743,10 @@ enum Tag<'a> {
     Font(&'a str),
     /// `<xg .../>`: a named glyph that belongs to no word (only when parsing glyphs)
     Extra(&'a str),
+    /// `<link .../>` (`pdftotext -annots`)
+    Link(&'a str),
+    /// `<field .../>` (`pdftotext -annots`)
+    Field(&'a str),
 }
 
 const NAMES: [&str; 4] = ["page", "flow", "block", "line"];
@@ -804,6 +875,18 @@ fn tag_at<'s>(s: &'s str, lt: usize, scan: &mut Scan, glyphs: bool) -> Option<(T
         }
         return None;
     }
+    // <link ([^>]*)/> and <field ([^>]*)/>
+    for (n, field) in [("link ", false), ("field ", true)] {
+        if rest.starts_with(n) {
+            let a = lt + 1 + n.len();
+            let gt = scan.gt(b, a)?;
+            if gt > a && b[gt - 1] == b'/' {
+                let attrs = &s[a..gt - 1];
+                return Some((if field { Tag::Field(attrs) } else { Tag::Link(attrs) }, gt + 1));
+            }
+            return None;
+        }
+    }
     // <xref ([^>]*)/>
     if rest.starts_with("xref ") {
         let a = lt + 1 + "xref ".len();
@@ -859,6 +942,11 @@ const SCAN_IMAGE: usize = 27;
 const OVERLAID: usize = 28;
 const SMASK: usize = 29;
 const COPYABLE: usize = 30;
+const URI: usize = 35;
+const VALUE: usize = 36;
+const CHECKED: usize = 37;
+const WIDGET: usize = 38;
+const ANNOTS_TRUNCATED: usize = 39;
 const XREF_REBUILT: usize = 31;
 const REBUILT: usize = 32;
 const CONTENT_TRUNCATED: usize = 33;
@@ -947,6 +1035,9 @@ pub struct ParseReport {
     pub words: usize,
     /// words without one of xMin, yMin, xMax, yMax
     pub words_missing_coord: usize,
+    /// words a form field's appearance drew (`widget="1"`, `pdftotext -annots`): the field's
+    /// own record gives its value
+    pub words_widget: usize,
     /// words with a coordinate, fontSize or baseline that is not a finite number
     pub words_bad_number: usize,
     /// words outside any open `<line>`
@@ -1370,6 +1461,51 @@ impl ParseState {
                     a.parse_into(attrs);
                     report.xref_rebuilt |= a.0[REBUILT] == Some("1");
                 }
+                Tag::Link(attrs) | Tag::Field(attrs) => {
+                    let Some(pg) = page.as_mut() else { continue };
+                    let field = matches!(tag, Tag::Field(_));
+                    a.parse_into(attrs);
+                    let (Some(x0), Some(y0), Some(x1), Some(y1)) =
+                        (coord(&a, X_MIN), coord(&a, Y_MIN), coord(&a, X_MAX), coord(&a, Y_MAX))
+                    else {
+                        pg.annots_truncated = true;
+                        continue;
+                    };
+                    if !(x0 <= x1 && y0 <= y1) {
+                        pg.annots_truncated = true;
+                        continue;
+                    }
+                    if !field {
+                        let Some(uri) = a.0[URI].map(pyc::html_unescape).filter(|u| u.len() <= MAX_URI_BYTES) else {
+                            pg.annots_truncated = true;
+                            continue;
+                        };
+                        if pg.links.len() >= MAX_PAGE_LINKS {
+                            pg.annots_truncated = true;
+                            continue;
+                        }
+                        pg.links.push(LinkBox { x0, y0, x1, y1, uri: Rc::from(&*uri) });
+                        continue;
+                    }
+                    let value = match a.0[KIND] {
+                        Some("text" | "choice") => {
+                            let t = word_text(a.0[VALUE].unwrap_or(""));
+                            let t: String = t.chars().take(MAX_FIELD_CHARS).collect();
+                            let t = strip(&t);
+                            if t.is_empty() {
+                                continue;
+                            }
+                            FieldValue::Text(Rc::from(t))
+                        }
+                        Some("checkbox" | "radio") => FieldValue::Check(a.0[CHECKED] == Some("1")),
+                        _ => continue,
+                    };
+                    if pg.fields.len() >= MAX_PAGE_FIELDS {
+                        pg.annots_truncated = true;
+                        continue;
+                    }
+                    pg.fields.push(FieldBox { x0, y0, x1, y1, value });
+                }
                 Tag::Graphic(attrs) => {
                     if !have_page {
                         continue;
@@ -1437,6 +1573,9 @@ impl ParseState {
                         fonts: Vec::new(),
                         extra_glyphs: Vec::new(),
                         glyphs_truncated: glyphs && (content_truncated || a.0[GLYPHS_TRUNCATED] == Some("1")),
+                        links: Vec::new(),
+                        fields: Vec::new(),
+                        annots_truncated: a.0[ANNOTS_TRUNCATED] == Some("1"),
                         width: dim(WIDTH, 612.0),
                         height: dim(HEIGHT, 792.0),
                         lines: Vec::new(),
@@ -1490,6 +1629,11 @@ impl ParseState {
                     a.parse_into(attrs);
                     if [X_MIN, Y_MIN, X_MAX, Y_MAX].iter().any(|&k| a.0[k].is_none()) {
                         report.words_missing_coord += 1;
+                        continue;
+                    }
+                    // drawn by a form field's appearance: the field's record carries its value
+                    if a.0[WIDGET] == Some("1") {
+                        report.words_widget += 1;
                         continue;
                     }
                     let (Some(x0), Some(y0), Some(x1), Some(y1), Some(size), Some(base)) = (
@@ -1553,6 +1697,7 @@ impl ParseState {
                             Some("3") => 3,
                             _ => 0,
                         },
+                        link: None,
                     });
                     *glyph_target = glyphs;
                 }

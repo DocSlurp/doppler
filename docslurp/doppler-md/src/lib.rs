@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod annots;
 mod box_cells;
 mod entities;
 pub mod extract;
@@ -1136,6 +1137,9 @@ impl<'p> Converter<'p> {
                 self.report.math.push(stats);
             }
         }
+        // links and form fields (pdftotext -annots), before anything reads the words
+        annots::assign_links(&mut page);
+        annots::place_fields(&mut page);
         if page.lines.iter().any(|l| !l.words.is_empty()) {
             self.text_pages += 1;
         }
