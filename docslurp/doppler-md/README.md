@@ -189,6 +189,9 @@ byte-identical.
   a matching header or an explicit continuation note. Body text between parts prevents a join. HTML tables with explicit spans stay separate. The option is independent of
   `--page-markers` and cannot be combined with `--markers` or `--images-dir`. Convert
   complete documents to join across all their page boundaries.
+- **Tables.** `<!-- doppler:table method=ruled confidence=0.93 -->` before every table, and its
+  entry in the report's `tables`: see [Table method and
+  confidence](#multi-level-headers-split-columns-prose-columns-and-table-confidence).
 - **Paragraphs across pages.** `<!-- doppler:paragraph-continued -->` above a paragraph that
   goes on, in lowercase, from a last paragraph with no end of sentence. Join with a space, or
   without one after a hyphen.
@@ -551,6 +554,85 @@ field boxes, charts, org-chart boxes and photo labels stay as they were.
   `*caption*`. One that starts with a multi-level section number (`4.6.3.2`, `2.1.`) and opens
   body text is the next section's heading (`### 4.6.3.2 ...`); a caption such as
   `Table 4.6-2 ...` stays a caption.
+
+## Multi-level headers, split columns, prose columns and table confidence
+
+Five parameters (all on by default; `--params '{"name":0}'` restores the old output; with all
+five off and without `--markers` the output is byte-identical to 0.1.2):
+
+- `ruled_header_spans`: **multi-level headers in ruled tables.** When a rule under the header
+  runs under some header cells only (a rule under `Accidental Deaths` but not under `Year`), the
+  bands above it and the band under it are the header's levels. Each band is cut into the
+  table's columns: two columns are one cell unless a vertical rule crosses the band between them
+  (with no vertical rule in the header, unless no text bridges the gap: booktabs with
+  `\cmidrule`), and a cell goes on into the band below where no rule separates them and that
+  band has a cell over the same columns. Cells must be rectangles and a cell spanning anything
+  must hold text; otherwise the header is read as before.
+  - **Pipe tables have no spans, so the header is one compound row**: each column gets the text
+    of every header cell over it, top level first, joined by ` / `. An upper cell spanning
+    several columns is repeated over each: `Accidental Deaths / Incidence | Accidental Deaths /
+    Rate`. A cell spanning header rows counts once (`Sl. No.`).
+  - With `--html` the header is a `<thead>` of its levels with `colspan` and `rowspan`; the
+    body follows in `<tbody>`.
+  - A header word between two columns goes to the nearest column (it went to the last column).
+  - The header is never split from its body: a short ruled table (three bands and six rows at
+    most) whose first row holds no number, with a borderless table at least twice as long
+    right under it whose columns it overlaps in order, is that table's header. Header rows
+    without numbers are the stacked lines of one header row; a row of column numbers stays a
+    row.
+- `ruled_cell_lines`: the lines of a ruled cell are read one by one and joined as a paragraph's
+  are (a space between lines, a word broken by a hyphen made whole). They were read as one line,
+  which glued words at line ends (`Populationgrowth`, `Total2`) and could scramble the order of
+  a cell's lines.
+- `ruled_row_not_caption`: a band between two rules whose lines sit side by side on one
+  baseline (a row of cells written as separate lines) is a row, not a caption between two
+  tables; and lines of one band that each fill the same columns (half the table's, two at least)
+  are rows of their own rather than the lines of one row's cells (rules drawn under every other
+  row).
+- `numeric_column_split`: a column that holds two numbers in many rows (`2.3 · 10^19   1.4 ·
+  10^20` under one header spanning both) is two columns: the gutters missed the gap because a
+  value centred across both, or a header, crosses it. The column is split at the gap the rows
+  with two numbers share (`narrow_gutter` font sizes wide at least) when at least three rows,
+  and a third of the rows with a number there, have two, and at most a quarter of those (or
+  one) cross the gap; at most 16 splits a table. A number in scientific notation (`3.3 · 10^18`)
+  stays whole, in the column of its middle; a bracketed citation after a name in the same cell
+  (`Deep-Att + PosUnk Ensemble [39]`) stays in the name's cell.
+- `prose_column_guard`: **columns of running text are not a table.** A borderless table whose
+  columns all hold prose (a newspaper's narrow columns, read line by line across the gutter) is
+  rejected: at least three rows, no column of numbers, every column three cells or more with a
+  median of four words or more (of two columns, one may be a caption beside the text, one or
+  two cells), a first column that is not labels ending in a colon, and text running on from row
+  to row (a sixth of the cells end in a hyphen broken word, or seven in ten end without sentence
+  punctuation and three in ten start in lower case). Its lines are read column by column, top
+  to bottom, in the table's place: a column's lines join as a paragraph's (hyphenated words made
+  whole), and a paragraph ends at a row where the column is empty or where an indented line
+  follows an end of sentence. Key/value tables, numbered and bulleted lists and tables of short
+  cells are unaffected.
+
+**Table method and confidence** (`--markers`). Each table written gets
+`<!-- doppler:table method=M confidence=C -->` right before it, after any
+`table-continued` marker, and the report's `tables` lists it:
+`{"page", "index", "method", "rows", "columns", "bbox", "confidence", "grid_support",
+"column_alignment", "fill_ratio", "row_consistency"}`. `method` is `ruled` (from drawn rules:
+a ruled grid, booktabs rules or cell boxes) or `whitespace` (from the gaps between words; a ruled
+header joined to a borderless body is `whitespace`). `confidence` (two decimals) is the mean of
+four components in [0, 1]:
+
+| component | |
+|---|---|
+| `grid_support` | ruled: half the share of its top and bottom edges drawn as rules, half the share of its inner column boundaries backed by vertical rules over half its height (without vertical rules, the gutter clearance below); whitespace: the share of (line, gutter) pairs no word crosses, times 0.5 plus half the gutters' median width over a font size (at most 1) |
+| `column_alignment` | per column, the share of its cells (one per line) whose left edge, right edge or centre (the best of the three) lies within a point and a quarter font size of the column's median; the mean over columns weighted by their cells |
+| `fill_ratio` | filled cells over rows times columns |
+| `row_consistency` | rows (past a header row) whose filled cells number the median count, give or take one |
+
+Route tables under a threshold of your choosing (0.6, say) to a vision model; the score is a
+heuristic over the layout, not a calibrated probability. A table of more than 100,000 words, or
+a page whose tables visit more than a million words and rules in all, gets
+`confidence=` (empty) and `"confidence": null`, never a partial score. Tables inside a rotated
+region are written inside it and get no marker. The page facts carry the router's view of the
+same thing before any layout (`tableLayout.tables`, see
+[page-facts README](../page-facts/README.md#math-and-table-encodings-mathtables)). Without
+`--markers` the Markdown and the report are unchanged.
 
 ## Streaming
 

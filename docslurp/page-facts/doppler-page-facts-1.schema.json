@@ -342,9 +342,26 @@
           "properties": { "readableGlyphs": { "$ref": "#/$defs/count" }, "unreadableGlyphs": { "$ref": "#/$defs/count" }, "stackedRegions": { "$ref": "#/$defs/count" }, "fractionBars": { "$ref": "#/$defs/count" }, "matrixRegions": { "$ref": "#/$defs/count" } }
         },
         "tableLayout": {
-          "description": "full: ruledGrids (grids with rows of words in cells and column lines), whitespaceTables, shadedRowTables, rasterTableLike, outlinedTextGrids, mathGrids (grids and tables whose words are mostly math-font words, plus matrixRegions). Added within /1.",
+          "description": "full: ruledGrids (grids with rows of words in cells and column lines), whitespaceTables, shadedRowTables, rasterTableLike, outlinedTextGrids, mathGrids (grids and tables whose words are mostly math-font words, plus matrixRegions), and tables (each listed table with its method and confidence). Added within /1.",
           "type": "object",
-          "properties": { "ruledGrids": { "$ref": "#/$defs/count" }, "whitespaceTables": { "$ref": "#/$defs/count" }, "shadedRowTables": { "$ref": "#/$defs/count" }, "rasterTableLike": { "$ref": "#/$defs/count" }, "outlinedTextGrids": { "$ref": "#/$defs/count" }, "mathGrids": { "$ref": "#/$defs/count" } }
+          "properties": { "ruledGrids": { "$ref": "#/$defs/count" }, "whitespaceTables": { "$ref": "#/$defs/count" }, "shadedRowTables": { "$ref": "#/$defs/count" }, "rasterTableLike": { "$ref": "#/$defs/count" }, "outlinedTextGrids": { "$ref": "#/$defs/count" }, "mathGrids": { "$ref": "#/$defs/count" },
+            "tables": {
+              "description": "full: the ruled grids, rule tables and whitespace tables counted above, top to bottom, at most 64, each with how it was found (method), its kind, box, rows, columns and a confidence in [0, 1] (README, Table confidence). Optional: absent from earlier builds. Added within /1.",
+              "type": "array", "maxItems": 64,
+              "items": {
+                "type": "object",
+                "required": ["method", "kind", "bbox", "rows", "columns", "confidence"],
+                "properties": {
+                  "method": { "enum": ["ruled", "whitespace"] },
+                  "kind": { "enum": ["grid", "rules", "whitespace"] },
+                  "bbox": { "$ref": "#/$defs/box" },
+                  "rows": { "$ref": "#/$defs/count" },
+                  "columns": { "$ref": "#/$defs/count" },
+                  "confidence": { "$ref": "#/$defs/ratio" }
+                }
+              }
+            },
+            "tablesTruncated": { "type": "boolean", "description": "full: more than 64 tables, or their statistics ran out of their work budget (some confidences are low for want of work). Optional; added within /1." } }
         },
         "mathFlags": { "type": "array", "items": { "$ref": "#/$defs/mathFlag" }, "uniqueItems": true, "maxItems": 32, "description": "full: mathBits as names, in bit order" },
         "tableFlags": { "type": "array", "items": { "$ref": "#/$defs/tableFlag" }, "uniqueItems": true, "maxItems": 32, "description": "full: tableBits as names, in bit order" },

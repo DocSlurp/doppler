@@ -2622,13 +2622,33 @@ fn ruled_header(
         let hi = hs.partition_point(|r| r.2 <= y + 1.5).max(lo);
         budget.scan(hi - lo).then(|| hs[lo..hi].iter().any(|r| r.0 <= a + 1.0 && r.1 >= b - 1.0))
     };
+    // the share of [x0, x1] the strokes at y cover together (rules drawn cell by cell leave small
+    // gaps at the crossings): a rule across the table covers 95% of it
+    let across = |y: f64, budget: &mut Budget| -> Option<bool> {
+        let lo = hs.partition_point(|r| r.2 < y - 1.5);
+        let hi = hs.partition_point(|r| r.2 <= y + 1.5).max(lo);
+        if !budget.scan(hi - lo) {
+            return None;
+        }
+        let mut iv: Vec<(f64, f64)> =
+            hs[lo..hi].iter().map(|r| (pmax(r.0, x0), pmin(r.1, x1))).filter(|r| r.1 > r.0).collect();
+        iv.sort_by(|a, b| fcmp(a.0, b.0));
+        let (mut covered, mut end) = (0.0, x0);
+        for (a, b) in iv {
+            if b > end {
+                covered += b - pmax(a, end);
+                end = b;
+            }
+        }
+        Some(covered >= 0.95 * (x1 - x0))
+    };
     let mut depth = 0;
     for k in 1..=MAX_HEAD_LEVELS.min(nb - 1) {
-        if !covers(ys[k], x0 + 2.0, x1 - 2.0, budget)? {
+        if !across(ys[k], budget)? {
             depth = k + 1;
         }
     }
-    if depth == 0 || depth >= nb || !covers(ys[depth], x0 + 2.0, x1 - 2.0, budget)? {
+    if depth == 0 || depth >= nb || !across(ys[depth], budget)? {
         return Some(None);
     }
     // each row in the first band that holds it, as the band reading places it
@@ -2672,11 +2692,11 @@ fn ruled_header(
                 }
                 inner[from..to].iter().any(|&(_, ya, yb)| ya <= mid + 1.0 && yb >= mid - 1.0)
             } else {
-                // no vertical rule: a cell of this band whose text bridges the gap spans it
-                !rows
-                    .iter()
-                    .filter(|r| band_of(r) == Some(k))
-                    .any(|r| r.cells.iter().any(|cell| cell.x0 < pmin(a, b) - 1.0 && cell.x1 > pmax(a, b) + 1.0))
+                // no vertical rule: a word of this band across the middle of the gap (a cell
+                // spanning it; words that merely sit either side of it, as the columns' own
+                // headers do, do not)
+                let m = (a + b) / 2.0;
+                !rows.iter().filter(|r| band_of(r) == Some(k)).any(|r| r.all_words().any(|w| w.x0 < m && w.x1 > m))
             };
             if !separated {
                 join(&mut parent, li * nc + c, li * nc + c + 1);
@@ -2751,6 +2771,17 @@ fn ruled_header(
         }
     }
     if rect.iter().any(|(r, &(l0, c0, l1, c1, _))| (l1 > l0 || c1 > c0) && text.get(r).is_none_or(|t| t.is_empty())) {
+        return Some(None);
+    }
+    // a header holds labels, years and column numbers, not data: a value with a decimal point or
+    // separator, or of five digits or more, means the bands reach into the body
+    let data = |t: &str| {
+        t.split_whitespace().any(|w| {
+            let digits = w.bytes().filter(|b| b.is_ascii_digit()).count();
+            digits >= 5 || (digits >= 1 && numeric(w) && w.bytes().any(|b| b == b'.' || b == b','))
+        })
+    };
+    if text.values().any(|t| data(t)) {
         return Some(None);
     }
     let mut head: Vec<Vec<HeadCell>> = vec![Vec::new(); nl];
@@ -3061,7 +3092,11 @@ pub fn ruled_tables(
         let gaps: Vec<f64> = ys.windows(2).map(|w| w[1] - w[0]).collect();
         let limit = if gaps.is_empty() { 0.0 } else { p.rule_split * median(gaps.clone()) };
         // charges the vertical rules and the lines it visits; None once the budget runs out
-        let caption_band = |a: f64, b: f64, budget: &mut Budget| -> Option<bool> {
+        // (`headed`: a band above, among the group's top two, was a header row of side-by-side
+        // lines: then a band of side-by-side lines further down is a row of that table too)
+        // (returns whether the band is a caption, and whether it is a row of side-by-side lines
+        // read as a row by this rule)
+        let caption_band = |k: usize, headed: bool, a: f64, b: f64, budget: &mut Budget| -> Option<(bool, bool)> {
             // a band of single-cell text that no vertical rule crosses separates two ruled tables
             let lo = v.partition_point(|r| r.0 < g.x0 - 2.0);
             let near = &v[lo..v[lo..].partition_point(|r| r.0 <= g.x1 + 2.0) + lo];
@@ -3072,7 +3107,7 @@ pub fn ruled_tables(
                 return None;
             }
             if crossing.is_some() {
-                return Some(false);
+                return Some((false, false));
             }
             if v.is_empty() {
                 // horizontal rules only: a caption line ("Table 3 ...") between two rules starts
@@ -3080,7 +3115,7 @@ pub fn ruled_tables(
                 let lo = by_mid.partition_point(|&(m, _)| m <= a);
                 let hi = by_mid.partition_point(|&(m, _)| m < b).max(lo);
                 if hi - lo > 400 || !budget.spend(hi - lo) {
-                    return Some(false);
+                    return Some((false, false));
                 }
                 // the caption stands alone across the band: no other line of the band shares its
                 // baseline (prose beside a table's cells that mentions "Table 6" is not one)
@@ -3088,19 +3123,25 @@ pub fn ruled_tables(
                     let mx = (lines[i].x0 + lines[i].x1) / 2.0;
                     g.x0 - 2.0 <= mx && mx <= g.x1 + 2.0
                 };
-                return Some(by_mid[lo..hi].iter().any(|&(_, i)| {
-                    inside(i)
-                        && caption_line(lines[i].text())
-                        && !by_mid[lo..hi].iter().any(|&(_, j)| {
-                            j != i
-                                && inside(j)
-                                && (lines[j].base() - lines[i].base()).abs() <= 0.5 * pmax(lines[i].size(), 1.0)
-                        })
-                }));
+                return Some((
+                    by_mid[lo..hi].iter().any(|&(_, i)| {
+                        inside(i)
+                            && caption_line(lines[i].text())
+                            && !by_mid[lo..hi].iter().any(|&(_, j)| {
+                                j != i
+                                    && inside(j)
+                                    && (lines[j].base() - lines[i].base()).abs() <= 0.5 * pmax(lines[i].size(), 1.0)
+                            })
+                    }),
+                    false,
+                ));
             }
             let mut any = false;
-            // (base, size) of the band's lines: lines side by side on one baseline are the cells
-            // of a row (a row of column numbers under a header), not a caption
+            // (base, size) of the band's lines: in the top two bands of the group, lines without
+            // a digit side by side on one baseline are the cells of a header row (`BLEU` beside
+            // `Training Cost`), not a caption
+            let header_band = p.ruled_row_not_caption && (k <= 1 || headed);
+            let mut digits = false;
             let mut bases: Vec<(f64, f64)> = Vec::new();
             // the result does not depend on the order lines are visited in
             let lo = by_mid.partition_point(|&(m, _)| m <= a);
@@ -3114,18 +3155,21 @@ pub fn ruled_tables(
                 if a < my && my < b && g.x0 - 2.0 <= mx && mx <= g.x1 + 2.0 {
                     any = true;
                     if segment_count(l, p) != 1 {
-                        return Some(false);
+                        return Some((false, false));
                     }
-                    bases.push((l.base(), l.size()));
+                    if header_band {
+                        bases.push((l.base(), l.size()));
+                        digits |= l.words.iter().any(|w| w.text.bytes().any(|b| b.is_ascii_digit()));
+                    }
                 }
             }
-            if p.ruled_row_not_caption && bases.len() >= 2 {
+            if (headed || !digits) && bases.len() >= 2 {
                 bases.sort_by(|x, y| fcmp(x.0, y.0));
                 if bases.windows(2).any(|w| w[1].0 - w[0].0 <= 0.5 * pmax(w[0].1, 1.0)) {
-                    return Some(false);
+                    return Some((false, true));
                 }
             }
-            Some(any)
+            Some((any, false))
         };
         // each band's reading, once per group (one row whose first cell wraps; its rows of
         // cells), charged by the lines it visits
@@ -3154,6 +3198,7 @@ pub fn ruled_tables(
             && ys.iter().all(|&y| full_rule(y))
             && bands.iter().all(|b| b.1 == 1);
         let mut cur: Vec<f64> = ys.first().copied().into_iter().collect();
+        let mut headed = false;
         for (k, w) in ys.windows(2).enumerate() {
             let (a, b) = (w[0], w[1]);
             // (a booktabs body between a middle and a bottom rule that both span the table is
@@ -3170,9 +3215,11 @@ pub fn ruled_tables(
             if !budget.spend(0) {
                 return None;
             }
-            if jump || caption_band(a, b, budget)? {
+            let (caption, row) = caption_band(k, headed, a, b, budget)?;
+            if jump || caption {
                 split.push(Group { x0: g.x0, x1: g.x1, ys: std::mem::take(&mut cur) });
             }
+            headed |= row && !jump;
             cur.push(b);
         }
         if !cur.is_empty() {
@@ -3370,7 +3417,19 @@ pub fn ruled_tables(
             let tail: Vec<(f64, f64)> =
                 rows.iter().filter(|r| r.base > ys[ys.len() - 1] + 1.0).map(|r| (r.base - 0.5, r.base + 0.5)).collect();
             let spans: Vec<(f64, f64)> = head.chain(bands.iter().copied()).chain(tail).collect();
-            let lookup = ColumnLookup::new(&cols);
+            // bands past the first holding two rows or more
+            let stacked_bands = if p.ruled_row_not_caption && !extended {
+                if !budget.scan(rows.len().saturating_mul(bands.len())) {
+                    return None;
+                }
+                bands
+                    .iter()
+                    .skip(1)
+                    .filter(|&&(a, b)| rows.iter().filter(|r| a - 1.0 <= r.base && r.base <= b + 1.0).count() >= 2)
+                    .count()
+            } else {
+                0
+            };
             for (a, b) in spans {
                 // every row is tested for every band, and each word is placed by a scan of the
                 // columns
@@ -3409,11 +3468,7 @@ pub fn ruled_tables(
                                     .iter()
                                     .position(|&(ca, cb)| quarter > 1.0 && pmin(w.x1, cb) - pmax(w.x0, ca) >= quarter)
                                     .or_else(|| cols.iter().position(|&(ca, cb)| ca - 1.0 <= mid && mid <= cb + 1.0))
-                                    // between two columns (a header word over a gutter): the
-                                    // nearest column, not the last
-                                    .unwrap_or_else(|| {
-                                        if p.ruled_header_spans { lookup.column(mid) } else { cols.len() - 1 }
-                                    });
+                                    .unwrap_or(cols.len() - 1);
                                 cells[k].push(w.clone());
                             }
                         }
@@ -3439,11 +3494,14 @@ pub fn ruled_tables(
                     split_rows.push(parts);
                 }
                 // Lines of a band that each fill the same columns (at least two, and half the
-                // table's) are rows of their own that a rule was not drawn between, not the
-                // lines of one row's cells
+                // table's) are rows a rule was not drawn between (rules under every other row),
+                // not the lines of one row's cells: below the first band, or in it too when two
+                // later bands hold several rows (a header's lines may fill every column)
                 let filled = |r: &Vec<String>| r.iter().map(|c| !c.is_empty()).collect::<Vec<bool>>();
+                let below_first = bands.first().is_some_and(|&first| (a, b) != first && a >= first.1 - 1.0);
                 let full_rows = !extended
                     && p.ruled_row_not_caption
+                    && (below_first || stacked_bands >= 2)
                     && split_rows.len() >= 2
                     && split_rows.iter().all(|r| filled(r) == filled(&split_rows[0]))
                     && filled(&split_rows[0]).iter().filter(|&&f| f).count() >= 2.max(cols.len().div_ceil(2));
