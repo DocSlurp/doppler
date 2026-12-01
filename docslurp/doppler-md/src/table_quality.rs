@@ -235,10 +235,13 @@ fn rule_support(rules: &[Rule], cols: &[(f64, f64)], bbox: (f64, f64, f64, f64))
         if rh > rw && r.x0 > x0 + 2.0 && r.x1 < x1 - 2.0 && r.y1 > y0 && r.y0 < y1 {
             any_v = true;
             let x = (r.x0 + r.x1) / 2.0;
-            for (k, &(a, b)) in bounds.iter().enumerate() {
-                if x >= a - 2.0 && x <= b + 2.0 {
-                    covered[k] += pmin(r.y1, y1) - pmax(r.y0, y0);
+            // the boundaries are ordered: the ones within 2 points of x, by binary search
+            let from = bounds.partition_point(|&(_, b)| b + 2.0 < x);
+            for k in from..bounds.len() {
+                if bounds[k].0 - 2.0 > x {
+                    break;
                 }
+                covered[k] += pmin(r.y1, y1) - pmax(r.y0, y0);
             }
         }
     }

@@ -2701,6 +2701,13 @@ fn ruled_header(
     };
     for (li, &k) in levels.iter().enumerate() {
         let mid = (ys[k] + ys[k + 1]) / 2.0;
+        // without vertical rules each gutter looks at the band's words
+        if !header_v {
+            let level_words: usize = rows.iter().filter(|r| band_of(r) == Some(k)).map(|r| r.all_words().count()).sum();
+            if !budget.spend(level_words.saturating_mul(nc)) {
+                return None;
+            }
+        }
         for c in 0..nc - 1 {
             let (a, b) = (cols[c].1, cols[c + 1].0);
             let separated = if header_v {
