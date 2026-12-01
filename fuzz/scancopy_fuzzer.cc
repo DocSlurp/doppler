@@ -1,0 +1,111 @@
+//========================================================================
+//
+// scancopy_fuzzer.cc
+//
+// DocSlurp: libFuzzer harness for pdfregions (utils/pdfregions.cc) and the scan-copy
+// allow-list (poppler/ScanCopyAudit.cc). For each of the first four pages it sends one copy
+// job per image XObject the page's resources name (at most four), which runs the page audit
+// and, when the page passes, the copy itself (JPEG cleaning, JPX and JBIG2 headers, sample
+// decoding). The input's last byte adds a 36 dpi raster job and two SVG jobs of the page (the
+// shared SVG pass). Records go to /dev/null.
+//
+// This file is licensed under the GPLv2 or later
+//
+// Copyright (C) 2026 DocSlurp
+//
+//========================================================================
+
+#define main doppler_pdfregions_main
+#include "pdfregions.cc"
+#undef main
+
+#include "fuzz_common.h"
+
+extern "C" int LLVMFuzzerInitialize(int * /*argc*/, char ***argv)
+{
+    doppler_fuzz::initOnce((*argv)[0]);
+    // records are written to fd 1
+    const int fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (fd < 0 || dup2(fd, 1) < 0) {
+        abort();
+    }
+    close(fd);
+    // as pdfregions' main: SVG jobs of a page share one pass only when memory can be measured
+    statmFd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+    if (residentKiB() <= 0) {
+        svgTogether = false;
+    }
+    return 0;
+}
+
+// The image XObjects a page's own resources name (not those of its forms).
+static std::vector<Ref> pageImages(Page *page, size_t max)
+{
+    std::vector<Ref> refs;
+    Dict *res = page ? page->getResourceDict() : nullptr;
+    if (!res) {
+        return refs;
+    }
+    Object xobjects = res->lookup("XObject");
+    if (!xobjects.isDict()) {
+        return refs;
+    }
+    Dict *dict = xobjects.getDict();
+    for (int i = 0; i < dict->getLength() && refs.size() < max; ++i) {
+        const Object &entry = dict->getValNF(i);
+        if (entry.isRef()) {
+            refs.push_back(entry.getRef());
+        }
+    }
+    return refs;
+}
+
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+    const unsigned bits = doppler_fuzz::optionBits(data, size);
+    doppler_fuzz::Input in;
+    if (!doppler_fuzz::open(data, size, &in)) {
+        return 0;
+    }
+    PDFDoc *doc = in.doc.get();
+    outputBytes = 0;
+    maxOutputBytes = 1ULL << 40;
+    outputFailed = false;
+    noImages = false;
+
+    // smaller than pdfregions' defaults: a unit stays fast and the limit branches are reached
+    constexpr long long maxPixels = 1 << 20;
+    constexpr size_t maxSvgBytes = 4 << 20;
+    constexpr size_t maxCopyBytes = 8 << 20;
+    constexpr long long maxCopyPixels = 1 << 22;
+
+    std::vector<Job> jobs;
+    const int last = std::min(doc->getNumPages(), doppler_fuzz::maxPages);
+    for (int page = 1; page <= last; ++page) {
+        int n = 0;
+        for (const Ref ref : pageImages(doc->getPage(page), 4)) {
+            jobs.push_back(Job { "p" + std::to_string(page) + "." + std::to_string(++n), page, 0, 0, 1, 1, Mode::Copy, 0, ref });
+        }
+        const double w = doc->getPageMediaWidth(page), h = doc->getPageMediaHeight(page);
+        if ((bits & 1) && std::isfinite(w) && std::isfinite(h)) {
+            jobs.push_back(Job { "p" + std::to_string(page) + ".g1", page, 0, 0, std::min(w, 2000.0), std::min(h, 2000.0), Mode::Raster, 36, Ref::INVALID() });
+        }
+        if ((bits & 2) && std::isfinite(w) && std::isfinite(h)) {
+            jobs.push_back(Job { "p" + std::to_string(page) + ".g2", page, 0, 0, std::min(w, 2000.0) / 2, std::min(h, 2000.0), Mode::Svg, 0, Ref::INVALID() });
+            jobs.push_back(Job { "p" + std::to_string(page) + ".g3", page, std::min(w, 2000.0) / 2, 0, std::min(w, 2000.0), std::min(h, 2000.0), Mode::Svg, 0, Ref::INVALID() });
+        }
+    }
+    if (jobs.empty()) {
+        return 0;
+    }
+    Renderer renderer(doc, maxPixels, maxSvgBytes, maxCopyBytes, maxCopyPixels);
+    for (size_t first = 0; first < jobs.size() && !outputFailed;) {
+        size_t end = first + 1;
+        while (end < jobs.size() && jobs[end].page == jobs[first].page) {
+            ++end;
+        }
+        renderer.renderPage(jobs, first, end);
+        first = end;
+    }
+    return 0;
+}

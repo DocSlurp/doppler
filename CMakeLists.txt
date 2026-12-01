@@ -99,6 +99,24 @@ else()
 endif()
 option(EXTRA_WARN "Enable extra compile warnings" OFF)
 
+# DocSlurp: libFuzzer harnesses for the fork's own code (fuzz/, see fuzz/README.md). Off by
+# default; when on, everything is compiled with the sanitizers below (clang).
+option(DOPPLER_FUZZ "Build the DocSlurp libFuzzer harnesses in fuzz/ (clang)." OFF)
+set(DOPPLER_FUZZ_SANITIZERS "address,undefined" CACHE STRING "With DOPPLER_FUZZ: -fsanitize= list added to every target (empty when CFLAGS already carry them, as under ClusterFuzzLite)")
+set(DOPPLER_FUZZ_ENGINE "-fsanitize=fuzzer" CACHE STRING "With DOPPLER_FUZZ: link flags of the fuzzing engine ($LIB_FUZZING_ENGINE), or 'standalone' for a plain main() that replays files")
+if(DOPPLER_FUZZ)
+  if(NOT ENABLE_UTILS)
+    message(FATAL_ERROR "DOPPLER_FUZZ needs ENABLE_UTILS")
+  endif()
+  if(DOPPLER_FUZZ_SANITIZERS)
+    add_compile_options(-fsanitize=${DOPPLER_FUZZ_SANITIZERS} -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=${DOPPLER_FUZZ_SANITIZERS})
+  endif()
+  if(NOT DOPPLER_FUZZ_ENGINE STREQUAL "standalone" AND DOPPLER_FUZZ_ENGINE MATCHES "-fsanitize=fuzzer")
+    add_compile_options(-fsanitize=fuzzer-no-link)
+  endif()
+endif()
+
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 
 set(TESTDATADIR "${CMAKE_SOURCE_DIR}/../test" CACHE STRING "Specify test data dir.")
@@ -879,6 +897,9 @@ if(ENABLE_CPP)
 endif()
 if(ENABLE_UTILS)
   add_subdirectory(test/docslurp)
+endif()
+if(DOPPLER_FUZZ)
+  add_subdirectory(fuzz)
 endif()
 
 # Install .pc files for packagers
