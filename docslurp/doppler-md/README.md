@@ -566,8 +566,12 @@ five off and without `--markers` the output is byte-identical to 0.1.2):
   table's columns: two columns are one cell unless a vertical rule crosses the band between them
   (with no vertical rule in the header, unless no text bridges the gap: booktabs with
   `\cmidrule`), and a cell goes on into the band below where no rule separates them and that
-  band has a cell over the same columns. Cells must be rectangles and a cell spanning anything
-  must hold text; otherwise the header is read as before.
+  band has a cell over the same columns. A cell must span columns (a header of stacked lines
+  only is read as before), cells must be rectangles, a cell spanning anything must hold text, the
+  rule closing the header must cover 95% of the table's width, and no header cell may hold a
+  value (a number with a decimal point or separator, or of five digits): otherwise the header is
+  read as before. Without vertical rules, a cell spans a gutter when one of its words crosses the
+  gutter's middle.
   - **Pipe tables have no spans, so the header is one compound row**: each column gets the text
     of every header cell over it, top level first, joined by ` / `. An upper cell spanning
     several columns is repeated over each: `Accidental Deaths / Incidence | Accidental Deaths /
@@ -577,18 +581,18 @@ five off and without `--markers` the output is byte-identical to 0.1.2):
   - A header word between two columns goes to the nearest column (it went to the last column).
   - The header is never split from its body: a short ruled table (three bands and six rows at
     most) whose first row holds no number, with a borderless table at least twice as long
-    right under it whose columns it overlaps in order, is that table's header. Header rows
-    without numbers are the stacked lines of one header row; a row of column numbers stays a
-    row.
+    right under it whose columns it overlaps in order (none over several), is that table's
+    header: its rows go on top of the body's.
 - `ruled_cell_lines`: the lines of a ruled cell are read one by one and joined as a paragraph's
   are (a space between lines, a word broken by a hyphen made whole). They were read as one line,
   which glued words at line ends (`Populationgrowth`, `Total2`) and could scramble the order of
   a cell's lines.
-- `ruled_row_not_caption`: a band between two rules whose lines sit side by side on one
-  baseline (a row of cells written as separate lines) is a row, not a caption between two
-  tables; and lines of one band that each fill the same columns (half the table's, two at least)
-  are rows of their own rather than the lines of one row's cells (rules drawn under every other
-  row).
+- `ruled_row_not_caption`: in a group of three rules or more, a top band (one of the first
+  two) whose lines sit side by side on one baseline and hold no digit is a header row, not a
+  caption between two tables; after such a header row, any band of side-by-side lines is a row
+  too. Lines of one band that each fill the same columns (half the table's, two at least) are
+  rows of their own rather than the lines of one row's cells (rules drawn under every other
+  row): below the first band, or in it too when two later bands hold several rows.
 - `numeric_column_split`: a column that holds two numbers in many rows (`2.3 · 10^19   1.4 ·
   10^20` under one header spanning both) is two columns: the gutters missed the gap because a
   value centred across both, or a header, crosses it. The column is split at the gap the rows

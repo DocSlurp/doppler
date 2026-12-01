@@ -2695,8 +2695,14 @@ fn ruled_header(
                 // no vertical rule: a word of this band across the middle of the gap (a cell
                 // spanning it; words that merely sit either side of it, as the columns' own
                 // headers do, do not)
+                // middle; or a rule under the band, not across the table, under both columns
+                // (booktabs `\\cmidrule` under a spanning cell)
                 let m = (a + b) / 2.0;
-                !rows.iter().filter(|r| band_of(r) == Some(k)).any(|r| r.all_words().any(|w| w.x0 < m && w.x1 > m))
+                let (ma, mb) = ((cols[c].0 + cols[c].1) / 2.0, (cols[c + 1].0 + cols[c + 1].1) / 2.0);
+                let crossed =
+                    rows.iter().filter(|r| band_of(r) == Some(k)).any(|r| r.all_words().any(|w| w.x0 < m && w.x1 > m));
+                let underlined = !across(ys[k + 1], budget)? && covers(ys[k + 1], ma, mb, budget)?;
+                !(crossed || underlined)
             };
             if !separated {
                 join(&mut parent, li * nc + c, li * nc + c + 1);
@@ -2747,8 +2753,8 @@ fn ruled_header(
     if rect.values().any(|&(l0, c0, l1, c1, n)| (l1 - l0 + 1) * (c1 - c0 + 1) != n) {
         return Some(None);
     }
-    // nothing spans: an ordinary header, read as before
-    if rect.values().all(|&(l0, c0, l1, c1, _)| l0 == l1 && c0 == c1) {
+    // no cell spans columns: an ordinary header (perhaps stacked lines), read as before
+    if rect.values().all(|&(_, c0, _, c1, _)| c0 == c1) {
         return Some(None);
     }
     // (checked once the text is known, below: a cell without text spans nothing; open space
@@ -3140,7 +3146,8 @@ pub fn ruled_tables(
             // (base, size) of the band's lines: in the top two bands of the group, lines without
             // a digit side by side on one baseline are the cells of a header row (`BLEU` beside
             // `Training Cost`), not a caption
-            let header_band = p.ruled_row_not_caption && (k <= 1 || headed);
+            // (a group of two rules is one band: a box, never a header row and its table)
+            let header_band = p.ruled_row_not_caption && ys.len() >= 3 && (k <= 1 || headed);
             let mut digits = false;
             let mut bases: Vec<(f64, f64)> = Vec::new();
             // the result does not depend on the order lines are visited in

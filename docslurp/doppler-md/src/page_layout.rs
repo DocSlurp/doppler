@@ -892,9 +892,9 @@ fn table_title(it: &Paragraph, tab: &PlacedTable, p: &Params) -> bool {
 /// A header drawn between rules (a short ruled table whose first row holds no number,
 /// [`Table::band_header`]) whose body was read from its gutters as a table of its own right
 /// under the lower rule, at least twice as long: one table. Each header column goes to the body
-/// column it overlaps most (in order, no two to one column). Header rows without numbers are
-/// the stacked lines of one header row and join column by column; otherwise the header's rows
-/// stay rows (a row of column numbers under the header).
+/// column it overlaps most (in order, no two to one column, none over several); the header's
+/// rows go on top of the body's, its first rows joined when the later ones are its stacked lines
+/// (no digit, only columns the first fills).
 fn join_band_headers(blocks: &mut Vec<Block>, body: f64) {
     let mut i = 0;
     while i + 1 < blocks.len() {
@@ -936,13 +936,19 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
     let mut map: Vec<usize> = Vec::with_capacity(ha.cols.len());
     for &(c0, c1) in &ha.cols {
         let (lo, hi) = (c0 - 2.0, c1 + 2.0);
-        let best = tb
+        let overlaps: Vec<(usize, f64)> = tb
             .cols
             .iter()
             .enumerate()
             .map(|(k, &(d0, d1))| (k, d1.min(hi) - d0.max(lo)))
             .filter(|&(_, o)| o > 0.0)
-            .max_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal))?;
+            .collect();
+        // a header column over several body columns (its cells spanning them) cannot be placed
+        let wide = overlaps.iter().filter(|&&(k, o)| o > 0.5 * (tb.cols[k].1 - tb.cols[k].0).max(1.0)).count();
+        if wide > 1 {
+            return None;
+        }
+        let best = overlaps.into_iter().max_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal))?;
         if map.last().is_some_and(|&m| m >= best.0) {
             return None;
         }
@@ -955,10 +961,22 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
         }
         out
     };
-    let mut rows = Vec::with_capacity(tb.rows.len() + ha.rows.len());
-    if ha.rows.iter().flatten().all(|c| !c.bytes().any(|b| b.is_ascii_digit())) {
+    let mut rows: Vec<Vec<String>> = Vec::with_capacity(tb.rows.len() + ha.rows.len());
+    // header rows without digits that fill only columns the first one fills are its stacked
+    // lines (`Total` / `Internal` / `Debt`): they join it column by column
+    let filled = |r: &Vec<String>| r.iter().map(|c| !c.is_empty()).collect::<Vec<bool>>();
+    let first = filled(&ha.rows[0]);
+    let stacked = ha
+        .rows
+        .iter()
+        .take_while(|r| {
+            !r.iter().any(|c| c.bytes().any(|b| b.is_ascii_digit()))
+                && filled(r).iter().zip(&first).all(|(&f, &g)| !f || g)
+        })
+        .count();
+    if stacked >= 2 {
         let mut header = vec![String::new(); tb.cols.len()];
-        for row in &ha.rows {
+        for row in &ha.rows[..stacked] {
             for (k, cell) in spread(row).into_iter().enumerate() {
                 if !cell.is_empty() {
                     if !header[k].is_empty() {
@@ -969,6 +987,7 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
             }
         }
         rows.push(header);
+        rows.extend(ha.rows[stacked..].iter().map(spread));
     } else {
         rows.extend(ha.rows.iter().map(spread));
     }
