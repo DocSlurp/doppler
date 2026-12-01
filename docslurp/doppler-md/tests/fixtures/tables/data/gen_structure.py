@@ -42,8 +42,9 @@ class Page:
         pages = p.reserve()
         f1 = p.add('<</Type/Font/Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>')
         f2 = p.add('<</Type/Font/Subtype/Type1/BaseFont/Courier-Bold/Encoding/WinAnsiEncoding>>')
+        f3 = p.add('<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>')
         content = p.stream('\n'.join(self.ops))
-        page = p.add('<</Type/Page/Parent %d 0 R/MediaBox[0 0 612 792]/Contents %d 0 R/Resources<</Font<</F1 %d 0 R/F2 %d 0 R>>>>>>' % (pages, content, f1, f2))
+        page = p.add('<</Type/Page/Parent %d 0 R/MediaBox[0 0 612 792]/Contents %d 0 R/Resources<</Font<</F1 %d 0 R/F2 %d 0 R/F3 %d 0 R>>>>>>' % (pages, content, f1, f2, f3))
         p.set(pages, '<</Type/Pages/Kids[%d 0 R]/Count 1>>' % page)
         p.set(cat, '<</Type/Catalog/Pages %d 0 R>>' % pages)
         p.write(path, cat)
@@ -185,25 +186,24 @@ def scicols(path):
 
 
 def newspaper(path):
-    """Two narrow columns of running text with hyphenated line ends and a gutter of 1.1 font
-    sizes, each row written as one string: pdftotext reads each pair of lines across the gutter
-    as one line."""
-    left = ['Today you are reading the last print', 'edition of the morning paper. With', 'it ends a long chapter of local', 'press history. For twenty-six years',
-            'this paper has given you something', 'to talk about on the way to work.', 'Even though many readers have long', 'used our app and website on the go,',
-            'more than a million people still', 'reach into the blue box every morn-', 'ing. Thank you for your loyalty and', 'for every letter you sent us over',
-            'the years. Our thanks also go to the', 'advertisers who made the paper pos-', 'sible from its very first edition.']
-    right = ['and distribution of our free paper', 'has become too expensive to carry', 'on. That is why we are now putting', 'everything into our digital offer,',
-             'which is visited more than four mil-', 'lion times a day across the coun-', 'try, most often through the app. It', 'makes the paper by far the strong-',
-             'est digital news brand in every re-', 'gion. At the start of this success', 'story stood our unique newspaper.', 'In this edition we look back at the',
-             'media revolution it started once', 'more. Enjoy the look into the past,', 'and see you soon on the app.']
+    """Two narrow columns of running text in Helvetica 9 (about 110 points wide, 4 to 5 words a
+    line) with hyphenated line ends, the right one starting 126 points after the left: a gutter
+    of about one font size, narrower than a page-column gutter, so each pair of lines across it
+    shares a baseline, as on a newspaper page."""
+    left = ['Today you read the last', 'print edition of the', 'morning paper. With it', 'ends a long chapter of',
+            'local press history. For', 'twenty years this paper', 'gave you something to', 'talk about on the way to',
+            'work. Thank you for your', 'loyalty and for every', 'letter you sent us. Our', 'thanks also go to the ad-',
+            'vertisers who made it', 'possible from the first', 'edition to the last.']
+    right = ['and distribution of the', 'paper has become too', 'dear to carry on. So we', 'now put all our work in-',
+             'to the digital offer, vi-', 'sited millions of times', 'a day across the coun-', 'try, most often through',
+             'the app. Enjoy the look', 'back at the past, and', 'see you soon in the app', 'or on the web, where the',
+             'news goes on every day', 'and every night, as it', 'did in print for years.']
     pg = Page()
     pg.text(72, 70, 'From today: digital only', size=16, font='F2')
-    # each row of the page is one text string across both columns, the gap a kern (as some
-    # layout programs write a page): one line to pdftotext, split only by the wide gap
     for i, (a, b) in enumerate(zip(left, right)):
-        y = 100 + 12 * i
-        gap = (72 + 216 + 11) - (72 + 6 * len(a))
-        pg.ops.append('BT /F1 10 Tf 72 %.2f Td [(%s) %d (%s)] TJ ET' % (H - y - 8, esc(a), -round(gap * 100), esc(b)))
+        y = 100 + 11 * i
+        pg.text(72, y, a, size=9, font='F3')
+        pg.text(72 + 126, y, b, size=9, font="F3")
     pg.write(path)
 
 

@@ -689,12 +689,20 @@ fn split_numeric_columns(rows: &[Row], cols: Vec<(f64, f64)>, p: &Params) -> Vec
     let mut pairs = vec![0usize; n];
     let mut gap = vec![(f64::NEG_INFINITY, f64::INFINITY); n];
     let mut singles: Vec<Vec<(f64, f64)>> = vec![Vec::new(); n];
+    // per column: the extents of the cells of words in it, for the text that crosses a split
+    let mut texts: Vec<Vec<(f64, f64)>> = vec![Vec::new(); n];
     let mut sizes: Vec<f64> = Vec::new();
+    let multi = rows.iter().filter(|r| r.multi).count();
     for r in rows.iter().filter(|r| r.multi) {
         sizes.push(r.size);
         let mut per: Vec<Vec<&Line>> = vec![Vec::new(); n];
-        for c in r.cells.iter().filter(|c| numeric_segment(c)) {
-            per[lookup.column((c.x0 + c.x1) / 2.0)].push(c);
+        for c in &r.cells {
+            let k = lookup.column((c.x0 + c.x1) / 2.0);
+            if numeric_segment(c) {
+                per[k].push(c);
+            } else {
+                texts[k].push((c.x0, c.x1));
+            }
         }
         for (k, segs) in per.iter().enumerate() {
             match segs.len() {
@@ -721,10 +729,15 @@ fn split_numeric_columns(rows: &[Row], cols: Vec<(f64, f64)>, p: &Params) -> Vec
             && pairs[k] >= 3
             && pairs[k] * 3 >= numbered[k]
             && g1 - g0 >= p.narrow_gutter * size
-            && singles[k].iter().filter(|&&(a, b)| a < g1 && b > g0).count() <= 1.max(numbered[k] / 4);
+            && singles[k].iter().filter(|&&(a, b)| a < g1 && b > g0).count() <= 1.max(numbered[k] / 4)
+            // and at most two rows of text (a header spanning both) cross it, or 15% of the rows
+            && texts[k].iter().filter(|&&(a, b)| a < g1 && b > g0).count() as f64 <= pmax(2.0, 0.15 * multi as f64);
         if ok {
-            out.push((c0, g0));
-            out.push((g1, c1));
+            // the halves meet at the gap's middle: a header word centred over both goes to the
+            // half its middle is in, never into a gap
+            let m = (g0 + g1) / 2.0;
+            out.push((c0, m));
+            out.push((m, c1));
             splits += 1;
         } else {
             out.push((c0, c1));
@@ -2722,11 +2735,29 @@ fn ruled_header(
         }
         ends.push(e);
     }
+    // per slot: whether its words hold a letter, and whether it has words and none does (a value)
+    let lookup = ColumnLookup::new(cols);
+    let mut letters = vec![false; nl * nc];
+    let mut words_in = vec![false; nl * nc];
+    for r in rows {
+        let Some(li) = band_of(r).and_then(|k| levels.iter().position(|&l| l == k)) else { continue };
+        for w in r.all_words() {
+            let slot = li * nc + lookup.column((w.x0 + w.x1) / 2.0);
+            words_in[slot] = true;
+            letters[slot] |= w.text.chars().any(char::is_alphabetic);
+        }
+    }
+    let value = |slot: usize| words_in[slot] && !letters[slot];
     for li in 0..nl.saturating_sub(1) {
         let (k, next) = (levels[li], levels[li + 1]);
         let mut start = 0;
         for &end in &ends[li] {
             let same = ends[li + 1].contains(&end) && (start == 0 || ends[li + 1].contains(&(start - 1)));
+            // a label over a value in the same columns is a header over a data row: the bands
+            // reach into the body
+            if same && (start..=end).any(|c| letters[li * nc + c] && value((li + 1) * nc + c)) {
+                return Some(None);
+            }
             let mut ruled = false;
             if same {
                 for c in start..=end {
@@ -2761,7 +2792,6 @@ fn ruled_header(
     // beside a header is not a header cell)
     // the cells' text: each line of a band in order, its words by column, joined as a
     // paragraph's lines are
-    let lookup = ColumnLookup::new(cols);
     let mut text: std::collections::BTreeMap<usize, String> = Default::default();
     for r in rows {
         let Some(li) = band_of(r).and_then(|k| levels.iter().position(|&l| l == k)) else { continue };
@@ -2788,6 +2818,24 @@ fn ruled_header(
         })
     };
     if text.values().any(|t| data(t)) {
+        return Some(None);
+    }
+    // a cell spanning columns is a label: a number in it other than a year or a range of years
+    // (`2014-15`) is a data row the header bands reach into
+    let year = |w: &str| {
+        let d: Vec<&str> = w.split(['-', '\u{2013}', '/']).collect();
+        d.iter().all(|x| x.len() >= 2 && x.len() <= 4 && x.bytes().all(|b| b.is_ascii_digit())) && d[0].len() == 4
+    };
+    let wide_number = rect.iter().any(|(r, &(_, c0, _, c1, _))| {
+        c1 > c0
+            && text.get(r).is_some_and(|t| {
+                t.split_whitespace().any(|w| {
+                    let w = w.trim_matches(|c: char| !c.is_alphanumeric());
+                    !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'/') && !year(w)
+                })
+            })
+    });
+    if wide_number {
         return Some(None);
     }
     let mut head: Vec<Vec<HeadCell>> = vec![Vec::new(); nl];
@@ -3148,7 +3196,7 @@ pub fn ruled_tables(
             // `Training Cost`), not a caption
             // (a group of two rules is one band: a box, never a header row and its table)
             let header_band = p.ruled_row_not_caption && ys.len() >= 3 && (k <= 1 || headed);
-            let mut digits = false;
+            let (mut digits, mut letterless) = (false, false);
             let mut bases: Vec<(f64, f64)> = Vec::new();
             // the result does not depend on the order lines are visited in
             let lo = by_mid.partition_point(|&(m, _)| m <= a);
@@ -3167,10 +3215,14 @@ pub fn ruled_tables(
                     if header_band {
                         bases.push((l.base(), l.size()));
                         digits |= l.words.iter().any(|w| w.text.bytes().any(|b| b.is_ascii_digit()));
+                        // a cell of a header row is a label: two letters at least (`/*` of a
+                        // code listing is not); the rows under a header may hold anything
+                        letterless |=
+                            l.words.iter().flat_map(|w| w.text.chars()).filter(|c| c.is_alphabetic()).count() < 2;
                     }
                 }
             }
-            if (headed || !digits) && bases.len() >= 2 {
+            if (headed || (!digits && !letterless)) && bases.len() >= 2 {
                 bases.sort_by(|x, y| fcmp(x.0, y.0));
                 if bases.windows(2).any(|w| w[1].0 - w[0].0 <= 0.5 * pmax(w[0].1, 1.0)) {
                     return Some((false, true));
@@ -4192,5 +4244,83 @@ mod leader_fallback_tests {
         assert!(fused_amounts(&vec![row(&["Revenue", "490,998 458,610", "(77,587)"])]));
         assert!(!fused_amounts(&vec![row(&["57,000 58,000", "31", "68"])]));
         assert!(!fused_amounts(&vec![row(&["Revenue", "2005 (2)", "7"])]));
+    }
+}
+
+#[cfg(test)]
+mod structure_tests {
+    use super::*;
+
+    fn grid(rows: &[&[&str]]) -> Grid {
+        rows.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect()
+    }
+
+    #[test]
+    fn compound_header_repeats_spanning_cells_and_counts_row_spans_once() {
+        let cell = |text: &str, col, colspan, rowspan| HeadCell { text: text.into(), col, colspan, rowspan };
+        let head = vec![
+            vec![cell("Sl. No.", 0, 1, 2), cell("Deaths", 1, 2, 1), cell("", 3, 1, 2)],
+            vec![cell("Count", 1, 1, 1), cell("Rate", 2, 1, 1)],
+        ];
+        assert_eq!(compound_header(&head, 4), ["Sl. No.", "Deaths / Count", "Deaths / Rate", ""]);
+        let html = head_html(&head, &grid(&[&["1", "2", "3", "4"]]));
+        assert!(html.contains("<th rowspan=\"2\">Sl. No.</th><th colspan=\"2\">Deaths</th>"), "{html}");
+        assert!(html.contains("<tbody>\n<tr><td>1</td><td>2</td><td>3</td><td>4</td></tr>"), "{html}");
+        // spans shrink to the kept columns; a cell over none goes
+        let kept = keep_head(head, &[0, 2]);
+        assert_eq!(kept[0].iter().map(|c| (c.col, c.colspan)).collect::<Vec<_>>(), [(0, 1), (1, 1)]);
+        assert_eq!(kept[1].len(), 1);
+    }
+
+    #[test]
+    fn head_html_escapes_text() {
+        let head = vec![vec![HeadCell { text: "<b>&\"".into(), col: 0, colspan: 2, rowspan: 1 }]];
+        let html = head_html(&head, &Vec::new());
+        assert!(html.contains("<th colspan=\"2\">&lt;b&gt;&amp;&quot;</th>"), "{html}");
+    }
+
+    #[test]
+    fn citations_and_scientific_numbers() {
+        for t in ["[39]", "[3, 4]", "[12-15]", "[7\u{2013}9]"] {
+            assert!(citation(t), "{t}");
+        }
+        for t in ["[a]", "[]", "39", "[39", "[1234567890123456789]", "[Smith 2020]"] {
+            assert!(!citation(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn prose_columns_are_running_text_not_data() {
+        let news = grid(&[
+            &["Heute lest ihr die letzte Aus-", "und Verteilung unserer Gra-"],
+            &["gabe der Pendlerzeitung zwanzig", "tiszeitung zu tragen. Darum"],
+            &["Minuten. Damit geht ein", "konzentrieren wir uns jetzt"],
+            &["Stück Mediengeschichte zu", "auf unser digitales Angebot,"],
+            &["Ende. Viele Jahre lang hat", "das schweizweit täglich"],
+        ]);
+        assert!(prose_columns(&news));
+        // key/value pairs, numbers, short cells and labels are tables still
+        let kv = grid(&[
+            &["Name:", "Jane Example of the North"],
+            &["Address:", "12 Long Road in the West"],
+            &["Phone:", "555 0100 at the main desk"],
+            &["Email:", "jane at example dot org"],
+        ]);
+        assert!(!prose_columns(&kv));
+        let data = grid(&[&["Alder Farm", "140"], &["Birch Hill", "65"], &["Cedar Row", "80"], &["Dune Acres", "45"]]);
+        assert!(!prose_columns(&data));
+        let numbers = grid(&[
+            &["the first value of the year", "12.5"],
+            &["the second value of the year", "13.0"],
+            &["the third value of the year", "14.25"],
+        ]);
+        assert!(!prose_columns(&numbers));
+        // finished sentences in every cell (a table of descriptions) are not running text
+        let sentences = grid(&[
+            &["Replaces the worn filter.", "Takes about ten minutes."],
+            &["Checks the water level.", "Needs a ladder and gloves."],
+            &["Cleans the outlet grille.", "Done once every spring."],
+        ]);
+        assert!(!prose_columns(&sentences));
     }
 }

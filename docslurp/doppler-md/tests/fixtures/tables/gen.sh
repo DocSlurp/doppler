@@ -31,3 +31,8 @@ rm -f ./*.aux ./*.log
 # segrules2.pdf: a rules-only table whose three rules are thick filled bars, one per column
 # (Word style), written directly as PDF operators
 python3 gen_segrules.py segrules2.pdf 1
+# spanhead.pdf, bookhead.pdf, scicols.pdf, newspaper.pdf: table structure (multi-level ruled
+# headers, a header block over a borderless body, fused numeric columns with citations, prose
+# columns); tests/fixtures/structure/*.xhtml is their pdftotext -bbox-layout -wordmeta -rules
+# -compact-layout output
+python3 gen_structure.py .
