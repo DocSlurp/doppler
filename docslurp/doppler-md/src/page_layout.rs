@@ -211,16 +211,6 @@ impl PageLayout {
         if p.ruled_header_spans {
             join_band_headers(&mut blocks, body);
         }
-        // how sure the layout is of each table (bounded: see `table_quality`)
-        if blocks.iter().any(|b| matches!(b, Block::Table(_))) {
-            let mut index = crate::table_quality::LineIndex::new(page, drop);
-            for b in &mut blocks {
-                if let Block::Table(t) = b {
-                    t.quality =
-                        crate::table_quality::assess(page, &mut index, &t.table, t.ruled, (t.x0, t.y0, t.x1, t.y1));
-                }
-            }
-        }
         Some(Self { blocks })
     }
 
@@ -234,8 +224,26 @@ impl PageLayout {
     /// (before its `table-continued` marker, which stays right above the table; C empty when the
     /// table was too large to judge), and its entry in `notes`. `page` is the
     /// PDF page number; `seal` goes into the comments (see [`crate::images::seal`]).
-    pub(crate) fn mark_tables(&mut self, page: u32, seal: &str, notes: &mut Vec<crate::table_quality::TableNote>) {
-        use crate::table_quality::{Method, TableNote, fixed2};
+    pub(crate) fn mark_tables(
+        &mut self,
+        page: &Page,
+        drop: &[bool],
+        number: u32,
+        seal: &str,
+        notes: &mut Vec<crate::table_quality::TableNote>,
+        dropped: &mut usize,
+    ) {
+        use crate::table_quality::{LineIndex, Method, TableNote, assess, fixed2};
+        // how sure the layout is of each table (bounded: see `table_quality`)
+        if self.blocks.iter().any(|b| matches!(b, Block::Table(_))) {
+            let mut index = LineIndex::new(page, drop);
+            for b in &mut self.blocks {
+                if let Block::Table(t) = b {
+                    t.quality = assess(page, &mut index, &t.table, t.ruled, (t.x0, t.y0, t.x1, t.y1));
+                }
+            }
+        }
+        let page = number;
         let mut out = Vec::with_capacity(self.blocks.len() + 4);
         let mut index = 0;
         for b in self.blocks.drain(..) {
@@ -247,14 +255,17 @@ impl PageLayout {
                     method.as_str()
                 )]));
                 // before a `table-continued` marker, which stays right above its table
+                let own = format!("<!-- doppler{seal}:table-continued ");
                 let continued = matches!(out.last(), Some(Block::Rendered(parts))
-                    if parts.len() == 1 && parts[0].starts_with("<!-- doppler") && parts[0].contains(":table-continued "));
+                    if parts.len() == 1 && parts[0].starts_with(&own));
                 if continued {
                     out.insert(out.len() - 1, marker);
                 } else {
                     out.push(marker);
                 }
-                if notes.len() < crate::MAX_DOC_TABLES {
+                if notes.len() >= crate::MAX_DOC_TABLES {
+                    *dropped += 1;
+                } else {
                     notes.push(TableNote {
                         page,
                         index,
@@ -814,7 +825,12 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool)
                 Block::Table(t) => match (tables, t.header) {
                     (TableFormat::Html, header) => {
                         if header.is_none() && !t.table.head.is_empty() && !t.table.rows.is_empty() {
-                            crate::tables::head_html(&t.table.head, &t.table.rows[1..].to_vec())
+                            // the rules' own reading of the cells (header and body spans) when
+                            // they close every cell, else the multi-level header
+                            t.table
+                                .spans
+                                .clone()
+                                .unwrap_or_else(|| crate::tables::head_html(&t.table.head, &t.table.rows[1..].to_vec()))
                         } else if header.is_none() && t.table.header_row && t.table.rows.len() > 1 {
                             grid_html(Some(&t.table.rows[0]), &t.table.rows[1..].to_vec())
                         } else if header.is_none() {
@@ -934,7 +950,35 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
         || ha.cols.len() > tb.cols.len()
         || ha.rows.iter().any(|r| r.len() != ha.cols.len())
         || tb.rows.iter().any(|r| r.len() != tb.cols.len())
+        // as many columns, or nearly: a header covers its body's columns
+        || 4 * ha.cols.len() < 3 * tb.cols.len()
     {
+        return None;
+    }
+    // past its first row, a header holds the stacked lines of its labels (no digit, filling
+    // fewer columns than the first row and only ones it fills) or rows of column numbers (every
+    // cell short, with a digit): a small table of its own (`Ann | Chair`) is not a header
+    let fills = |r: &Vec<String>| r.iter().map(|c| !c.is_empty()).collect::<Vec<bool>>();
+    let first = fills(&ha.rows[0]);
+    // one more row of labels may follow (the lower level of a two-level header: `Plan` over
+    // `Revenue | Capital | Total`), but not two
+    let mut labels = 0;
+    let headerlike = ha.rows[1..].iter().all(|r| {
+        let f = fills(r);
+        let digits = r.iter().any(|c| c.bytes().any(|b| b.is_ascii_digit()));
+        let stacked = !digits
+            && f.iter().zip(&first).all(|(&x, &y)| !x || y)
+            && f.iter().filter(|&&x| x).count() < first.iter().filter(|&&x| x).count();
+        let numbers = r
+            .iter()
+            .filter(|c| !c.is_empty())
+            .all(|c| c.chars().count() <= 16 && c.bytes().any(|b| b.is_ascii_digit()))
+            && f.iter().filter(|&&x| x).count() * 2 >= f.len();
+        let label_row = !digits && !stacked && !numbers;
+        labels += usize::from(label_row);
+        stacked || numbers || (label_row && labels == 1)
+    });
+    if !headerlike {
         return None;
     }
     // right under the header's lower rule, across the same width

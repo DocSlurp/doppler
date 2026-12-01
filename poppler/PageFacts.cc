@@ -5392,14 +5392,16 @@ void PageFacts::endPage(const TextPage &text, bool displayDepthExceeded)
             j.open();
             j.kenum("method", t.method);
             j.kenum("kind", t.kind);
-            j.kbox("bbox", t.x0, t.y0, t.x1, t.y1);
+            // (clamped as the other boxes' points are, without a range warning of its own)
+            auto pt = [](double v) { return std::clamp(std::isfinite(v) ? v : 0.0, -maxPoint, maxPoint); };
+            j.kbox("bbox", pt(t.x0), pt(t.y0), pt(t.x1), pt(t.y1));
             j.kint("rows", t.rows);
             j.kint("columns", t.columns);
             j.kratio("confidence", t.confidence);
             j.close();
         }
         j.close(']');
-        j.kbool("tablesTruncated", factTables.size() > maxFactTables || tableBudget.hit);
+        j.kbool("tablesTruncated", factTables.size() > maxFactTables || tableBudget.hit || budget.hit);
         j.close();
         j.kmask("mathFlags", static_cast<unsigned>(mathBits), mathBitNames, mathBitCount);
         j.kmask("tableFlags", static_cast<unsigned>(tableBits), tableBitNames, tableBitCount);

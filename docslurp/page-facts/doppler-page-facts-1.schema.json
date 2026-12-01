@@ -361,7 +361,7 @@
                 }
               }
             },
-            "tablesTruncated": { "type": "boolean", "description": "full: more than 64 tables, or their statistics ran out of their work budget (some confidences are low for want of work). Optional; added within /1." } }
+            "tablesTruncated": { "type": "boolean", "description": "full: more than 64 tables, or their statistics or the page's analysis ran out of their work budget (some confidences are low for want of work). Optional; added within /1." } }
         },
         "mathFlags": { "type": "array", "items": { "$ref": "#/$defs/mathFlag" }, "uniqueItems": true, "maxItems": 32, "description": "full: mathBits as names, in bit order" },
         "tableFlags": { "type": "array", "items": { "$ref": "#/$defs/tableFlag" }, "uniqueItems": true, "maxItems": 32, "description": "full: tableBits as names, in bit order" },

@@ -368,6 +368,8 @@ pub struct Report {
     /// every table written, with how it was found and how sure the layout is of it (only with
     /// [`Options::markers`]; at most [`MAX_DOC_TABLES`])
     pub tables: Vec<table_quality::TableNote>,
+    /// tables past [`MAX_DOC_TABLES`] that have no entry in `tables` (their markers stand)
+    pub tables_dropped: usize,
 }
 
 /// The most uncertain math regions a report lists for a document.
@@ -416,7 +418,12 @@ impl Report {
                 coord(t.bbox.3)
             )
         };
-        format!(",\"tables\":[{}]", self.tables.iter().map(one).collect::<Vec<_>>().join(","))
+        let dropped = if self.tables_dropped > 0 {
+            format!(",\"tables_dropped\":{}", self.tables_dropped)
+        } else {
+            String::new()
+        };
+        format!(",\"tables\":[{}]{dropped}", self.tables.iter().map(one).collect::<Vec<_>>().join(","))
     }
 
     /// The body estimate alone, as a JSON object (`pdftomarkdown --estimate-body`).
@@ -1466,7 +1473,14 @@ impl<'p> Converter<'p> {
                 }
                 if self.o.markers {
                     self.carry = layout.stitch(&self.carry, page.height, p, &self.seal);
-                    layout.mark_tables(marked, &self.seal, &mut self.report.tables);
+                    layout.mark_tables(
+                        &page,
+                        &drop,
+                        marked,
+                        &self.seal,
+                        &mut self.report.tables,
+                        &mut self.report.tables_dropped,
+                    );
                 }
                 Ok(layout)
             }

@@ -571,19 +571,28 @@ five off and without `--markers` the output is byte-identical to 0.1.2):
   rule closing the header must cover 95% of the table's width, no header cell may hold a value (a
   number with a decimal point or separator, or of five digits), a cell spanning columns may hold
   no number but a year or a range of years, and no label may sit over a value in the same columns
-  (a data row): otherwise the header is read as before. Without vertical rules, a cell spans a gutter when one of its words crosses the
-  gutter's middle.
+  (a data row): otherwise the header is read as before. Without vertical rules, a cell spans a
+  gutter when one of its words crosses the gutter's middle, or when two words of one line a word
+  space apart sit either side of it over a rule under both columns that does not span the table
+  (labels that each sit over their own column, `2019` and `2020`, stay apart). The first four
+  inner rules are looked at, so a header has five bands at most.
   - **Pipe tables have no spans, so the header is one compound row**: each column gets the text
     of every header cell over it, top level first, joined by ` / `. An upper cell spanning
     several columns is repeated over each: `Accidental Deaths / Incidence | Accidental Deaths /
     Rate`. A cell spanning header rows counts once (`Sl. No.`).
   - With `--html` the header is a `<thead>` of its levels with `colspan` and `rowspan`; the
     body follows in `<tbody>`.
-  - A header word between two columns goes to the nearest column (it went to the last column).
+  - The header's words go to the column of their middle (or the nearest one), inside its cell.
+  - With `--html`, a ruled grid whose cells the rules close (`rowspan`/`colspan` read from the
+    rules, header and body) keeps that reading; the `<thead>` above is used otherwise.
   - The header is never split from its body: a short ruled table (three bands and six rows at
     most) whose first row holds no number, with a borderless table at least twice as long
-    right under it whose columns it overlaps in order (none over several), is that table's
-    header: its rows go on top of the body's.
+    right under it whose columns it overlaps in order (none over several; three quarters of the
+    body's columns at least), is that table's header: its rows go on top of the body's. Past
+    its first row the header may hold only stacked lines of its labels (no digit, fewer columns
+    than the first row and only ones it fills, joined to it), rows of column numbers (short
+    cells with a digit, half the columns filled) and one row of lower-level labels: a small
+    table of its own (two rows of entries) is never taken.
 - `ruled_cell_lines`: the lines of a ruled cell are read one by one and joined as a paragraph's
   are (a space between lines, a word broken by a hyphen made whole). They were read as one line,
   which glued words at line ends (`Populationgrowth`, `Total2`) and could scramble the order of
@@ -594,7 +603,8 @@ five off and without `--markers` the output is byte-identical to 0.1.2):
   caption between two tables; after such a header row, any band of side-by-side lines is a row
   too. Lines of one band that each fill the same columns (half the table's, two at least) are
   rows of their own rather than the lines of one row's cells (rules drawn under every other
-  row): below the first band, or in it too when two later bands hold several rows.
+  row): below the first band, or in it too when two later bands hold several rows. (This half
+  reads a cell's lines one by one, so it acts only with `ruled_cell_lines`.)
 - `numeric_column_split`: a column that holds two numbers in many rows (`2.3 · 10^19   1.4 ·
   10^20` under one header spanning both) is two columns: the gutters missed the gap because a
   value centred across both, or a header, crosses it. The column is split at the gap the rows
@@ -604,23 +614,24 @@ five off and without `--markers` the output is byte-identical to 0.1.2):
   splits a table. The two halves meet at the gap's middle. A number in scientific notation (`3.3 · 10^18`)
   stays whole, in the column of its middle; a bracketed citation after a name in the same cell
   (`Deep-Att + PosUnk Ensemble [39]`) stays in the name's cell.
-- `prose_column_guard`: **columns of running text are not a table.** A borderless table whose
-  columns all hold prose (a newspaper's narrow columns, read line by line across the gutter) is
+- `prose_column_guard`: **columns of running text are not a table.** A borderless table of two
+  or three columns that all hold prose (a newspaper's narrow columns, read line by line across the gutter) is
   rejected: at least three rows, no column of numbers, every column three cells or more with a
   median of four words or more (of two columns, one may be a caption beside the text, one or
   two cells), a first column that is not labels ending in a colon, and text running on from row
   to row (a sixth of the cells end in a hyphen broken word, or seven in ten end without sentence
   punctuation and three in ten start in lower case). Its lines are read column by column, top
   to bottom, in the table's place: a column's lines join as a paragraph's (hyphenated words made
-  whole), and a paragraph ends at a row where the column is empty or where an indented line
-  follows an end of sentence. Key/value tables, numbered and bulleted lists and tables of short
+  whole), and a paragraph ends at a row where the column is empty, after a gap of one and a half
+  times the rows' median pitch, or where an indented line follows an end of sentence. Key/value tables, numbered and bulleted lists and tables of short
   cells are unaffected.
 
 **Table method and confidence** (`--markers`). Each table written gets
 `<!-- doppler:table method=M confidence=C -->` before it (before its `table-continued`
 marker, if any, which stays right above the table), and the report's `tables` lists it:
 `{"page", "index", "method", "rows", "columns", "bbox", "confidence", "grid_support",
-"column_alignment", "fill_ratio", "row_consistency"}`. `method` is `ruled` (from drawn rules:
+"column_alignment", "fill_ratio", "row_consistency"}` (at most 100,000 a document; past that
+`tables_dropped` counts the rest, whose markers stand). `method` is `ruled` (from drawn rules:
 a ruled grid, booktabs rules or cell boxes) or `whitespace` (from the gaps between words; a ruled
 header joined to a borderless body is `whitespace`). `confidence` (two decimals) is the mean of
 four components in [0, 1]:
@@ -630,11 +641,12 @@ four components in [0, 1]:
 | `grid_support` | ruled: half the share of its top and bottom edges drawn as rules, half the share of its inner column boundaries backed by vertical rules over half its height (without vertical rules, the gutter clearance below); whitespace: the share of (line, gutter) pairs no word crosses, times 0.5 plus half the gutters' median width over a font size (at most 1) |
 | `column_alignment` | per column, the share of its cells (one per line) whose left edge, right edge or centre (the best of the three) lies within a point and a quarter font size of the column's median; the mean over columns weighted by their cells |
 | `fill_ratio` | filled cells over rows times columns |
-| `row_consistency` | rows (past a header row) whose filled cells number the median count, give or take one |
+| `row_consistency` | rows (past the first row, when there are three rows or more) whose filled cells number the median count, give or take one |
 
 Route tables under a threshold of your choosing (0.6, say) to a vision model; the score is a
-heuristic over the layout, not a calibrated probability. A table of more than 100,000 words, or
-a page whose tables visit more than a million words and rules in all, gets
+heuristic over the layout, not a calibrated probability. It is computed only with `--markers`.
+A table of more than 100,000 words or 4,096 columns, or whose columns are not in order, or a
+page whose tables visit more than a million words and rules in all, gets
 `confidence=` (empty) and `"confidence": null`, never a partial score. Tables inside a rotated
 region are written inside it and get no marker. The page facts carry the router's view of the
 same thing before any layout (`tableLayout.tables`, see

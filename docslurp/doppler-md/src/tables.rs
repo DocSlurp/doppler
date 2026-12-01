@@ -889,7 +889,9 @@ pub fn compound_header(head: &[Vec<HeadCell>], ncols: usize) -> Vec<String> {
 /// An HTML table whose header is a multi-level `head` (`<th>` with `colspan` and `rowspan`),
 /// then the body rows, in the style of [`grid_html`].
 pub fn head_html(head: &[Vec<HeadCell>], rows: &Grid) -> String {
-    let rtl = rows_rtl(rows.iter().map(Vec::as_slice));
+    // the direction of the header's text and the body's, as the other table writers judge it
+    let labels: Vec<String> = head.iter().flatten().map(|c| c.text.clone()).collect();
+    let rtl = rows_rtl(std::iter::once(labels.as_slice()).chain(rows.iter().map(Vec::as_slice)));
     let esc = |x: &str| x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let mut lines = vec![if rtl { "<table dir=\"rtl\">".to_string() } else { "<table>".to_string() }];
     let mut thead = String::from("<thead>");
@@ -1189,8 +1191,8 @@ pub fn numbered_list(grid: &Grid, p: &Params) -> bool {
         && median(vals.iter().map(|v| split_count(v) as f64).collect()) >= p.list_value_words
 }
 
-/// Columns of running text read side by side (a newspaper's narrow columns): every column
-/// holds prose, not data. At least three rows; no column of numbers (a third of its cells or
+/// Columns of running text read side by side (a newspaper's narrow columns): two or three
+/// columns, every one prose, not data. At least three rows; no column of numbers (a third of its cells or
 /// more); every column holds three cells or more, of four words or more (median; of two
 /// columns, one may be a caption beside the text, one or two cells); the first column is not a
 /// column of labels (half its cells ending in a colon); and the text runs on from row to row:
@@ -1199,7 +1201,8 @@ pub fn numbered_list(grid: &Grid, p: &Params) -> bool {
 /// bulleted lists and tables of short cells are not affected.
 pub(crate) fn prose_columns(grid: &Grid) -> bool {
     let ncols = grid.first().map_or(0, |r| r.len());
-    if grid.len() < 3 || ncols < 2 || grid.iter().any(|r| r.len() != ncols) {
+    // narrow columns: two or three side by side
+    if grid.len() < 3 || !(2..=3).contains(&ncols) || grid.iter().any(|r| r.len() != ncols) {
         return false;
     }
     let (mut cells, mut hyphen, mut open, mut lower, mut prose) = (0usize, 0usize, 0usize, 0usize, 0usize);
@@ -1235,11 +1238,17 @@ pub(crate) fn prose_columns(grid: &Grid) -> bool {
 
 /// The text of a run of rows read as columns of running text ([`prose_columns`]): each column
 /// top to bottom, its lines joined as a paragraph's are (a word broken by a hyphen made
-/// whole). A column's paragraph ends at a row where the column is empty, and where a line after
-/// an end of sentence starts indented (a font size or more right of the column's left edge).
+/// whole). A column's paragraph ends at a row where the column is empty, after a gap between
+/// rows of one and a half times their median pitch, and where a line after an end of sentence
+/// starts indented (a font size or more right of the column's left edge).
 fn column_paragraphs(run: &[Row], cols: &[(f64, f64)], p: &Params) -> Vec<String> {
     let lookup = ColumnLookup::new(cols);
     let n = cols.len();
+    // a gap between rows wider than one and a half times their median pitch ends every column's
+    // paragraph (a blank line between paragraphs)
+    let pitches: Vec<f64> = run.windows(2).map(|w| w[1].base - w[0].last).filter(|d| *d > 0.0).collect();
+    let pitch = if pitches.is_empty() { f64::INFINITY } else { median(pitches) };
+    let gap_before: Vec<bool> = (0..run.len()).map(|i| i > 0 && run[i].base - run[i - 1].last > 1.5 * pitch).collect();
     // per row and column: (left edge, text)
     let mut cells: Vec<Vec<Option<(f64, String)>>> = Vec::with_capacity(run.len());
     for r in run {
@@ -1263,7 +1272,10 @@ fn column_paragraphs(run: &[Row], cols: &[(f64, f64)], p: &Params) -> Vec<String
     for k in 0..n {
         let left = cells.iter().filter_map(|r| r[k].as_ref().map(|c| c.0)).fold(f64::INFINITY, pmin);
         let mut cur = String::new();
-        for row in &cells {
+        for (i, row) in cells.iter().enumerate() {
+            if gap_before[i] && !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
             match &row[k] {
                 None => {
                     if !cur.is_empty() {
@@ -2671,7 +2683,12 @@ fn ruled_header(
         return Some(None);
     }
     // each row in the first band that holds it, as the band reading places it
-    let band_of = |r: &Row| (0..nb).find(|&k| ys[k] - 1.0 <= r.base && r.base <= ys[k + 1] + 1.0);
+    // (the first band whose lower rule is not above the baseline by more than a point: a binary
+    // search, as the bands are ordered)
+    let band_of = |r: &Row| {
+        let k = ys.partition_point(|&y| y + 1.0 < r.base).saturating_sub(1);
+        (k < nb && ys[k] - 1.0 <= r.base && r.base <= ys[k + 1] + 1.0).then_some(k)
+    };
     let levels: Vec<usize> = (0..depth).filter(|&k| rows.iter().any(|r| band_of(r) == Some(k))).collect();
     let nl = levels.len();
     if nl < 2 || !budget.spend(nl * nc + row_words(rows)) {
@@ -2693,7 +2710,7 @@ fn ruled_header(
         }
         i
     }
-    let mut join = |parent: &mut Vec<usize>, a: usize, b: usize| {
+    let join = |parent: &mut Vec<usize>, a: usize, b: usize| {
         let (ra, rb) = (root(parent, a), root(parent, b));
         if ra != rb {
             parent[ra.max(rb)] = ra.min(rb);
@@ -2702,8 +2719,9 @@ fn ruled_header(
     for (li, &k) in levels.iter().enumerate() {
         let mid = (ys[k] + ys[k + 1]) / 2.0;
         // without vertical rules each gutter looks at the band's words
+        let level_rows: Vec<&Row> = rows.iter().filter(|r| band_of(r) == Some(k)).collect();
         if !header_v {
-            let level_words: usize = rows.iter().filter(|r| band_of(r) == Some(k)).map(|r| r.all_words().count()).sum();
+            let level_words: usize = level_rows.iter().map(|r| r.all_words().count()).sum();
             if !budget.spend(level_words.saturating_mul(nc)) {
                 return None;
             }
@@ -2728,9 +2746,31 @@ fn ruled_header(
                 // (booktabs `\\cmidrule` under a spanning cell)
                 let m = (a + b) / 2.0;
                 let (ma, mb) = ((cols[c].0 + cols[c].1) / 2.0, (cols[c + 1].0 + cols[c + 1].1) / 2.0);
-                let crossed =
-                    rows.iter().filter(|r| band_of(r) == Some(k)).any(|r| r.all_words().any(|w| w.x0 < m && w.x1 > m));
-                let underlined = !across(ys[k + 1], budget)? && covers(ys[k + 1], ma, mb, budget)?;
+                let crossed = level_rows.iter().any(|r| r.all_words().any(|w| w.x0 < m && w.x1 > m));
+                // the underline joins the columns only under one phrase across the gap: two
+                // words of a line either side of its middle, a word space apart (labels that
+                // each sit over their own column, `2019` and `2020`, are further apart)
+                let phrase = level_rows.iter().any(|r| {
+                    r.cells.iter().any(|cell| {
+                        cell.words.windows(2).any(|w| {
+                            (w[0].x0 + w[0].x1) / 2.0 < m
+                                && (w[1].x0 + w[1].x1) / 2.0 > m
+                                && w[1].x0 - w[0].x1 <= 0.6 * pmax(w[0].size, 1.0)
+                        })
+                    })
+                });
+                // or one label over the underline with nothing over one of the two columns
+                // (`Stroke` centred over `no. | Rate | (95% CI)`)
+                let in_col = |j: usize| {
+                    level_rows.iter().any(|r| {
+                        r.all_words().any(|w| {
+                            let mid = (w.x0 + w.x1) / 2.0;
+                            cols[j].0 - 1.0 <= mid && mid <= cols[j].1 + 1.0
+                        })
+                    })
+                };
+                let alone = !in_col(c) || !in_col(c + 1);
+                let underlined = (phrase || alone) && !across(ys[k + 1], budget)? && covers(ys[k + 1], ma, mb, budget)?;
                 !(crossed || underlined)
             };
             if !separated {
@@ -3505,7 +3545,10 @@ pub fn ruled_tables(
             } else {
                 0
             };
+            // per span: its top and the grid rows it gave (a header band may give several)
+            let mut given: Vec<(f64, usize)> = Vec::new();
             for (a, b) in spans {
+                let before = grid.len();
                 // every row is tested for every band, and each word is placed by a scan of the
                 // columns
                 if !budget.scan(rows.len()) {
@@ -3586,17 +3629,21 @@ pub fn ruled_tables(
                 } else {
                     grid.push(texts);
                 }
+                given.push((a, grid.len() - before));
             }
             // a multi-level header over the top bands: one compound row in its place
             let mut head = Vec::new();
             if !extended && p.ruled_header_spans {
                 let hb = ruled_header(&rows, ys, &cols, &v, &hs, x0, x1, p, budget)?;
-                if let Some((h, _)) = hb
-                    && grid.len() > h.len()
+                // the grid rows of the header bands (above the rule closing the header)
+                let header_rows = |bottom: f64| given.iter().filter(|g| g.0 < bottom - 1.0).map(|g| g.1).sum::<usize>();
+                if let Some((h, bottom)) = hb
+                    && grid.len() > header_rows(bottom)
+                    && header_rows(bottom) >= 1
                     && grid.iter().all(|r| r.len() == cols.len())
                 {
                     let compound = compound_header(&h, cols.len());
-                    grid.splice(..h.len(), [compound]);
+                    grid.splice(..header_rows(bottom), [compound]);
                     head = h;
                 }
             }

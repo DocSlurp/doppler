@@ -17,8 +17,9 @@
 //! - **row consistency**: the share of rows (past the first, a header) whose filled cells number
 //!   the median count, give or take one.
 //!
-//! Work: the page's lines are sorted by baseline once; each table visits the lines and words
-//! inside its box and the rules once. A table of more than [`MAX_WORDS`] words, or a page past
+//! Computed only with `--markers`. Work: the page's lines are sorted by baseline once; each
+//! table visits the lines and words inside its box once (columns and gutters by binary search)
+//! and, if ruled, the page's rules once. A table of more than [`MAX_WORDS`] words, or a page past
 //! [`MAX_PAGE_WORDS`] words visited, gets no confidence (`None`), never a partial one.
 
 use crate::model::{Line, Page, Rule};
@@ -125,18 +126,18 @@ impl<'a> LineIndex<'a> {
     }
 }
 
-/// The column of x: the first interval holding it (1 point of slack), else the nearest centre.
+/// The column of x among ordered columns: the one holding it (1 point of slack), else the nearer
+/// of its neighbours; a binary search.
 fn column(cols: &[(f64, f64)], x: f64) -> usize {
-    if let Some(k) = cols.iter().position(|&(a, b)| a - 1.0 <= x && x <= b + 1.0) {
+    let k = cols.partition_point(|&(_, b)| b + 1.0 < x);
+    if k >= cols.len() {
+        return cols.len().saturating_sub(1);
+    }
+    if k == 0 || cols[k].0 - 1.0 <= x {
         return k;
     }
-    let mut best = 0;
-    for k in 1..cols.len() {
-        if ((cols[k].0 + cols[k].1) / 2.0 - x).abs() < ((cols[best].0 + cols[best].1) / 2.0 - x).abs() {
-            best = k;
-        }
-    }
-    best
+    let d = |i: usize| ((cols[i].0 + cols[i].1) / 2.0 - x).abs();
+    if d(k - 1) <= d(k) { k - 1 } else { k }
 }
 
 /// The fill ratio and row consistency of a grid.
@@ -169,7 +170,9 @@ fn geometry(lines: &[&Rc<Line>], cols: &[(f64, f64)]) -> (f64, f64, f64) {
         for w in &l.words {
             let k = column(cols, (w.x0 + w.x1) / 2.0);
             per[k] = Some(per[k].map_or((w.x0, w.x1), |(a, b)| (pmin(a, w.x0), pmax(b, w.x1))));
-            crossed += gutters.iter().filter(|&&(a, b)| w.x0 < b - 0.5 && w.x1 > a + 0.5).count();
+            // the gutters it crosses (ordered: from the first ending past its left edge)
+            let from = gutters.partition_point(|&(_, b)| b - 0.5 <= w.x0);
+            crossed += gutters[from..].iter().take_while(|&&(a, _)| a + 0.5 < w.x1).count();
         }
         for (k, e) in per.into_iter().enumerate() {
             if let Some(e) = e {
@@ -260,7 +263,10 @@ pub(crate) fn assess(
     bbox: (f64, f64, f64, f64),
 ) -> Option<Quality> {
     let cols = &table.cols;
-    if cols.is_empty() || table.rows.is_empty() || cols.len() > 4096 {
+    // (ordered columns only, as every table finder makes them)
+    let ordered = cols.iter().all(|&(a, b)| a.is_finite() && b.is_finite() && a <= b)
+        && cols.windows(2).all(|w| w[0].1 <= w[1].0);
+    if cols.is_empty() || table.rows.is_empty() || cols.len() > 4096 || !ordered {
         return None;
     }
     let (x0, y0, x1, y1) = bbox;

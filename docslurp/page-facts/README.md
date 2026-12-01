@@ -545,7 +545,8 @@ chose, so the two can differ (a grid whose vertical rules are drawn row by row i
 here, `ruled` there).
 Shaded-row tables are counted (`shadedRowTables`) but not listed. The statistics run on a work
 budget of their own (the analysis bits never depend on them); when it runs out the remaining
-tables are listed with what was measured and `tablesTruncated` is set. pdftotext and
+tables are listed with what was measured and `tablesTruncated` is set, as it is when the page's
+analysis budget ran out (the grids' statistics come from that analysis). pdftotext and
 pdfpagefacts write the same lines.
 
 **Validation** (in-sample: rules were revised after the first look). A table-encoding

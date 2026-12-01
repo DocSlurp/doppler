@@ -45,16 +45,19 @@ fn spanning_header_cells_are_compounded_over_each_column() {
 #[test]
 fn spanning_header_cells_get_colspan_and_rowspan_in_html() {
     let o = Options { tables: TableFormat::Html, ..Options::default() };
+    // a grid whose rules close every cell keeps the rules' reading of its spans
     let (md, _) = convert("spanhead.xhtml", &Params::default(), &o);
+    assert!(md.contains("rowspan=\"2\">No.</t") && md.contains("colspan=\"2\">Visitors</t"), "{md}");
+    assert!(md.contains("<td>1.</td><td>North</td><td>2019</td><td>12650</td>"), "{md}");
+    // booktabs: the multi-level header as a <thead>
+    let (md, _) = convert("scicols.xhtml", &Params::default(), &o);
     assert!(
         md.contains(
-            "<thead><tr><th rowspan=\"2\">No.</th><th rowspan=\"2\">Region</th><th rowspan=\"2\">Year</th>\
-             <th colspan=\"2\">Visitors</th><th colspan=\"2\">Overnight stays</th></tr>\
-             <tr><th>Count</th><th>Rate</th><th>Count</th><th>Rate</th></tr></thead>"
+            "<thead><tr><th rowspan=\"2\">Model</th><th colspan=\"2\">Test score</th>\
+             <th colspan=\"2\">Training cost (ops)</th></tr><tr><th>A</th><th>B</th><th>A</th><th>B</th></tr></thead>"
         ),
         "{md}"
     );
-    assert!(md.contains("<tbody>\n<tr><td>1.</td><td>North</td><td>2019</td><td>12650</td>"), "{md}");
 }
 
 #[test]
