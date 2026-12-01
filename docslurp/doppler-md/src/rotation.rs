@@ -166,6 +166,9 @@ pub(crate) fn split(page: &Page, ids: &[usize], p: &Params) -> (Vec<usize>, Vec<
             fonts: Vec::new(),
             extra_glyphs: Vec::new(),
             glyphs_truncated: page.glyphs_truncated,
+            links: Vec::new(),
+            fields: Vec::new(),
+            annots_truncated: false,
         };
         for &k in &members {
             taken[k] = true;

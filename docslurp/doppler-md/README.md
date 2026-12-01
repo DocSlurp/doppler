@@ -55,7 +55,7 @@ or piping its XHTML into `doppler-md`, is deprecated (see the table in
 you already have.
 
 `pdftomarkdown FILE.pdf` is PDF to Markdown in one step. It runs
-`pdftotext -q -bbox-layout -wordmeta -rules -compact-layout` with `-f`, `-l`, `-opw` and `-upw`
+`pdftotext -q -bbox-layout -wordmeta -rules -annots -compact-layout` with `-f`, `-l`, `-opw` and `-upw`
 passed through (`--opw`/`--upw` are accepted too) and converts its XHTML as it arrives.
 pdftotext's stderr is passed through. pdftotext is `$PDFTOTEXT` if set, else the `pdftotext` next
 to the `pdftomarkdown` executable; it must be the DocSlurp fork. A `pdftotext` on `PATH` is never
@@ -66,7 +66,7 @@ Passwords are visible in the process list, as with pdftotext. `--` ends the opti
 `-compact-layout` writes word coordinates at 0.001-point precision, which saves pdftotext time
 (see PERF.md for the measurement and the quality check). A word that lands on the other side of
 a layout threshold can change the output, so `--strict` drops it: `pdftomarkdown --strict
-FILE.pdf` writes the same bytes as `pdftotext -bbox-layout -wordmeta -rules FILE.pdf - |
+FILE.pdf` writes the same bytes as `pdftotext -bbox-layout -wordmeta -rules -annots FILE.pdf - |
 doppler-md`, the form the golden set and `parity.sh` use.
 
 ## Math (`--math`)
@@ -1216,11 +1216,66 @@ the last rows (`DISPLAY_DEV_*`, whose name and description share one cell) stay 
 after the table, and a listing of a colour-management configuration file (a name, an ICC file
 and four flags per line) becomes a six-column table.
 
+## Scripts, links, form fields and hyphens
+
+Four kinds of content that plain word text loses are kept (outside `--math`, which reads
+scripts as LaTeX itself). Everything else is unchanged.
+
+- **Superscripts and subscripts.** pdftotext writes a raised or lowered run of smaller glyphs as
+  words of their own (`-wordmeta` gives each its size and baseline). A word at most 0.85 times
+  the size of the word before it (`script_size`), its baseline 0.1 to 0.65 of that size above or
+  below (`script_shift`), starting within 0.3 of that size after it (`script_gap`), joins that
+  word: `10²⁰`, `O(n² · d)`, `x₁`, `gradients⁴.` when every character has a Unicode superscript or
+  subscript form (digits, `+ - − = ( )`), else `d<sub>model</sub>`, `W<sub>i</sub><sup>Q</sup>`,
+  `R<sup>d<sub>model</sub></sup>` (nested two levels at most; written as tags in HTML table
+  cells too, while a PDF's own `<sup>` text stays escaped there). The space after a run follows the gap at the base word's size (no more `dk ,`). A line's
+  first word is never a script; a run that pdftotext split onto a line of its own is moved back
+  only when it is digits and signs right after a word ending in a letter or digit. The line keeps
+  its size and baseline, so paragraphs, headings and tables are decided as before.
+  `"scripts": false` in `--params` turns it off.
+- **Links** (`pdftotext -annots`). A link annotation to an `http`, `https` or `mailto` URI
+  becomes `[text](uri)` over the words whose centres it covers. Other schemes (`javascript:`,
+  `file:`, `data:`, relative references) and internal destinations (GoTo, named actions: a page
+  of the PDF has no address in the Markdown) stay plain text. The URI is checked again here, at
+  most 2,048 bytes, with spaces, parentheses, brackets, angle brackets, quotes, backslashes,
+  `|`, `` ` ``, braces, `^` and anything outside printable ASCII percent-encoded, so it cannot
+  end the link, start another or break the line; `[`, `]` and `\` in the link text are escaped.
+  Links are written in paragraphs, headings, captions and list items after every layout decision
+  was made on the plain text; table cells keep plain text. Page facts never carry URIs.
+- **Form fields** (`pdftotext -annots`). A filled text or choice field's value is written after
+  its label: after the nearest word on its row that ends left of it (`Full name: Ada Lovelace`),
+  else after the last word of the nearest line just above it, else on a line of its own where
+  the field is. A check box or radio button is `[x]` (on: its `/AS` is not Off) or `[ ]` by its
+  label: before the nearest word right of it on its row, which then opens a list item, one per
+  widget (`- [x] I agree to the terms`), else after the nearest word left of it. A value or mark
+  joins its label word's text, so no line moves and tables (found from geometry) stay the same;
+  a line opening with a PDF's own word `[x]` is a list item too. The words the field's
+  appearance drew are dropped (pdftotext marks them `widget="1"`). Values are document data and
+  are written as content only; password fields, fields that are not shown (hidden, no view,
+  optional content off, an empty or off-page box), push buttons and signatures are not
+  written. At most 1,000 links and 1,000 fields a page; past 4 million word visits a page the
+  page's links are not applied and its fields go on lines of their own after its other lines.
+  Page facts count filled fields (`filledFields`, the same count as `forms.filled`), never
+  their values.
+- **Line-end hyphens.** A prose line ending in a letter and a hyphen before a line starting in
+  lowercase is one word broken by the layout: joined with the hyphen kept when the hyphenated
+  form appears as a word elsewhere within the furniture window (the whole document without
+  one: `dependent-care`, `position-wise`), with the hyphen and a space before a conjunction
+  followed by a hyphenated or capitalised word (`public- and private-sector`, `Ein- und
+  Ausgang`), else without it (`computing`, `color`). The evidence is the document's
+  own words (at most 4,096 hyphenated words a page, 64 characters each), never a dictionary.
+  Two prose paragraphs in a row are one when the first ends that way and the second starts in
+  lowercase on the next line of its column (a list item's wrapped line, a paragraph the layout
+  cut at the hyphen), unless either line runs across columns; a bold run-in heading broken at
+  a hyphen takes back the bold rest of its word (`### How this publication is arranged.`).
+  Table cells keep their own joining, and nothing is joined across a table, a picture or a page.
+
 ## Output is untrusted Markdown
 
 The Markdown carries text from the PDF as is. Raw HTML (`<script>`, `<img onerror=...>`), links
 and images (`[x](javascript:...)`), and other Markdown syntax in the PDF's text pass through
-unchanged; only table cells are escaped (`\` and `|`; with `--html`, `&`, `<`, `>` and `"` as
+unchanged (the converter's own links are only `http`, `https` and `mailto`, and its own HTML only
+`<sup>` and `<sub>`; form field values are document text like any other); only table cells are escaped (`\` and `|`; with `--html`, `&`, `<`, `>` and `"` as
 HTML entities), and line and paragraph separators in word text become spaces so text cannot add
 lines or table rows. Prose is not escaped in either format. A renderer must treat the output as
 untrusted input: sanitize it, or disable raw HTML and unsafe link schemes. DocSlurp's chat

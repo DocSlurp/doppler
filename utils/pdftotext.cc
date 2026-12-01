@@ -66,6 +66,7 @@
 #include "PDFDoc.h"
 #include "PDFDocFactory.h"
 #include "TextOutputDev.h"
+#include "AnnotRecords.h"
 #include "TaggedTextEvidence.h"
 #include "CharTypes.h"
 #include "UnicodeMap.h"
@@ -139,6 +140,9 @@ static bool collectRules = false;
 static bool collectImages = false;
 static bool compactLayout = false;
 static bool glyphRecords = false;
+static bool annotRecords = false;
+// -annots: the records of the page being written (printLine marks the words of recorded widgets)
+static const AnnotRecorder *pageAnnotRecorder = nullptr;
 static char hyphenModeStr[16] = "";
 static int pageFactsFd = -1;
 // -timeout S, -timeout-per-page P, -timeout-max M: the run's wall-clock limit is S seconds plus
@@ -192,6 +196,11 @@ static const ArgDesc argDesc[] = {
       .val = &collectImages,
       .size = 0,
       .usage = "with -bbox-layout: also output where each visible image and image mask lands, clusters of drawing that is not axis-aligned (charts, diagrams), and the page number (image data is never decoded)" },
+    { .arg = "-annots",
+      .kind = argFlag,
+      .val = &annotRecords,
+      .size = 0,
+      .usage = "with -bbox-layout: also output each page's links to http, https and mailto URIs (<link>) and its filled form fields (<field>); words a written field's appearance draws get widget=\"1\"" },
     { .arg = "-tagged-span-evidence", .kind = argFlag, .val = &taggedSpanEvidence, .size = 0, .usage = "with -bbox-layout: annotate words with same-walk pagination and scoped MCID evidence" },
     { .arg = "-bbox-layout", .kind = argFlag, .val = &bboxLayout, .size = 0, .usage = "like -bbox but with extra layout bounding box data.  Sets -htmlmeta" },
     { .arg = "-cropbox", .kind = argFlag, .val = &useCropBox, .size = 0, .usage = "use the crop box rather than media box" },
@@ -1103,6 +1112,10 @@ int main(int argc, char *argv[])
         error(errCommandLine, -1, "'-compact-layout' needs -bbox-layout");
         return 99;
     }
+    if (annotRecords && !bboxLayout) {
+        error(errCommandLine, -1, "'-annots' needs -bbox-layout");
+        return 99;
+    }
     if (glyphRecords && !(bboxLayout && wordMeta)) {
         error(errCommandLine, -1, "'-glyphs' needs -bbox-layout and -wordmeta");
         return 99;
@@ -1413,6 +1426,9 @@ int main(int argc, char *argv[])
                 textOut.setCollectImages(collectImages);
                 textOut.setCollectImageMaskRules(glyphRecords);
                 textOut.setCollectDroppedGlyphs(glyphRecords);
+                if (annotRecords) {
+                    textOut.setAnnotRecords(doc->getXRef());
+                }
                 printDocBBox(f, doc.get(), &textOut, firstPage, lastPage);
             } else {
                 printWordBBox(f, doc.get(), &textOut, firstPage, lastPage);
@@ -1639,6 +1655,9 @@ static void printLine(FILE *f, const TextLine *line, const UnicodeMap *uMap, con
                 words += word.word->isShown() ? " shown=\"1\"" : " shown=\"0\"";
             }
             words += taggedSpanAttributes(word.word, taggedSpans);
+            if (pageAnnotRecorder && pageAnnotRecorder->recordedWidget(word.word->getWidgetAnnot())) {
+                words += " widget=\"1\"";
+            }
             words += ">";
             words += myXmlTokenReplace(word.text->c_str());
             words += "</word>\n";
@@ -1665,6 +1684,9 @@ static void printLine(FILE *f, const TextLine *line, const UnicodeMap *uMap, con
             wordXML << (word.word->isShown() ? " shown=\"1\"" : " shown=\"0\"");
         }
         wordXML << taggedSpanAttributes(word.word, taggedSpans);
+        if (pageAnnotRecorder && pageAnnotRecorder->recordedWidget(word.word->getWidgetAnnot())) {
+            wordXML << " widget=\"1\"";
+        }
         wordXML << ">" << myXmlTokenReplace(word.text->c_str()) << "</word>\n";
         if (glyphContext) {
             std::string glyphs;
@@ -1677,6 +1699,29 @@ static void printLine(FILE *f, const TextLine *line, const UnicodeMap *uMap, con
     fprintf(f, "        <line xMin=\"%f\" yMin=\"%f\" xMax=\"%f\" yMax=\"%f\">\n", bounds.xMin, bounds.yMin, bounds.xMax, bounds.yMax);
     fputs(wordXML.str().c_str(), f);
     fputs("        </line>\n", f);
+}
+
+// -annots: a page's links and filled form fields (AnnotRecords.h), in the order the page draws
+// its annotations. Values and URIs are document data, written as escaped attribute values.
+static void printAnnotRecords(FILE *f, const AnnotRecorder &recorder)
+{
+    for (const AnnotRecord &r : recorder.records()) {
+        const char *tag = r.kind == AnnotRecord::Kind::Link ? "link" : "field";
+        fprintf(f, "    <%s xMin=\"%.2f\" yMin=\"%.2f\" xMax=\"%.2f\" yMax=\"%.2f\"", tag, r.xMin, r.yMin, r.xMax, r.yMax);
+        switch (r.kind) {
+        case AnnotRecord::Kind::Link:
+            fprintf(f, " uri=\"%s\"/>\n", myXmlTokenReplace(r.value.c_str()).c_str());
+            break;
+        case AnnotRecord::Kind::Text:
+        case AnnotRecord::Kind::Choice:
+            fprintf(f, " kind=\"%s\" value=\"%s\"/>\n", r.kind == AnnotRecord::Kind::Text ? "text" : "choice", myXmlTokenReplace(r.value.c_str()).c_str());
+            break;
+        case AnnotRecord::Kind::Checkbox:
+        case AnnotRecord::Kind::Radio:
+            fprintf(f, " kind=\"%s\" checked=\"%d\"/>\n", r.kind == AnnotRecord::Kind::Checkbox ? "checkbox" : "radio", r.checked ? 1 : 0);
+            break;
+        }
+    }
 }
 
 void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int last)
@@ -1754,6 +1799,11 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
         if ((collectImages || collectRules) && xrefRebuilt) {
             glyphAttrs += " xrefRebuilt=\"1\"";
         }
+        const AnnotRecorder *annotRecorder = annotRecords ? textOut->getAnnotRecorder() : nullptr;
+        pageAnnotRecorder = annotRecorder;
+        if (annotRecorder && annotRecorder->truncated()) {
+            glyphAttrs += " annotsTruncated=\"1\"";
+        }
         auto *taggedSpans = textOut->getTaggedTextEvidence();
         if (taggedSpans) {
             const bool started = taggedSpans->wasStartedFor(page);
@@ -1824,6 +1874,9 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
                 fprintf(f, "    <graphic xMin=\"%.2f\" yMin=\"%.2f\" xMax=\"%.2f\" yMax=\"%.2f\" paths=\"%zu\" segments=\"%zu\" curves=\"%zu\" directions=\"%d\"/>\n", g.xMin, g.yMin, g.xMax, g.yMax, g.paths, g.segments, g.curves,
                         std::popcount(g.directions));
             }
+        }
+        if (annotRecorder) {
+            printAnnotRecords(f, *annotRecorder);
         }
         if (glyphContext) {
             glyphContext->writeFontTable(f);

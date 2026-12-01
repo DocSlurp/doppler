@@ -1888,7 +1888,7 @@ pub fn grid_markdown_with(grid: &Grid, math: bool) -> String {
 /// visual order under `dir="rtl"` (the first cell is the rightmost column, as in GFM).
 pub fn grid_html(header: Option<&[String]>, rows: &Grid) -> String {
     let rtl = rows_rtl(header.into_iter().chain(rows.iter().map(Vec::as_slice)));
-    let esc = |x: &str| x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let esc = |x: &str| crate::scripts::html_cell(x);
     let row = |r: &[String], tag: &str| {
         // grid columns run left to right; under dir="rtl" the first cell is the rightmost
         let cell = |c: &String| format!("<{tag}>{}</{tag}>", esc(c));
@@ -3185,9 +3185,7 @@ fn ruled_html(
                 out.push_str(&format!(" colspan=\"{}\"", cb - ca + 1));
             }
             out.push('>');
-            out.push_str(
-                &texts[i].replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;"),
-            );
+            out.push_str(&crate::scripts::html_cell(&texts[i]));
             out.push_str("</td>");
         }
         out.push_str("</tr>\n");
@@ -3218,6 +3216,9 @@ mod span_tests {
             fonts: vec![],
             extra_glyphs: vec![],
             glyphs_truncated: false,
+            links: Vec::new(),
+            fields: Vec::new(),
+            annots_truncated: false,
         };
         for (x0, y0, x1, y1) in [
             (0., 0., 300., 0.),
@@ -3254,6 +3255,7 @@ mod span_tests {
                 invisible: false,
                 shown: None,
                 glyphs: Default::default(),
+                link: None,
             };
             page.lines.push(Rc::new(Line::new(vec![word], 0, 0)));
         }

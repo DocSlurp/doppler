@@ -488,6 +488,7 @@ set(poppler_SRCS
   poppler/PSOutputDev.cc
   poppler/TextOutputDev.cc
   poppler/PageFacts.cc
+  poppler/AnnotRecords.cc
   poppler/ScanCopyAudit.cc
   poppler/PageLabelInfo.cc
   poppler/SecurityHandler.cc

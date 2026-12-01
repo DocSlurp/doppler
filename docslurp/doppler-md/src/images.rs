@@ -680,6 +680,7 @@ fn insert_marker(page: &mut Page, li: usize, b: (f64, f64, f64, f64), marker: &s
         math_font: false,
         space: true,
         glyphs: Default::default(),
+        link: None,
         ..neighbour.clone()
     };
     let mut words = line.words.clone();
