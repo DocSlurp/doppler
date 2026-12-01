@@ -1,0 +1,34 @@
+# cargo-fuzz targets for doppler-md (see ../../../fuzz/README.md): `cargo +nightly fuzz run
+# xhtml_parse` here. Its own workspace, so the crate's build, lockfile and package are unchanged.
+[package]
+name = "doppler-md-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+doppler-md = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "xhtml_parse"
+path = "fuzz_targets/xhtml_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "convert"
+path = "fuzz_targets/convert.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1

@@ -1,0 +1,41 @@
+# Fuzzing of DocSlurp's own code with ClusterFuzzLite (.clusterfuzzlite/, harnesses in fuzz/ and
+# docslurp/doppler-md/fuzz; see fuzz/README.md). Not on pull requests, to keep CI minutes low:
+# weekly, one AddressSanitizer batch run shared by every harness, and by hand ("Run workflow").
+# Crashes, and the corpus the next run starts from, are kept as Actions artifacts. Upstream
+# Poppler itself is fuzzed by OSS-Fuzz.
+name: fuzz
+
+on:
+  schedule:
+    - cron: "23 5 * * 1" # Mondays 05:23 UTC
+  workflow_dispatch:
+    inputs:
+      fuzz-seconds:
+        description: "Fuzzing time shared by all harnesses, in seconds"
+        default: "1500"
+        required: true
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+# as ClusterFuzzLite's examples: reading the previous runs' corpus artifacts needs actions: read
+permissions: read-all
+
+jobs:
+  batch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Build fuzzers
+        uses: google/clusterfuzzlite/actions/build_fuzzers@v1
+        with:
+          language: c++
+          sanitizer: address
+      - name: Run fuzzers
+        uses: google/clusterfuzzlite/actions/run_fuzzers@v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: ${{ github.event.inputs.fuzz-seconds || 1500 }}
+          mode: batch
+          sanitizer: address

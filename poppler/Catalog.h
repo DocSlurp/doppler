@@ -53,6 +53,7 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class PDFDoc;
@@ -290,6 +291,23 @@ private:
     std::vector<std::pair<std::unique_ptr<Page>, Ref>> pages;
     std::unordered_map<Ref, std::size_t> refPageMap;
     std::size_t pageTreePages = 0; // leaf pages traversed, including a skipped cache prefix
+    // DocSlurp: intermediate nodes whose whole subtree was walked without adding a page, so
+    // walking it again from another path adds nothing either: it is skipped when referenced
+    // again (a shared subtree of skipped kids would otherwise cost one walk per path to it,
+    // exponential in its depth). A subtree qualifies only if every loop met in it pointed at a
+    // node inside it (a loop to an ancestor above it depends on the path) and the xref neither
+    // changed nor refused a repair meanwhile; the set holds for one xref generation.
+    struct SubtreeMark
+    {
+        std::size_t pages; // pageTreePages when the node was entered
+        std::size_t loopDepth; // shallowest stack depth a loop in its subtree pointed at
+        unsigned int generation; // xref generation and refused repairs when it was entered
+        unsigned int suppressedRepairs;
+    };
+    std::unordered_set<Ref> emptySubtrees;
+    unsigned int emptySubtreesGeneration = 0;
+    std::vector<SubtreeMark> subtreeMarks;
+    SubtreeMark subtreeMark() const;
     std::vector<Object> *pagesList;
     std::vector<Ref> *pagesRefList;
     std::vector<std::unique_ptr<PageAttrs>> attrsList;

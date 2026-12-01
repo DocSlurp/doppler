@@ -803,8 +803,9 @@ StreamPredictor::StreamPredictor(Stream *strA, int predictorA, int widthA, int n
         return;
     }
     predictorRowBytes += static_cast<unsigned long long>(rowBytes);
-    predLine = static_cast<unsigned char *>(gmalloc(rowBytes));
-    memset(predLine, 0, rowBytes);
+    // DocSlurp: the row is allocated (and cleared) when the first line is read, not here:
+    // fetching a stream object builds its filters, and a fetch that never reads the data (the
+    // page-count prefetch, a dictionary lookup) must not pay for a huge /Columns row.
     predIdx = rowBytes;
 
     ok = true;
@@ -866,6 +867,11 @@ bool StreamPredictor::getNextLine()
     unsigned long inBuf, outBuf;
     int inBits, outBits;
     int i, j, k, kk;
+
+    if (!predLine) {
+        predLine = static_cast<unsigned char *>(gmalloc(rowBytes));
+        memset(predLine, 0, rowBytes);
+    }
 
     // get PNG optimum predictor number
     if (predictor >= 10) {
@@ -1633,6 +1639,11 @@ void LZWStream::getRawChars(int nChars, int *buffer)
 {
     for (int i = 0; i < nChars; ++i) {
         buffer[i] = doGetRawChar();
+        if (buffer[i] == EOF) {
+            // DocSlurp: EOF is final (until a rewind), as in FlateStream::getRawChars
+            std::fill(buffer + i + 1, buffer + nChars, EOF);
+            return;
+        }
     }
 }
 
@@ -2922,6 +2933,12 @@ void FlateStream::getRawChars(int nChars, int *buffer)
 {
     for (int i = 0; i < nChars; ++i) {
         buffer[i] = doGetRawChar();
+        if (buffer[i] == EOF) {
+            // DocSlurp: EOF is final (until a rewind), so the rest of the request is EOF too;
+            // a predictor row of a huge /Columns no longer costs a call per missing byte
+            std::fill(buffer + i + 1, buffer + nChars, EOF);
+            return;
+        }
     }
 }
 

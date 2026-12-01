@@ -1,0 +1,5 @@
+[libfuzzer]
+max_len = 262144
+dict = pdf.dict
+timeout = 60
+rss_limit_mb = 2560
