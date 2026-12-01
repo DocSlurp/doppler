@@ -15,9 +15,28 @@
 //
 //========================================================================
 
+#include <vector>
+
+#include <cairo.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+
+// pdfregions makes one Renderer per process; the harness makes one per input. Cairo keeps
+// scaled fonts (and their FreeType faces) cached past a Renderer, so the FreeType library a
+// Renderer frees on destruction would be freed under faces cairo still holds. Its libraries are
+// freed after the input instead, once cairo's caches are reset.
+static std::vector<FT_Library> retiredLibraries;
+static FT_Error retireLibrary(FT_Library library)
+{
+    retiredLibraries.push_back(library);
+    return 0;
+}
+#define FT_Done_FreeType(library) retireLibrary(library)
+
 #define main doppler_pdfregions_main
 #include "pdfregions.cc"
 #undef main
+#undef FT_Done_FreeType
 
 #include "fuzz_common.h"
 
@@ -106,14 +125,21 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (jobs.empty()) {
         return 0;
     }
-    Renderer renderer(doc, maxPixels, maxSvgBytes, maxCopyBytes, maxCopyPixels);
-    for (size_t first = 0; first < jobs.size() && !outputFailed;) {
-        size_t end = first + 1;
-        while (end < jobs.size() && jobs[end].page == jobs[first].page) {
-            ++end;
+    {
+        Renderer renderer(doc, maxPixels, maxSvgBytes, maxCopyBytes, maxCopyPixels);
+        for (size_t first = 0; first < jobs.size() && !outputFailed;) {
+            size_t end = first + 1;
+            while (end < jobs.size() && jobs[end].page == jobs[first].page) {
+                ++end;
+            }
+            renderer.renderPage(jobs, first, end);
+            first = end;
         }
-        renderer.renderPage(jobs, first, end);
-        first = end;
     }
+    cairo_debug_reset_static_data();
+    for (FT_Library library : retiredLibraries) {
+        FT_Done_FreeType(library);
+    }
+    retiredLibraries.clear();
     return 0;
 }
