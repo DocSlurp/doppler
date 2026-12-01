@@ -377,6 +377,9 @@ mod tests {
             fonts: Vec::new(),
             extra_glyphs: Vec::new(),
             glyphs_truncated: false,
+            links: Vec::new(),
+            fields: Vec::new(),
+            annots_truncated: false,
         }
     }
 
@@ -446,6 +449,7 @@ mod tests {
             invisible: false,
             shown: None,
             glyphs: GlyphRange::default(),
+            link: None,
         };
         let body: Vec<Word> = (0..pale / 2 + 10)
             .map(|i| word(72.0 + i as f64 * 0.01, 90.0, 10.0, "bodytextbodytext", "#000000", 0))

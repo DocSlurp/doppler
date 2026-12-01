@@ -10,10 +10,12 @@
 
 #![forbid(unsafe_code)]
 
+mod annots;
 mod box_cells;
 mod entities;
 pub mod extract;
 pub mod heading_levels;
+mod hyphens;
 pub mod images;
 pub mod layout;
 pub mod math;
@@ -24,6 +26,7 @@ pub mod patterns;
 pub mod prose;
 pub mod pyc;
 mod rotation;
+mod scripts;
 mod stitch;
 mod table_join;
 pub use table_join::JoinedTable;
@@ -121,6 +124,8 @@ struct Margins {
     body: f64,
     marks: HashSet<String>,
     pictures: HashSet<String>,
+    /// the page's hyphenated words (see [`hyphens`])
+    hyphens: HashSet<String>,
 }
 
 impl Margins {
@@ -132,7 +137,16 @@ impl Margins {
         } else {
             HashSet::new()
         };
-        let mut m = Margins { cand: Vec::new(), keys: HashSet::new(), literals: HashSet::new(), body, marks, pictures };
+        let hyphens = if p.dehyphenate { hyphens::page_words(page) } else { HashSet::new() };
+        let mut m = Margins {
+            cand: Vec::new(),
+            keys: HashSet::new(),
+            literals: HashSet::new(),
+            body,
+            marks,
+            pictures,
+            hyphens,
+        };
         for (li, line) in page.lines.iter().enumerate() {
             let mid = (line.y0 + line.y1) / 2.0;
             let top = mid < page.height * band;
@@ -155,6 +169,7 @@ struct MarginCounts {
     literals: HashMap<MarginKey, usize>,
     marks: HashMap<String, usize>,
     pictures: HashMap<String, usize>,
+    hyphens: hyphens::Evidence,
 }
 
 impl MarginCounts {
@@ -171,9 +186,11 @@ impl MarginCounts {
         for k in &m.pictures {
             *self.pictures.entry(k.clone()).or_default() += 1;
         }
+        hyphens::add(&self.hyphens, &m.hyphens);
     }
 
     fn remove(&mut self, m: &Margins) {
+        hyphens::remove(&self.hyphens, &m.hyphens);
         for (map, keys) in [(&mut self.keys, &m.keys), (&mut self.literals, &m.literals)] {
             for k in keys {
                 if let Some(n) = map.get_mut(k) {
@@ -1077,6 +1094,11 @@ impl<'p> Converter<'p> {
     }
 
     fn written_with_notes(&mut self, number: u32, notes: std::ops::Range<usize>, md: String) -> String {
+        // superscript and subscript tags (scripts.rs), before anything looks at the text
+        let md = match scripts::tags(&md) {
+            std::borrow::Cow::Borrowed(_) => md,
+            std::borrow::Cow::Owned(t) => t,
+        };
         let md = if self.o.page_markers {
             self.report.page_numbers.get_or_insert_with(Vec::new).push(number);
             let m = format!("<!-- doppler{}:page {number} -->", self.seal);
@@ -1135,6 +1157,13 @@ impl<'p> Converter<'p> {
                 stats.document_page = Some(page.number.unwrap_or(fallback));
                 self.report.math.push(stats);
             }
+        }
+        // links and form fields (pdftotext -annots), before anything reads the words
+        annots::assign_links(&mut page);
+        annots::place_fields(&mut page);
+        // (with --math, only pages without glyph records: math reads scripts from those)
+        if self.p.scripts && (!self.o.math || page.glyphs.is_empty()) {
+            scripts::rewrite_page(&mut page, self.p);
         }
         if page.lines.iter().any(|l| !l.words.is_empty()) {
             self.text_pages += 1;
@@ -1298,8 +1327,13 @@ impl<'p> Converter<'p> {
 
     /// Lays out one page and passes its Markdown to `out` (`pi`: its index in the report).
     fn write_page(&mut self, pi: usize, mut page: Page, m: &Margins, out: &mut dyn FnMut(usize, String)) {
-        let math_params = Params { display_math_paragraphs: true, ..self.p.clone() };
-        let p = if self.o.math { &math_params } else { self.p };
+        // the hyphenated words of the window, for line-end hyphens in prose
+        let page_params = Params {
+            display_math_paragraphs: self.o.math || self.p.display_math_paragraphs,
+            hyphen_words: if self.p.dehyphenate { Some(self.counts.hyphens.clone()) } else { None },
+            ..self.p.clone()
+        };
+        let p = &page_params;
         let (body, body_color) = self.body.clone().unwrap_or((10.0, String::new()));
         // large words that repeat on enough pages (computed over the window, like running
         // headers); a page that loses words gets its margins read again
