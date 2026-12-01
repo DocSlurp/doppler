@@ -5071,8 +5071,8 @@ void PageFacts::endPage(const TextPage &text, bool displayDepthExceeded)
         }
     }
 
-    // E, F: forms and annotations
-    if (wants(Forms | Annots) && s.page) {
+    // E, F: forms and annotations (widgets are read at every level: filledFields)
+    if (s.page) {
         ::Annots *annots = s.page->getAnnots();
         static constexpr const char *subtypeNames[] = { "text",  "link", "freeText", "line",           "square", "circle", "polygon", "polyLine", "highlight",   "underline", "squiggly",  "strikeOut", "stamp",
                                                         "caret", "ink",  "popup",    "fileAttachment", "sound",  "movie",  "widget",  "screen",   "printerMark", "trapNet",   "watermark", "threeD",    "richMedia" };
@@ -5114,7 +5114,7 @@ void PageFacts::endPage(const TextPage &text, bool displayDepthExceeded)
                         ++linkOther;
                     }
                 }
-                if (a->getType() == Annot::typeWidget && wants(Forms)) {
+                if (a->getType() == Annot::typeWidget) {
                     // past the document's form budget a widget is not read, and not counted
                     const WidgetField w = formObjects.exhausted() ? WidgetField() : widgetField(a->getAnnotObj(), formObjects);
                     if (formObjects.exhausted()) {
@@ -5147,6 +5147,11 @@ void PageFacts::endPage(const TextPage &text, bool displayDepthExceeded)
                     }
                 }
             }
+        }
+        // the page's filled fields, whose values pdftomarkdown writes (pdftotext -annots), at
+        // every level; absent when none
+        if (filledN > 0) {
+            j.kint("filledFields", filledN);
         }
         if (wants(Forms)) {
             j.kopen("forms");

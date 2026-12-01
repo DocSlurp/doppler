@@ -59,7 +59,7 @@ than `full` without it, measured on textbook pages);
 
 | family | adds |
 |---|---|
-| (basic) | page `geometry`, `text` counts, layer and coverage, `images` totals, `scan`, `parseWarnings`, `unusualFeatures`; doc `pageCount`, version, linearization, xref state, encryption |
+| (basic) | page `geometry`, `text` counts, layer and coverage, `images` totals, `scan`, `parseWarnings`, `unusualFeatures`, `filledFields` (only when the page has any); doc `pageCount`, version, linearization, xref state, encryption |
 | `fonts` | page `fonts` |
 | `oddtext` | page `text` ratios (control, private use, U+FFFD, math, vertical, rotated, text over images) |
 | `images-detail` | page `images.items` (32 per page, with words inside and bytes per pixel), mask and inline counts |
@@ -555,6 +555,14 @@ Every cap that drops input a bit reads fails closed: the page says `analysis-tru
 does a page whose text-pass lists were cut (2,000 images, the page's rules) or whose drawing
 clusters ran out of the graphics budget. Caps on what is listed, not read (64 rule tables or
 regions), do not change a bit. On the corpus (494 files, 7,994 pages) no honest page trips one.
+
+### `filledFields` (any level)
+
+The page's filled form fields: the same count as `forms.filled`, written at every level and
+only when it is not zero (pages without filled fields have the same line as before), so a
+router can tell a page whose Markdown includes form data: `pdftomarkdown` writes the values of
+the visible ones (`pdftotext -annots`; never a password field's). Values are never written in
+the facts.
 
 ### `forms` (`forms`)
 

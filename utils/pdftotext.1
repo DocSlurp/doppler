@@ -279,6 +279,30 @@ metadata budget stops further metadata collection. Past a cap the page gets
 or
 .IR fontsTruncated="1" .
 .TP
+.B \-annots
+With
+.BR \-bbox\-layout :
+also output each page's link annotations whose action is a URI with an http, https or
+mailto scheme as
+.B <link xMin yMin xMax yMax uri="..."/>
+(the URI trimmed, with whitespace, control characters, non-ASCII bytes and
+.I \(dq < > \e ^ ` { | }
+percent-encoded; at most 2048 bytes) and its visible filled form fields as
+.B <field xMin yMin xMax yMax kind="text|choice" value="..."/>
+or
+.B <field ... kind="checkbox|radio" checked="0|1"/>
+after the page's rules and images. A text or choice value is the field's /V (inherited
+through at most 32 /Parent levels), as UTF-8 with line breaks and control characters as
+spaces, at most 1000 characters (several choices joined with ", "); password fields, hidden
+fields, push buttons and signatures are not written. A check box or radio button is on when
+its /AS is not Off (without /AS, when /V names its on state). Words drawn by the appearance
+of a written field get
+.IR widget="1" .
+Internal destinations and other actions are not written. A page has at most 1000 records and
+the document 50000; at most 65536 indirect objects are read for fields over the document; a
+page past a limit gets
+.IR annotsTruncated="1" .
+.TP
 .B \-images
 With \-bbox-layout: also output where each visible image and image mask lands, as
 .B <image>
