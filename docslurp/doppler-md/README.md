@@ -55,8 +55,10 @@ or piping its XHTML into `doppler-md`, is deprecated (see the table in
 you already have.
 
 `pdftomarkdown FILE.pdf` is PDF to Markdown in one step. It runs
-`pdftotext -q -bbox-layout -wordmeta -rules -compact-layout` with `-f`, `-l`, `-opw` and `-upw`
-passed through (`--opw`/`--upw` are accepted too) and converts its XHTML as it arrives.
+`pdftotext -q -bbox-layout -wordmeta -rules -compact-layout -records` with `-f`, `-l`, `-opw`
+and `-upw` passed through (`--opw`/`--upw` are accepted too) and converts its layout records as
+they arrive (see [Record handoff](#record-handoff---handoff-recordsxhtml); the XHTML gives the
+same output).
 pdftotext's stderr is passed through. pdftotext is `$PDFTOTEXT` if set, else the `pdftotext` next
 to the `pdftomarkdown` executable; it must be the DocSlurp fork. A `pdftotext` on `PATH` is never
 used (it is usually stock Poppler): without either, `pdftomarkdown` exits with status 1 and says
@@ -84,8 +86,9 @@ estimate, `--images-dir` folders and page facts), and `tests/records.rs` does so
 PDFs. `--math` reads XHTML (records carry no glyph records). The reader bounds every length (a
 record at 64 MiB), checks every flag and kind, and stops at the first malformed record: the
 conversion fails with a fixed message (no document data) and no Markdown; a stream that ends
-without its end record although pdftotext succeeded fails the same way. `--handoff xhtml` keeps
-the XHTML path, for debugging and for a pdftotext without `-records`.
+without its end record although pdftotext succeeded fails the same way. Records are the default
+(except with `--math`); `--handoff xhtml` keeps the XHTML path, for debugging and for a
+pdftotext without `-records`.
 
 ## Math (`--math`)
 

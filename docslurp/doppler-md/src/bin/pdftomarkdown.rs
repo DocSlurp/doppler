@@ -1,7 +1,8 @@
 //! `pdftomarkdown [--html] [--strict] [--report] [--params JSON] [-f N] [-l N] [--opw PW]
 //! [--upw PW] [--] FILE.pdf`: PDF to Markdown in one step. Runs the DocSlurp fork's
-//! `pdftotext -q -bbox-layout -wordmeta -rules -compact-layout FILE -`, converts its XHTML as
-//! it arrives and writes the pages joined with form feeds on stdout. By default every page
+//! `pdftotext -q -bbox-layout -wordmeta -rules -compact-layout -records FILE -`, converts its
+//! layout records (or, with `--handoff xhtml` or `--math`, its XHTML) as they arrive and writes
+//! the pages joined with form feeds on stdout. By default every page
 //! waits for the whole document; `--stream` (or `--window N`) writes each page once the next N
 //! are complete and the body sample (`--body-pages`, 16 pages with text) is taken, holding the
 //! larger of the two. `--context N` (default: the window) reads N pages around a `-f`/`-l`
@@ -648,7 +649,7 @@ fn main() -> ExitCode {
 
 /// Whether pdftotext hands the layout over as records (`-records`) unless `--handoff` says
 /// otherwise. Both give the same pages and report; records cost less to write and to read.
-const RECORDS_BY_DEFAULT: bool = false;
+const RECORDS_BY_DEFAULT: bool = true;
 
 /// `--images-plan-out`: the file, the page range and the image settings.
 type PlanOut = (NewFile, (Option<u32>, Option<u32>), String);
@@ -802,8 +803,9 @@ fn convert(
             Some(99) => eprintln!(
                 "pdftomarkdown: {} exited with status 99 (bad arguments: a page range past the last \
                  page, or not the DocSlurp pdftotext, which needs -bbox-layout -wordmeta -rules \
-                 -compact-layout)",
-                exe.display()
+                 -compact-layout{})",
+                exe.display(),
+                if records { " -records; --handoff xhtml works without it" } else { "" }
             ),
             // -q hides poppler's message; name its documented exit codes instead
             Some(1) => eprintln!(
