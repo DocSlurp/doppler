@@ -41,7 +41,7 @@ doppler_add_fuzzer(pagefacts_basic_fuzzer SOURCES pagefacts_fuzzer.cc DEFINES DO
 doppler_add_fuzzer(pagefacts_full_fuzzer SOURCES pagefacts_fuzzer.cc DEFINES DOPPLER_FUZZ_FACTS_LEVEL="full")
 
 doppler_add_fuzzer(pdftotext_layout_fuzzer
-  SOURCES pdftotext_layout_fuzzer.cc ${CMAKE_SOURCE_DIR}/utils/FontRecovery.cc ${CMAKE_SOURCE_DIR}/utils/Type3FontRecovery.cc ${CMAKE_SOURCE_DIR}/utils/printencodings.cc
+  SOURCES pdftotext_layout_fuzzer.cc ${CMAKE_SOURCE_DIR}/utils/TextWorker.cc ${CMAKE_SOURCE_DIR}/utils/FontRecovery.cc ${CMAKE_SOURCE_DIR}/utils/Type3FontRecovery.cc ${CMAKE_SOURCE_DIR}/utils/printencodings.cc
   LIBS ${_fonts})
 add_dependencies(pdftotext_layout_fuzzer doppler_commit_header)
 
