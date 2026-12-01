@@ -10,8 +10,10 @@
 #
 # BUILD (default ./build-fuzz) is the build tree, WORK (default $BUILD/fuzz-work) holds seeds/,
 # corpus/<name>/, artifacts/<name>/ and logs/<name>.log. RSS_MB (default 2048) is libFuzzer's
-# -rss_limit_mb and MALLOC_MB (default RSS_MB) its -malloc_limit_mb; TIMEOUT (default 30) its
-# per-input -timeout in seconds. Extra libFuzzer options can follow "--" with run.
+# -rss_limit_mb and MALLOC_MB (default RSS_MB) its -malloc_limit_mb; TIMEOUT (default 60) its
+# per-input -timeout in seconds. KEEP_GOING=1 (the default) runs libFuzzer in fork mode and keeps
+# fuzzing after a crash, timeout or OOM (each is saved), so a time-capped run finds more than
+# the first; KEEP_GOING=0 stops at the first. Extra libFuzzer options can follow "--" with run.
 set -eu
 
 SRC=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,7 +21,8 @@ BUILD=${BUILD:-$PWD/build-fuzz}
 WORK=${WORK:-$BUILD/fuzz-work}
 RSS_MB=${RSS_MB:-2048}
 MALLOC_MB=${MALLOC_MB:-$RSS_MB}
-TIMEOUT=${TIMEOUT:-30}
+TIMEOUT=${TIMEOUT:-60}
+KEEP_GOING=${KEEP_GOING:-1}
 HARNESSES="pagecount_fuzzer pagefacts_basic_fuzzer pagefacts_full_fuzzer pdftotext_layout_fuzzer fontrecovery_fuzzer scancopy_fuzzer"
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=1:allocator_may_return_null=1:handle_abort=1}
 export UBSAN_OPTIONS=${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=1}
@@ -79,7 +82,9 @@ run)
     fi
     echo "fuzzing $name for ${seconds}s: $WORK/logs/$name.log" >&2
     status=0
-    "$BUILD/fuzz/$name" -max_total_time="$seconds" -timeout="$TIMEOUT" -rss_limit_mb="$RSS_MB" -malloc_limit_mb="$MALLOC_MB" \
+    keep=""
+    [ "$KEEP_GOING" = 1 ] && keep="-fork=1 -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1"
+    "$BUILD/fuzz/$name" $keep -max_total_time="$seconds" -timeout="$TIMEOUT" -rss_limit_mb="$RSS_MB" -malloc_limit_mb="$MALLOC_MB" \
         -max_len=262144 -dict="$SRC/fuzz/pdf.dict" -print_final_stats=1 \
         -artifact_prefix="$WORK/artifacts/$name/" "$@" "$WORK/corpus/$name" > "$WORK/logs/$name.log" 2>&1 || status=$?
     tail -n 20 "$WORK/logs/$name.log" >&2

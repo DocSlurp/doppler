@@ -2928,6 +2928,12 @@ void FlateStream::getRawChars(int nChars, int *buffer)
 {
     for (int i = 0; i < nChars; ++i) {
         buffer[i] = doGetRawChar();
+        if (buffer[i] == EOF) {
+            // DocSlurp: EOF is final (until a rewind), so the rest of the request is EOF too;
+            // a predictor row of a huge /Columns no longer costs a call per missing byte
+            std::fill(buffer + i + 1, buffer + nChars, EOF);
+            return;
+        }
     }
 }
 

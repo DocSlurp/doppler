@@ -17,7 +17,7 @@ All PDF harnesses open the input from memory and draw at most the first 4 pages;
 1 MiB are skipped and the `.options` files cap `max_len` at 256 KiB. The page-facts and
 font-recovery harnesses also stop drawing after 4 s of an input (Gfx's abort check), and every
 text device has the decoded content read budget on, so a slow input is cut short rather than
-reported as a timeout; libFuzzer's `-timeout` (30 s) is left for real hangs. `fuzz_common.h`
+reported as a timeout; libFuzzer's `-timeout` (60 s: one page's 64 MiB content budget can take tens of seconds under sanitizers) is left for real hangs. `fuzz_common.h`
 holds these limits.
 
 The harnesses that drive a util (`pdfpagecount.cc`, `pdftotext.cc`, `pdfregions.cc`) include its

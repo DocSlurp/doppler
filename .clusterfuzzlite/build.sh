@@ -51,7 +51,7 @@ cd "$SRC/doppler/docslurp/doppler-md"
 cargo fuzz build -O
 for t in xhtml_parse convert; do
   cp "fuzz/target/x86_64-unknown-linux-gnu/release/$t" "$OUT/doppler_md_$t"
-  printf '[libfuzzer]\nmax_len = 262144\ntimeout = 30\n' > "$OUT/doppler_md_$t.options"
+  printf '[libfuzzer]\nmax_len = 262144\ntimeout = 60\n' > "$OUT/doppler_md_$t.options"
 done
 mkdir -p "$WORK/md-seeds"
 python3 "$SRC/doppler/fuzz/make_md_seeds.py" "$WORK/md-seeds" --pdftotext "$BUILD/utils/pdftotext" --pdfs "$WORK/seeds/pdftotext_layout_fuzzer"
