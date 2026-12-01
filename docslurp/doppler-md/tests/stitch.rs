@@ -47,9 +47,20 @@ fn page(body: &str) -> String {
     format!("<page width=\"612\" height=\"792\">{body}</page>")
 }
 
+/// The pages without the per-table method and confidence comments (`<!-- doppler:table method=...
+/// -->`, checked in tests/table_structure.rs): these tests are about the continuation markers.
+fn without_table_markers(pages: Vec<String>) -> Vec<String> {
+    pages
+        .into_iter()
+        .map(|p| {
+            p.split("\n\n").filter(|b| !b.starts_with("<!-- doppler:table method=")).collect::<Vec<_>>().join("\n\n")
+        })
+        .collect()
+}
+
 fn convert(xhtml: &str, markers: bool) -> Vec<String> {
     let o = Options { markers, ..Options::default() };
-    to_markdown_report_with(xhtml, &Params::default(), &o).0
+    without_table_markers(to_markdown_report_with(xhtml, &Params::default(), &o).0)
 }
 
 const HEADER: [&str; 3] = ["Name", "Quantity", "Price"];
@@ -135,7 +146,18 @@ fn small_text(y: f64, t: &str, size: f64) -> String {
 fn convert_with(xhtml: &str, past_notes: bool) -> Vec<String> {
     let o = Options { markers: true, ..Options::default() };
     let p = Params { stitch_past_notes: past_notes, ..Params::default() };
-    to_markdown_report_with(xhtml, &p, &o).0
+    without_table_markers(to_markdown_report_with(xhtml, &p, &o).0)
+}
+
+#[test]
+fn the_table_marker_goes_before_the_continuation_marker() {
+    let xhtml = page(&table(560.0, Some(HEADER), 1)) + &page(&table(60.0, Some(HEADER), 9));
+    let o = Options { markers: true, ..Options::default() };
+    let pages = to_markdown_report_with(&xhtml, &Params::default(), &o).0;
+    assert!(pages[0].starts_with("<!-- doppler:table method=whitespace confidence="), "{}", pages[0]);
+    let rest = pages[1].split_once(" -->\n\n").map(|x| x.1).unwrap_or("");
+    assert!(pages[1].starts_with("<!-- doppler:table method=whitespace confidence="), "{}", pages[1]);
+    assert!(rest.starts_with("<!-- doppler:table-continued header=repeated -->\n\n| Name |"), "{}", pages[1]);
 }
 
 #[test]

@@ -342,15 +342,33 @@
           "properties": { "readableGlyphs": { "$ref": "#/$defs/count" }, "unreadableGlyphs": { "$ref": "#/$defs/count" }, "stackedRegions": { "$ref": "#/$defs/count" }, "fractionBars": { "$ref": "#/$defs/count" }, "matrixRegions": { "$ref": "#/$defs/count" } }
         },
         "tableLayout": {
-          "description": "full: ruledGrids (grids with rows of words in cells and column lines), whitespaceTables, shadedRowTables, rasterTableLike, outlinedTextGrids, mathGrids (grids and tables whose words are mostly math-font words, plus matrixRegions). Added within /1.",
+          "description": "full: ruledGrids (grids with rows of words in cells and column lines), whitespaceTables, shadedRowTables, rasterTableLike, outlinedTextGrids, mathGrids (grids and tables whose words are mostly math-font words, plus matrixRegions), and tables (each listed table with its method and confidence). Added within /1.",
           "type": "object",
-          "properties": { "ruledGrids": { "$ref": "#/$defs/count" }, "whitespaceTables": { "$ref": "#/$defs/count" }, "shadedRowTables": { "$ref": "#/$defs/count" }, "rasterTableLike": { "$ref": "#/$defs/count" }, "outlinedTextGrids": { "$ref": "#/$defs/count" }, "mathGrids": { "$ref": "#/$defs/count" } }
+          "properties": { "ruledGrids": { "$ref": "#/$defs/count" }, "whitespaceTables": { "$ref": "#/$defs/count" }, "shadedRowTables": { "$ref": "#/$defs/count" }, "rasterTableLike": { "$ref": "#/$defs/count" }, "outlinedTextGrids": { "$ref": "#/$defs/count" }, "mathGrids": { "$ref": "#/$defs/count" },
+            "tables": {
+              "description": "full: the ruled grids, rule tables and whitespace tables counted above, top to bottom, at most 64, each with how it was found (method), its kind, box, rows, columns and a confidence in [0, 1] (README, Table confidence). Optional: absent from earlier builds. Added within /1.",
+              "type": "array", "maxItems": 64,
+              "items": {
+                "type": "object",
+                "required": ["method", "kind", "bbox", "rows", "columns", "confidence"],
+                "properties": {
+                  "method": { "enum": ["ruled", "whitespace"] },
+                  "kind": { "enum": ["grid", "rules", "whitespace"] },
+                  "bbox": { "$ref": "#/$defs/box" },
+                  "rows": { "$ref": "#/$defs/count" },
+                  "columns": { "$ref": "#/$defs/count" },
+                  "confidence": { "$ref": "#/$defs/ratio" }
+                }
+              }
+            },
+            "tablesTruncated": { "type": "boolean", "description": "full: more than 64 tables, or their statistics or the page's analysis ran out of their work budget (some confidences are low for want of work). Optional; added within /1." } }
         },
         "mathFlags": { "type": "array", "items": { "$ref": "#/$defs/mathFlag" }, "uniqueItems": true, "maxItems": 32, "description": "full: mathBits as names, in bit order" },
         "tableFlags": { "type": "array", "items": { "$ref": "#/$defs/tableFlag" }, "uniqueItems": true, "maxItems": 32, "description": "full: tableBits as names, in bit order" },
         "mathBits": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "mathtables (any level): one bit per math encoding the router tells apart; bit i is the i-th mathFlag name (README, bit layout). Added within /1." },
         "tableBits": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "mathtables (any level): one bit per table encoding; bit i is the i-th tableFlag name. Added within /1." },
         "encodingCounts": { "type": "integer", "minimum": 0, "maximum": 4503599627370495, "description": "mathtables (any level): 13 four-bit log2 buckets (0 for 0, else floor(log2 n) + 1, at most 15), nibble i at bits 4i..4i+3, 52 bits so a double holds it exactly; nibbles 5, 7 and 11 are reserved (always 0). README, bit layout. Added within /1." },
+        "filledFields": { "type": "integer", "minimum": 1, "description": "any level, only when not zero: the page's filled form fields: the same count as forms.filled (hidden and password fields count). Added within /1." },
         "forms": {
           "type": "object",
           "required": ["fields", "text", "checkbox", "radio", "choice", "signature", "pushButton", "filled", "empty", "valueAppearanceMismatch", "signed", "unsigned", "truncated"],

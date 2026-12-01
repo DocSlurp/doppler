@@ -18,3 +18,4 @@ docslurp_add_test(pdftotext-output-type3-font-size test_type3_font_size.py)
 docslurp_add_test(pdftotext-output-rules test_rules.py)
 
 docslurp_add_test(pdftotext-output-compact-layout test_compact_layout.py)
+docslurp_add_test(pdftotext-output-annots test_annots.py)

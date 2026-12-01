@@ -132,7 +132,7 @@ treat it as an internal backend and do not depend on its flags or output format.
 | `pdftotext FILE.pdf -` | `pdftomarkdown FILE.pdf` |
 | `pdftotext -f N -l M FILE.pdf -` | `pdftomarkdown -f N -l M FILE.pdf` |
 | `pdftotext -upw PW FILE.pdf -` | `pdftomarkdown --upw PW FILE.pdf` |
-| `pdftotext -bbox-layout -wordmeta -rules FILE.pdf - \| doppler-md` | `pdftomarkdown --strict FILE.pdf` |
+| `pdftotext -bbox-layout -wordmeta -rules -annots FILE.pdf - \| doppler-md` | `pdftomarkdown --strict FILE.pdf` |
 | (restitching pictures, tables and paragraphs across pages) | `pdftomarkdown --markers FILE.pdf`, see [doppler-md](docslurp/doppler-md/README.md#restitching-markers---markers) |
 | `pdfimages` / cropping figures yourself | `pdftomarkdown --images-dir DIR FILE.pdf` (WebP/SVG per marked picture and figure, the original JPEG (metadata stripped) or a 1-bit PNG per scanned page, at the path its Markdown link names, `manifest.json`), see [doppler-md](docslurp/doppler-md/README.md#extracting-images-and-figures---images-dir) |
 | `... \| doppler-md --html` | `pdftomarkdown --html FILE.pdf` |
@@ -162,7 +162,7 @@ budget grows with the page count (50 million units plus 20,000 a page, at most 2
 [doppler-md](docslurp/doppler-md/README.md#streaming).
 
 `docslurp/doppler-md` builds `pdftomarkdown` (`cargo build --release` there), which runs this
-fork's `pdftotext -bbox-layout -wordmeta -rules -compact-layout` and converts its XHTML to
+fork's `pdftotext -bbox-layout -wordmeta -rules -annots -compact-layout` and converts its XHTML to
 Markdown in one step: `PDFTOTEXT=build/utils/pdftotext
 docslurp/doppler-md/target/release/pdftomarkdown [--html] [--strict] FILE.pdf`. `--html` writes
 tables as HTML, `--strict` keeps full-precision coordinates (the old pipe's exact output). See

@@ -13,6 +13,7 @@
 #include "PageFacts.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -399,6 +400,7 @@ constexpr uint64_t maxFormBytes = 64ull << 20; // bytes of string form values fe
 constexpr int maxTreeNodes = 10000; // outline items and name-tree nodes walked
 constexpr uint64_t maxTreeEntries = 1000000; // name-tree entries counted (embeddedFiles)
 constexpr size_t maxStringPoints = 128; // producer and creator code points
+constexpr size_t maxFactTables = 64; // tableLayout.tables listed
 constexpr size_t maxXfaBytes = 1 << 20;
 
 class Json
@@ -2480,6 +2482,12 @@ struct ColumnStats
 {
     size_t rows = 0, gutters = 0, words = 0, cells = 0, longCells = 0, mathWords = 0;
     double meanRowGap = 0; // mean vertical pitch of the rows over the median word height
+    // the components of a table's confidence (tableLayout.tables): filled cells over rows x
+    // columns; rows whose filled cells number the median count, give or take one; cells whose
+    // left edge, right edge or centre (the best of the three, per column) lies within a quarter
+    // word height and a point of the column's median; and per gutter the rows with words on both
+    // sides of it, averaged
+    double fill = 0, rowConsistency = 0, alignment = 0, gutterSupport = 0;
 };
 
 ColumnStats columnStats(std::vector<const AWord *> ws, double minGutter, size_t minSides, Budget &budget)
@@ -2544,12 +2552,25 @@ ColumnStats columnStats(std::vector<const AWord *> ws, double minGutter, size_t 
         }
     }
     st.gutters = valid.size();
+    double support = 0;
+    for (const auto &g : valid) {
+        size_t both = 0;
+        for (const Row &r : rows) {
+            both += r.x0 < g.first && r.x1 > g.second;
+        }
+        support += double(both) / double(rows.size());
+    }
+    st.gutterSupport = valid.empty() ? 0.0 : support / double(valid.size());
     if (!budget.spend(ws.size() * (valid.size() + 1))) {
         return st;
     }
-    // words per cell: each row's words by the gutters
+    // words per cell: each row's words by the gutters, and each cell's extent
+    const size_t nc = valid.size() + 1;
+    std::vector<size_t> filled;
+    std::vector<std::vector<std::array<double, 3>>> edges(nc); // per column: left, right, centre of each cell
     for (const Row &r : rows) {
-        std::vector<size_t> perCol(valid.size() + 1, 0);
+        std::vector<size_t> perCol(nc, 0);
+        std::vector<double> lo(nc, INFINITY), hi(nc, -INFINITY);
         for (size_t i = r.first; i < r.end; ++i) {
             const double cx = 0.5 * (ws[i]->x0 + ws[i]->x1);
             size_t col = 0;
@@ -2557,14 +2578,72 @@ ColumnStats columnStats(std::vector<const AWord *> ws, double minGutter, size_t 
                 ++col;
             }
             ++perCol[col];
+            lo[col] = std::min(lo[col], ws[i]->x0);
+            hi[col] = std::max(hi[col], ws[i]->x1);
         }
-        for (size_t n : perCol) {
-            st.cells += n > 0;
-            st.longCells += n > 6;
+        size_t f = 0;
+        for (size_t c = 0; c < nc; ++c) {
+            st.cells += perCol[c] > 0;
+            st.longCells += perCol[c] > 6;
+            f += perCol[c] > 0;
+            if (perCol[c] > 0) {
+                edges[c].push_back({ lo[c], hi[c], 0.5 * (lo[c] + hi[c]) });
+            }
         }
+        filled.push_back(f);
+    }
+    if (!rows.empty()) {
+        st.fill = double(st.cells) / double(rows.size() * nc);
+        std::vector<size_t> sorted = filled;
+        std::ranges::nth_element(sorted, sorted.begin() + sorted.size() / 2);
+        const double mid = double(sorted[sorted.size() / 2]);
+        size_t consistent = 0;
+        for (size_t f : filled) {
+            consistent += std::fabs(double(f) - mid) <= 1.0;
+        }
+        st.rowConsistency = double(consistent) / double(filled.size());
+        const double tol = 1.0 + 0.25 * h;
+        size_t aligned = 0, total = 0;
+        for (const auto &col : edges) {
+            size_t best = 0;
+            for (size_t e = 0; e < 3 && !col.empty(); ++e) {
+                std::vector<double> xs;
+                for (const auto &c : col) {
+                    xs.push_back(c[e]);
+                }
+                std::ranges::nth_element(xs, xs.begin() + xs.size() / 2);
+                const double m = xs[xs.size() / 2];
+                size_t n = 0;
+                for (const auto &c : col) {
+                    n += std::fabs(c[e] - m) <= tol;
+                }
+                best = std::max(best, n);
+            }
+            aligned += best;
+            total += col.size();
+        }
+        st.alignment = total == 0 ? 0.0 : double(aligned) / double(total);
     }
     return st;
 }
+
+// A table's confidence: the mean of its grid support and the column statistics' alignment,
+// fill and row consistency, in [0, 1].
+double tableConfidence(double support, const ColumnStats &cs)
+{
+    const double c = (support + cs.alignment + cs.fill + cs.rowConsistency) / 4.0;
+    return std::isfinite(c) ? std::clamp(c, 0.0, 1.0) : 0.0;
+}
+
+// One table of the page as the facts list it (tableLayout.tables).
+struct FactTable
+{
+    const char *method; // "ruled" or "whitespace"
+    const char *kind; // "grid", "rules" or "whitespace"
+    double x0, y0, x1, y1;
+    size_t rows, columns;
+    double confidence;
+};
 
 // a table candidate is prose when its cells are long: two text columns of a page bracketed by
 // rules, or a paragraph between two rules
@@ -4375,6 +4454,8 @@ void PageFacts::endPage(const TextPage &text, bool displayDepthExceeded)
     };
     std::vector<Region> regions;
     std::vector<RuleTable> rTables, wTables;
+    std::vector<FactTable> factTables; // tableLayout.tables (full)
+    Budget tableBudget; // their statistics' own work budget
     bool rTablesTruncated = false;
     size_t shadedTables = 0;
     uint64_t mathBits = 0, tableBits = 0, encodingCounts = 0;
@@ -4546,6 +4627,8 @@ void PageFacts::endPage(const TextPage &text, bool displayDepthExceeded)
                 if (cs.rows >= 2 && cs.gutters >= 1 && !proseLike(cs)) {
                     ++ruledGrids; // a ruled grid of math is still a table
                     ruled.push_back({ g.x0, g.y0, g.x1, g.y1 });
+                    // column lines from rules: full support; from cell borders drawn cell by cell, less
+                    factTables.push_back({ "ruled", "grid", g.x0, g.y0, g.x1, g.y1, cs.rows, cs.gutters + 1, tableConfidence(g.columns >= 2 ? 1.0 : 0.75, cs) });
                 }
             }
         }
@@ -4558,6 +4641,31 @@ void PageFacts::endPage(const TextPage &text, bool displayDepthExceeded)
         shadedTables = shadedRowTables(text.getRules(), aw, body, pageW, pageH, ruled, budget, &shadedSpans);
         ruled.insert(ruled.end(), shadedSpans.begin(), shadedSpans.end());
         wTables = whitespaceTables(aw, body, ruled, budget);
+        if (full) {
+            // the rule and whitespace tables' column statistics, from the words inside each, on a
+            // budget of their own (the page's analysis budget, and so the bits, stay as they were)
+            auto stats = [&](const RuleTable &t, double minGutter) {
+                std::vector<const AWord *> inside;
+                if (tableBudget.spend(aw.size() + 1)) {
+                    for (const AWord &w : aw) {
+                        const double cx = 0.5 * (w.x0 + w.x1), cy = 0.5 * (w.y0 + w.y1);
+                        if (cx >= t.x0 - 2 && cx <= t.x1 + 2 && cy >= t.y0 - 2 && cy <= t.y1 + 2) {
+                            inside.push_back(&w);
+                        }
+                    }
+                }
+                return columnStats(inside, minGutter, 2, tableBudget);
+            };
+            for (const RuleTable &t : rTables) {
+                const ColumnStats cs = stats(t, 0.8 * body);
+                factTables.push_back({ "ruled", "rules", t.x0, t.y0, t.x1, t.y1, t.rows, t.columns, tableConfidence(0.5 + 0.5 * cs.gutterSupport, cs) });
+            }
+            for (const RuleTable &t : wTables) {
+                const ColumnStats cs = stats(t, body);
+                factTables.push_back({ "whitespace", "whitespace", t.x0, t.y0, t.x1, t.y1, t.rows, t.columns, tableConfidence(cs.gutterSupport, cs) });
+            }
+            std::ranges::stable_sort(factTables, [](const FactTable &a, const FactTable &b) { return a.y0 < b.y0 || (a.y0 == b.y0 && a.x0 < b.x0); });
+        }
         std::vector<FlowBox> bars; // fraction-bar candidates: thin, short horizontal rules
         for (const TextRule &r : text.getRules()) {
             const double w = r.xMax - r.xMin, hh = r.yMax - r.yMin;
@@ -5071,8 +5179,8 @@ void PageFacts::endPage(const TextPage &text, bool displayDepthExceeded)
         }
     }
 
-    // E, F: forms and annotations
-    if (wants(Forms | Annots) && s.page) {
+    // E, F: forms and annotations (widgets are read at every level: filledFields)
+    if (s.page) {
         ::Annots *annots = s.page->getAnnots();
         static constexpr const char *subtypeNames[] = { "text",  "link", "freeText", "line",           "square", "circle", "polygon", "polyLine", "highlight",   "underline", "squiggly",  "strikeOut", "stamp",
                                                         "caret", "ink",  "popup",    "fileAttachment", "sound",  "movie",  "widget",  "screen",   "printerMark", "trapNet",   "watermark", "threeD",    "richMedia" };
@@ -5114,7 +5222,7 @@ void PageFacts::endPage(const TextPage &text, bool displayDepthExceeded)
                         ++linkOther;
                     }
                 }
-                if (a->getType() == Annot::typeWidget && wants(Forms)) {
+                if (a->getType() == Annot::typeWidget) {
                     // past the document's form budget a widget is not read, and not counted
                     const WidgetField w = formObjects.exhausted() ? WidgetField() : widgetField(a->getAnnotObj(), formObjects);
                     if (formObjects.exhausted()) {
@@ -5147,6 +5255,11 @@ void PageFacts::endPage(const TextPage &text, bool displayDepthExceeded)
                     }
                 }
             }
+        }
+        // the page's filled fields, whose values pdftomarkdown writes (pdftotext -annots), at
+        // every level; absent when none
+        if (filledN > 0) {
+            j.kint("filledFields", filledN);
         }
         if (wants(Forms)) {
             j.kopen("forms");
@@ -5278,6 +5391,22 @@ void PageFacts::endPage(const TextPage &text, bool displayDepthExceeded)
         j.kint("rasterTableLike", rasterTableLike);
         j.kint("outlinedTextGrids", outlinedGrids);
         j.kint("mathGrids", mathGrids);
+        j.kopen("tables", '[');
+        for (size_t i = 0; i < factTables.size() && i < maxFactTables; ++i) {
+            const FactTable &t = factTables[i];
+            j.open();
+            j.kenum("method", t.method);
+            j.kenum("kind", t.kind);
+            // (clamped as the other boxes' points are, without a range warning of its own)
+            auto pt = [](double v) { return std::clamp(std::isfinite(v) ? v : 0.0, -maxPoint, maxPoint); };
+            j.kbox("bbox", pt(t.x0), pt(t.y0), pt(t.x1), pt(t.y1));
+            j.kint("rows", t.rows);
+            j.kint("columns", t.columns);
+            j.kratio("confidence", t.confidence);
+            j.close();
+        }
+        j.close(']');
+        j.kbool("tablesTruncated", factTables.size() > maxFactTables || tableBudget.hit || budget.hit);
         j.close();
         j.kmask("mathFlags", static_cast<unsigned>(mathBits), mathBitNames, mathBitCount);
         j.kmask("tableFlags", static_cast<unsigned>(tableBits), tableBitNames, tableBitCount);

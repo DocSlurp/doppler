@@ -84,9 +84,11 @@ fn pdftomarkdown_matches_the_pipe() {
     std::fs::write(&pdf, tiny_pdf()).unwrap();
     let pdf_s = pdf.to_str().unwrap();
 
-    // (a) --strict: the same bytes as `pdftotext -bbox-layout -wordmeta -rules FILE - | doppler-md`
-    let xhtml =
-        Command::new(&pdftotext).args(["-q", "-bbox-layout", "-wordmeta", "-rules", pdf_s, "-"]).output().unwrap();
+    // (a) --strict: the same bytes as `pdftotext -bbox-layout -wordmeta -rules -annots FILE - | doppler-md`
+    let xhtml = Command::new(&pdftotext)
+        .args(["-q", "-bbox-layout", "-wordmeta", "-rules", "-annots", pdf_s, "-"])
+        .output()
+        .unwrap();
     assert!(xhtml.status.success());
     let mut md = Command::new(DOPPLER_MD).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     std::io::Write::write_all(md.stdin.as_mut().unwrap(), &xhtml.stdout).unwrap();

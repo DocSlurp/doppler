@@ -550,7 +550,7 @@ fn spans_html(
                 return None;
             }
             out.push_str("<td>");
-            out.push_str(&t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;"));
+            out.push_str(&crate::scripts::html_cell(&t));
             out.push_str("</td>");
         }
         out.push_str("</tr>\n");
@@ -585,9 +585,7 @@ fn spans_html(
                 out.push_str(&format!(" colspan=\"{}\"", cb - ca + 1));
             }
             out.push('>');
-            out.push_str(
-                &texts[k].replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;"),
-            );
+            out.push_str(&crate::scripts::html_cell(&texts[k]));
             out.push_str("</td>");
         }
         out.push_str("</tr>\n");

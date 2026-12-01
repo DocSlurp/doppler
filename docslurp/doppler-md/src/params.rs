@@ -17,11 +17,15 @@ macro_rules! params {
         pub struct Params {
             $( $(#[doc = $doc])* pub $name: params!(@ty $ty), )*
             pub use_blocks: UseBlocks,
+            /// The hyphenated words of the pages in the furniture window, for end-of-line
+            /// hyphens in prose (hyphens.rs); set by the converter for each page, `None` by
+            /// default (then a line-end hyphen is dropped, as before)
+            pub hyphen_words: Option<crate::hyphens::Evidence>,
         }
 
         impl Default for Params {
             fn default() -> Self {
-                Params { $( $name: $def, )* use_blocks: UseBlocks::Auto }
+                Params { $( $name: $def, )* use_blocks: UseBlocks::Auto, hyphen_words: None }
             }
         }
 
@@ -128,6 +132,13 @@ params! {
     /// line ending before this share of block width ends a paragraph
     short_line: num = 0.8,
     dehyphenate: flag = true,
+    /// superscripts and subscripts outside `--math` (scripts.rs): a word at most `script_size`
+    /// times the size of the word before it, its baseline at least `script_shift` of that size
+    /// above or below, starting within `script_gap` of that size after it
+    scripts: flag = true,
+    script_size: num = 0.85,
+    script_shift: num = 0.1,
+    script_gap: num = 0.3,
     tables: flag = true,
     /// horizontal gap / font size that splits a line into cells
     cell_gap: num = 0.9,
@@ -200,6 +211,19 @@ params! {
     /// read tables drawn as filled cell boxes (white or shaded cells between thin borders) from
     /// the boxes: each cell's lines stay in one cell (see `box_cells`)
     box_cell_tables: flag = true,
+    /// multi-level ruled headers: a row of cells under a header is not a caption, a header cell's
+    /// lines join with spaces, a header word between columns stays in the cell over it, and an
+    /// upper header cell spanning several columns is compounded over each (`colspan` in HTML)
+    ruled_header_spans: flag = true,
+    /// the lines of a ruled cell read one by one and joined as a paragraph's lines are
+    ruled_cell_lines: flag = true,
+    /// a band of one-cell lines side by side on a baseline is a row, not a caption between tables
+    ruled_row_not_caption: flag = true,
+    /// split a cell holding two numbers set under two numeric columns of the other rows, and
+    /// keep a bracketed citation (`[39]`) in the cell before it
+    numeric_column_split: flag = true,
+    /// two narrow columns of hyphen-broken prose (a newspaper page) are text columns, not a table
+    prose_column_guard: flag = true,
     /// rule bands are rows when there are this many per visual row
     band_rows: num = 0.6,
     /// a rule gap this many times the group's median splits two tables

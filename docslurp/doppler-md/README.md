@@ -57,7 +57,7 @@ or piping its XHTML into `doppler-md`, is deprecated (see the table in
 you already have.
 
 `pdftomarkdown FILE.pdf` is PDF to Markdown in one step. It runs
-`pdftotext -q -bbox-layout -wordmeta -rules -compact-layout` with `-f`, `-l`, `-opw` and `-upw`
+`pdftotext -q -bbox-layout -wordmeta -rules -annots -compact-layout` with `-f`, `-l`, `-opw` and `-upw`
 passed through (`--opw`/`--upw` are accepted too) and converts its XHTML as it arrives.
 pdftotext's stderr is passed through. pdftotext is `$PDFTOTEXT` if set, else the `pdftotext` next
 to the `pdftomarkdown` executable; it must be the DocSlurp fork. A `pdftotext` on `PATH` is never
@@ -68,7 +68,7 @@ Passwords are visible in the process list, as with pdftotext. `--` ends the opti
 `-compact-layout` writes word coordinates at 0.001-point precision, which saves pdftotext time
 (see PERF.md for the measurement and the quality check). A word that lands on the other side of
 a layout threshold can change the output, so `--strict` drops it: `pdftomarkdown --strict
-FILE.pdf` writes the same bytes as `pdftotext -bbox-layout -wordmeta -rules FILE.pdf - |
+FILE.pdf` writes the same bytes as `pdftotext -bbox-layout -wordmeta -rules -annots FILE.pdf - |
 doppler-md`, the form the golden set and `parity.sh` use.
 
 ## Batches (`--batch`)
@@ -249,6 +249,9 @@ byte-identical.
   a matching header or an explicit continuation note. Body text between parts prevents a join. HTML tables with explicit spans stay separate. The option is independent of
   `--page-markers` and cannot be combined with `--markers` or `--images-dir`. Convert
   complete documents to join across all their page boundaries.
+- **Tables.** `<!-- doppler:table method=ruled confidence=0.93 -->` before every table, and its
+  entry in the report's `tables`: see [Table method and
+  confidence](#multi-level-headers-split-columns-prose-columns-and-table-confidence).
 - **Paragraphs across pages.** `<!-- doppler:paragraph-continued -->` above a paragraph that
   goes on, in lowercase, from a last paragraph with no end of sentence. Join with a space, or
   without one after a hyphen.
@@ -611,6 +614,104 @@ field boxes, charts, org-chart boxes and photo labels stay as they were.
   `*caption*`. One that starts with a multi-level section number (`4.6.3.2`, `2.1.`) and opens
   body text is the next section's heading (`### 4.6.3.2 ...`); a caption such as
   `Table 4.6-2 ...` stays a caption.
+
+## Multi-level headers, split columns, prose columns and table confidence
+
+Five parameters (all on by default; `--params '{"name":0}'` restores the old output; with all
+five off and without `--markers` the output is byte-identical to 0.1.2):
+
+- `ruled_header_spans`: **multi-level headers in ruled tables.** When a rule under the header
+  runs under some header cells only (a rule under `Accidental Deaths` but not under `Year`), the
+  bands above it and the band under it are the header's levels. Each band is cut into the
+  table's columns: two columns are one cell unless a vertical rule crosses the band between them
+  (with no vertical rule in the header, unless no text bridges the gap: booktabs with
+  `\cmidrule`), and a cell goes on into the band below where no rule separates them and that
+  band has a cell over the same columns. A cell must span columns (a header of stacked lines
+  only is read as before), cells must be rectangles, a cell spanning anything must hold text, the
+  rule closing the header must cover 95% of the table's width, no header cell may hold a value (a
+  number with a decimal point or separator, or of five digits), a cell spanning columns may hold
+  no number but a year or a range of years, and no label may sit over a value in the same columns
+  (a data row): otherwise the header is read as before. Without vertical rules, a cell spans a
+  gutter when one of its words crosses the gutter's middle, or when two words of one line a word
+  space apart sit either side of it over a rule under both columns that does not span the table
+  (labels that each sit over their own column, `2019` and `2020`, stay apart). The first four
+  inner rules are looked at, so a header has five bands at most.
+  - **Pipe tables have no spans, so the header is one compound row**: each column gets the text
+    of every header cell over it, top level first, joined by ` / `. An upper cell spanning
+    several columns is repeated over each: `Accidental Deaths / Incidence | Accidental Deaths /
+    Rate`. A cell spanning header rows counts once (`Sl. No.`).
+  - With `--html` the header is a `<thead>` of its levels with `colspan` and `rowspan`; the
+    body follows in `<tbody>`.
+  - The header's words go to the column of their middle (or the nearest one), inside its cell.
+  - With `--html`, a ruled grid whose cells the rules close (`rowspan`/`colspan` read from the
+    rules, header and body) keeps that reading; the `<thead>` above is used otherwise.
+  - The header is never split from its body: a short ruled table (three bands and six rows at
+    most) whose first row holds no number, with a borderless table at least twice as long
+    right under it whose columns it overlaps in order (none over several; three quarters of the
+    body's columns at least), is that table's header: its rows go on top of the body's. Past
+    its first row the header may hold only stacked lines of its labels (no digit, fewer columns
+    than the first row and only ones it fills, joined to it), rows of column numbers (short
+    cells with a digit, half the columns filled) and one row of lower-level labels: a small
+    table of its own (two rows of entries) is never taken.
+- `ruled_cell_lines`: the lines of a ruled cell are read one by one and joined as a paragraph's
+  are (a space between lines, a word broken by a hyphen made whole). They were read as one line,
+  which glued words at line ends (`Populationgrowth`, `Total2`) and could scramble the order of
+  a cell's lines.
+- `ruled_row_not_caption`: in a group of three rules or more, a top band (one of the first
+  two) whose lines sit side by side on one baseline, hold no digit and two letters each (not the
+  `/*` of a code listing) is a header row, not a
+  caption between two tables; after such a header row, any band of side-by-side lines is a row
+  too. Lines of one band that each fill the same columns (half the table's, two at least) are
+  rows of their own rather than the lines of one row's cells (rules drawn under every other
+  row): below the first band, or in it too when two later bands hold several rows. (This half
+  reads a cell's lines one by one, so it acts only with `ruled_cell_lines`.)
+- `numeric_column_split`: a column that holds two numbers in many rows (`2.3 · 10^19   1.4 ·
+  10^20` under one header spanning both) is two columns: the gutters missed the gap because a
+  value centred across both, or a header, crosses it. The column is split at the gap the rows
+  with two numbers share (`narrow_gutter` font sizes wide at least) when at least three rows,
+  and a third of the rows with a number there, have two, and at most a quarter of those (or
+  one) cross the gap, and at most two rows of text (or 15% of the rows) cross it; at most 16
+  splits a table. The two halves meet at the gap's middle. A number in scientific notation (`3.3 · 10^18`)
+  stays whole, in the column of its middle; a bracketed citation after a name in the same cell
+  (`Deep-Att + PosUnk Ensemble [39]`) stays in the name's cell.
+- `prose_column_guard`: **columns of running text are not a table.** A borderless table of two
+  or three columns that all hold prose (a newspaper's narrow columns, read line by line across the gutter) is
+  rejected: at least three rows, no column of numbers, every column three cells or more with a
+  median of four words or more (of two columns, one may be a caption beside the text, one or
+  two cells), a first column that is not labels ending in a colon, and text running on from row
+  to row (a sixth of the cells end in a hyphen broken word, or seven in ten end without sentence
+  punctuation and three in ten start in lower case). Its lines are read column by column, top
+  to bottom, in the table's place: a column's lines join as a paragraph's (hyphenated words made
+  whole), and a paragraph ends at a row where the column is empty, after a gap of one and a half
+  times the rows' median pitch, or where an indented line follows an end of sentence. Key/value tables, numbered and bulleted lists and tables of short
+  cells are unaffected.
+
+**Table method and confidence** (`--markers`). Each table written gets
+`<!-- doppler:table method=M confidence=C -->` before it (before its `table-continued`
+marker, if any, which stays right above the table), and the report's `tables` lists it:
+`{"page", "index", "method", "rows", "columns", "bbox", "confidence", "grid_support",
+"column_alignment", "fill_ratio", "row_consistency"}` (at most 100,000 a document; past that
+`tables_dropped` counts the rest, whose markers stand). `method` is `ruled` (from drawn rules:
+a ruled grid, booktabs rules or cell boxes) or `whitespace` (from the gaps between words; a ruled
+header joined to a borderless body is `whitespace`). `confidence` (two decimals) is the mean of
+four components in [0, 1]:
+
+| component | |
+|---|---|
+| `grid_support` | ruled: half the share of its top and bottom edges drawn as rules, half the share of its inner column boundaries backed by vertical rules over half its height (without vertical rules, the gutter clearance below); whitespace: the share of (line, gutter) pairs no word crosses, times 0.5 plus half the gutters' median width over a font size (at most 1) |
+| `column_alignment` | per column, the share of its cells (one per line) whose left edge, right edge or centre (the best of the three) lies within a point and a quarter font size of the column's median; the mean over columns weighted by their cells |
+| `fill_ratio` | filled cells over rows times columns |
+| `row_consistency` | rows (past the first row, when there are three rows or more) whose filled cells number the median count, give or take one |
+
+Route tables under a threshold of your choosing (0.6, say) to a vision model; the score is a
+heuristic over the layout, not a calibrated probability. It is computed only with `--markers`.
+A table of more than 100,000 words or 4,096 columns, or whose columns are not in order, or a
+page whose tables visit more than a million words and rules in all, gets
+`confidence=` (empty) and `"confidence": null`, never a partial score. Tables inside a rotated
+region are written inside it and get no marker. The page facts carry the router's view of the
+same thing before any layout (`tableLayout.tables`, see
+[page-facts README](../page-facts/README.md#math-and-table-encodings-mathtables)). Without
+`--markers` the Markdown and the report are unchanged.
 
 ## Streaming
 
@@ -1305,11 +1406,66 @@ the last rows (`DISPLAY_DEV_*`, whose name and description share one cell) stay 
 after the table, and a listing of a colour-management configuration file (a name, an ICC file
 and four flags per line) becomes a six-column table.
 
+## Scripts, links, form fields and hyphens
+
+Four kinds of content that plain word text loses are kept (outside `--math`, which reads
+scripts as LaTeX itself). Everything else is unchanged.
+
+- **Superscripts and subscripts.** pdftotext writes a raised or lowered run of smaller glyphs as
+  words of their own (`-wordmeta` gives each its size and baseline). A word at most 0.85 times
+  the size of the word before it (`script_size`), its baseline 0.1 to 0.65 of that size above or
+  below (`script_shift`), starting within 0.3 of that size after it (`script_gap`), joins that
+  word: `10²⁰`, `O(n² · d)`, `x₁`, `gradients⁴.` when every character has a Unicode superscript or
+  subscript form (digits, `+ - − = ( )`), else `d<sub>model</sub>`, `W<sub>i</sub><sup>Q</sup>`,
+  `R<sup>d<sub>model</sub></sup>` (nested two levels at most; written as tags in HTML table
+  cells too, while a PDF's own `<sup>` text stays escaped there). The space after a run follows the gap at the base word's size (no more `dk ,`). A line's
+  first word is never a script; a run that pdftotext split onto a line of its own is moved back
+  only when it is digits and signs right after a word ending in a letter or digit. The line keeps
+  its size and baseline, so paragraphs, headings and tables are decided as before.
+  `"scripts": false` in `--params` turns it off.
+- **Links** (`pdftotext -annots`). A link annotation to an `http`, `https` or `mailto` URI
+  becomes `[text](uri)` over the words whose centres it covers. Other schemes (`javascript:`,
+  `file:`, `data:`, relative references) and internal destinations (GoTo, named actions: a page
+  of the PDF has no address in the Markdown) stay plain text. The URI is checked again here, at
+  most 2,048 bytes, with spaces, parentheses, brackets, angle brackets, quotes, backslashes,
+  `|`, `` ` ``, braces, `^` and anything outside printable ASCII percent-encoded, so it cannot
+  end the link, start another or break the line; `[`, `]` and `\` in the link text are escaped.
+  Links are written in paragraphs, headings, captions and list items after every layout decision
+  was made on the plain text; table cells keep plain text. Page facts never carry URIs.
+- **Form fields** (`pdftotext -annots`). A filled text or choice field's value is written after
+  its label: after the nearest word on its row that ends left of it (`Full name: Ada Lovelace`),
+  else after the last word of the nearest line just above it, else on a line of its own where
+  the field is. A check box or radio button is `[x]` (on: its `/AS` is not Off) or `[ ]` by its
+  label: before the nearest word right of it on its row, which then opens a list item, one per
+  widget (`- [x] I agree to the terms`), else after the nearest word left of it. A value or mark
+  joins its label word's text, so no line moves and tables (found from geometry) stay the same;
+  a line opening with a PDF's own word `[x]` is a list item too. The words the field's
+  appearance drew are dropped (pdftotext marks them `widget="1"`). Values are document data and
+  are written as content only; password fields, fields that are not shown (hidden, no view,
+  optional content off, an empty or off-page box), push buttons and signatures are not
+  written. At most 1,000 links and 1,000 fields a page; past 4 million word visits a page the
+  page's links are not applied and its fields go on lines of their own after its other lines.
+  Page facts count filled fields (`filledFields`, the same count as `forms.filled`), never
+  their values.
+- **Line-end hyphens.** A prose line ending in a letter and a hyphen before a line starting in
+  lowercase is one word broken by the layout: joined with the hyphen kept when the hyphenated
+  form appears as a word elsewhere within the furniture window (the whole document without
+  one: `dependent-care`, `position-wise`), with the hyphen and a space before a conjunction
+  followed by a hyphenated or capitalised word (`public- and private-sector`, `Ein- und
+  Ausgang`), else without it (`computing`, `color`). The evidence is the document's
+  own words (at most 4,096 hyphenated words a page, 64 characters each), never a dictionary.
+  Two prose paragraphs in a row are one when the first ends that way and the second starts in
+  lowercase on the next line of its column (a list item's wrapped line, a paragraph the layout
+  cut at the hyphen), unless either line runs across columns; a bold run-in heading broken at
+  a hyphen takes back the bold rest of its word (`### How this publication is arranged.`).
+  Table cells keep their own joining, and nothing is joined across a table, a picture or a page.
+
 ## Output is untrusted Markdown
 
 The Markdown carries text from the PDF as is. Raw HTML (`<script>`, `<img onerror=...>`), links
 and images (`[x](javascript:...)`), and other Markdown syntax in the PDF's text pass through
-unchanged; only table cells are escaped (`\` and `|`; with `--html`, `&`, `<`, `>` and `"` as
+unchanged (the converter's own links are only `http`, `https` and `mailto`, and its own HTML only
+`<sup>` and `<sub>`; form field values are document text like any other); only table cells are escaped (`\` and `|`; with `--html`, `&`, `<`, `>` and `"` as
 HTML entities), and line and paragraph separators in word text become spaces so text cannot add
 lines or table rows. Prose is not escaped in either format. A renderer must treat the output as
 untrusted input: sanitize it, or disable raw HTML and unsafe link schemes. DocSlurp's chat

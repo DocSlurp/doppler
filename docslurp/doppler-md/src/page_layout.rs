@@ -28,6 +28,8 @@ pub(crate) struct PlacedTable {
     pub y1: f64,
     pub header: Option<Vec<String>>,
     pub ruled: bool,
+    /// how sure the layout is of the table's structure (see [`crate::table_quality`])
+    pub quality: Option<crate::table_quality::Quality>,
 }
 
 pub(crate) enum FlowItem {
@@ -49,6 +51,8 @@ pub(crate) enum Block {
         small: bool,
         lines: usize,
         size: f64,
+        /// the lines the text was read from, in order (for links: [`crate::annots`])
+        src: Vec<Rc<Line>>,
     },
     Table(PlacedTable),
     Rendered(Rc<Vec<String>>),
@@ -127,8 +131,16 @@ impl PageLayout {
                 .into_iter()
                 .filter(|(_, t, _)| !crate::tables::not_table_content(&t.rows))
                 .map(|(members, table, (x0, y0, x1, y1))| {
-                    let table =
-                        Rc::new(PlacedTable { table: Rc::new(table), x0, x1, y0, y1, header: None, ruled: true });
+                    let table = Rc::new(PlacedTable {
+                        table: Rc::new(table),
+                        x0,
+                        x1,
+                        y0,
+                        y1,
+                        header: None,
+                        ruled: true,
+                        quality: None,
+                    });
                     ruled.push(table.clone());
                     (members, Elem { line: None, table: Some(Placed::Table(table)), x0, x1, y0, y1 })
                 });
@@ -198,6 +210,10 @@ impl PageLayout {
                     .then_some(Tail { block, ..t })
             });
         }
+        if p.ruled_header_spans {
+            join_band_headers(&mut blocks, body);
+        }
+        join_hyphen_breaks(&mut blocks, p);
         Some(Self { blocks })
     }
 
@@ -205,6 +221,69 @@ impl PageLayout {
     /// leaves open.
     pub(crate) fn stitch(&mut self, prev: &Carry, page_height: f64, p: &Params, seal: &str) -> Carry {
         stitch(&mut self.blocks, prev, page_height, p, seal)
+    }
+
+    /// With `--markers`: a `<!-- doppler:table method=M confidence=C -->` comment before each table
+    /// (before its `table-continued` marker, which stays right above the table; C empty when the
+    /// table was too large to judge), and its entry in `notes`. `page` is the
+    /// PDF page number; `seal` goes into the comments (see [`crate::images::seal`]).
+    pub(crate) fn mark_tables(
+        &mut self,
+        page: &Page,
+        drop: &[bool],
+        number: u32,
+        seal: &str,
+        notes: &mut Vec<crate::table_quality::TableNote>,
+        dropped: &mut usize,
+    ) {
+        use crate::table_quality::{LineIndex, Method, TableNote, assess, fixed2};
+        // how sure the layout is of each table (bounded: see `table_quality`)
+        if self.blocks.iter().any(|b| matches!(b, Block::Table(_))) {
+            let mut index = LineIndex::new(page, drop);
+            for b in &mut self.blocks {
+                if let Block::Table(t) = b {
+                    t.quality = assess(page, &mut index, &t.table, t.ruled, (t.x0, t.y0, t.x1, t.y1));
+                }
+            }
+        }
+        let page = number;
+        let mut out = Vec::with_capacity(self.blocks.len() + 4);
+        let mut index = 0;
+        for b in self.blocks.drain(..) {
+            if let Block::Table(t) = &b {
+                let method = if t.ruled { Method::Ruled } else { Method::Whitespace };
+                let confidence = t.quality.map(|q| fixed2(q.confidence())).unwrap_or_default();
+                let marker = Block::Rendered(Rc::new(vec![format!(
+                    "<!-- doppler{seal}:table method={} confidence={confidence} -->",
+                    method.as_str()
+                )]));
+                // before a `table-continued` marker, which stays right above its table
+                let own = format!("<!-- doppler{seal}:table-continued ");
+                let continued = matches!(out.last(), Some(Block::Rendered(parts))
+                    if parts.len() == 1 && parts[0].starts_with(&own));
+                if continued {
+                    out.insert(out.len() - 1, marker);
+                } else {
+                    out.push(marker);
+                }
+                if notes.len() >= crate::MAX_DOC_TABLES {
+                    *dropped += 1;
+                } else {
+                    notes.push(TableNote {
+                        page,
+                        index,
+                        method,
+                        rows: t.table.rows.len() + usize::from(t.header.is_some()),
+                        columns: t.table.cols.len(),
+                        bbox: (t.x0, t.y0, t.x1, t.y1),
+                        quality: t.quality,
+                    });
+                }
+                index += 1;
+            }
+            out.push(b);
+        }
+        self.blocks = out;
     }
 
     /// Sets the level of every heading of at least `heading_ratio` times the body by its size's
@@ -476,7 +555,7 @@ fn join_within_column(items: &mut Vec<FlowItem>, body: f64, p: &Params, budget: 
         }
         let FlowItem::Paragraph(b) = items.remove(j) else { return None };
         if let FlowItem::Paragraph(a) = &mut items[i] {
-            crate::prose::append_line(&mut a.text, strip(&b.text), p);
+            crate::prose::append_prose_line(&mut a.text, strip(&b.text), p);
             a.lines.extend(b.lines);
         }
         // the joined paragraph may be interrupted again
@@ -551,11 +630,131 @@ fn join_column_break(
         return None;
     }
     let FlowItem::Paragraph(next) = items.remove(k) else { return None };
-    if let Block::Text { text, .. } = &mut blocks[t.block] {
-        crate::prose::append_line(text, strip(&next.text), p);
+    if let Block::Text { text, src, .. } = &mut blocks[t.block] {
+        crate::prose::append_prose_line(text, strip(&next.text), p);
+        src.extend(next.lines.iter().cloned());
     }
     // the paragraph may run on into a third column
     Tail::of(&next).map(|folded| Tail { block: t.block, ..folded })
+}
+
+/// Two prose paragraphs in a row, the first ending in a letter and a hyphen and the second
+/// starting in lowercase on the next line of the first one's column, both in body print or
+/// both in small print:
+/// one paragraph that the layout broke at the hyphen (see [`crate::hyphens`]). Only neighbouring text blocks: never across a table, a
+/// picture or a rendered region, never into a heading, a caption or a list item.
+fn join_hyphen_breaks(blocks: &mut Vec<Block>, p: &Params) {
+    if !p.dehyphenate {
+        return;
+    }
+    // (a paragraph broken at a hyphen is one that something interrupted)
+    let interrupted = p.join_interrupted_paragraphs;
+    let mut out: Vec<Block> = Vec::with_capacity(blocks.len());
+    for mut b in std::mem::take(blocks) {
+        let Some(a) = out.last_mut() else {
+            out.push(b);
+            continue;
+        };
+        let joins = match (&*a, &b) {
+            (
+                Block::Text { text: ta, heading: 0, caption: false, small: sa, src: src_a, .. },
+                Block::Text { text: tb, heading: 0, caption: false, list: false, small: sb, src: src_b, .. },
+            ) => {
+                interrupted
+                    && sa == sb
+                    && crate::prose::ends_hyphenated_letter(rstrip(ta))
+                    && strip(tb).chars().next().is_some_and(crate::pyc::is_lower)
+                    && next_line_below(src_a, src_b)
+            }
+            _ => false,
+        };
+        if !joins {
+            run_in_heading(a, &mut b, p);
+            out.push(b);
+            continue;
+        }
+        if let Block::Text { text: tb, lines: nb, src: sb, .. } = b
+            && let Block::Text { text, lines, src, .. } = a
+        {
+            let keep = rstrip(text).len();
+            text.truncate(keep);
+            crate::prose::append_prose_line(text, strip(&tb), p);
+            *lines += nb;
+            src.extend(sb);
+        }
+    }
+    *blocks = out;
+}
+
+/// A bold run-in heading broken at a hyphen (`How this publication is ar-`) whose last word
+/// goes on in bold at the start of the paragraph below (`ranged. Pub. 17 ...`): those bold
+/// words move into the heading, the paragraph keeps the rest.
+fn run_in_heading(a: &mut Block, b: &mut Block, p: &Params) {
+    let k = match (&*a, &*b) {
+        (
+            Block::Text { text: ta, heading, caption: false, src: src_a, .. },
+            Block::Text { text: tb, heading: 0, caption: false, list: false, src: src_b, .. },
+        ) if *heading != 0
+            && crate::prose::ends_hyphenated_letter(rstrip(ta))
+            && strip(tb).chars().next().is_some_and(crate::pyc::is_lower)
+            && src_a.last().is_some_and(|l| l.words.iter().all(|w| w.bold))
+            && next_line_below(src_a, src_b) =>
+        {
+            let fb = &src_b[0];
+            let k = fb.words.iter().take_while(|w| w.bold).count();
+            // the bold words, as the line's text has them, open the paragraph's text
+            let head = Line::new(fb.words[..k].to_vec(), fb.block, fb.flow);
+            (k > 0 && k < fb.words.len() && strip(tb).starts_with(strip(head.text()))).then_some(k)
+        }
+        _ => None,
+    };
+    let Some(k) = k else { return };
+    let Block::Text { text: tb, src: src_b, .. } = b else { return };
+    let fb = src_b[0].clone();
+    let moved = Line::new(fb.words[..k].to_vec(), fb.block, fb.flow);
+    let fragment = strip(moved.text()).to_string();
+    let Some(rest) = strip(tb).strip_prefix(&*fragment).map(|r| r.trim_start().to_string()) else { return };
+    *tb = rest;
+    src_b[0] = Rc::new(Line::new(fb.words[k..].to_vec(), fb.block, fb.flow));
+    if let Block::Text { text, src, .. } = a {
+        let keep = rstrip(text).len();
+        text.truncate(keep);
+        crate::prose::append_prose_line(text, &fragment, p);
+        src.push(Rc::new(moved));
+    }
+}
+
+/// A line that runs across columns (lines of several columns read as one): a gap of more
+/// than one and a half sizes between two of its words, or a word ending in a hyphen inside it
+/// before a lowercase word (a break of one column's line followed by the next column's text).
+fn spans_columns(l: &Line) -> bool {
+    let size = pmax(l.size(), 1.0);
+    l.words.windows(2).any(|w| {
+        w[1].x0 - w[0].x1 > 1.5 * size
+            || (crate::prose::ends_hyphenated_letter(&w[0].text)
+                && w[1].text.chars().next().is_some_and(crate::pyc::is_lower))
+    })
+}
+
+/// The first line of `b` is the next line of `a`'s column: just below `a`'s last line (within
+/// two and a half lines), starting at `a`'s left edge (an indent of up to three sizes), under it.
+fn next_line_below(a: &[Rc<Line>], b: &[Rc<Line>]) -> bool {
+    let (Some(la), Some(fb)) = (a.last(), b.first()) else { return false };
+    if la.rtl() || fb.rtl() {
+        return false;
+    }
+    if spans_columns(la) || spans_columns(fb) {
+        return false;
+    }
+    let size = pmax(la.size(), 1.0);
+    // the column's left edge from the paragraph's last lines (a bounded look, however long it
+    // has grown)
+    let left = left_of(&a[a.len().saturating_sub(8)..]);
+    fb.y0 > la.y0
+        && fb.base() - la.base() <= 2.5 * size
+        && fb.x0 >= left - size
+        && fb.x0 <= left + 3.0 * size
+        && fb.x0 < la.x1
 }
 
 /// Replace detected members with their table, keeping the untouched elements in input order
@@ -637,7 +836,7 @@ fn assign_region(
             if repeats_panel_labels(&grid, y0, ruled, budget)? {
                 continue;
             }
-            let table = PlacedTable { table: Rc::new(grid), x0, x1, y0, y1, header: None, ruled: false };
+            let table = PlacedTable { table: Rc::new(grid), x0, x1, y0, y1, header: None, ruled: false, quality: None };
             // Gutter tables sort at x=0 on a tied top edge, while title tests use their
             // actual extent. These placements no longer participate in region splitting.
             let placement = Elem { line: None, table: Some(Placed::Table(Rc::new(table))), x0: 0.0, x1, y0, y1: y0 };
@@ -731,6 +930,7 @@ pub(crate) fn finish_region(items: Vec<FlowItem>, p: &Params) -> Vec<Block> {
                         small,
                         lines,
                         size,
+                        src: it.lines,
                     });
                 }
                 previous_table = false;
@@ -748,7 +948,14 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool)
                 Block::Rendered(parts) => return parts.to_vec(),
                 Block::Table(t) => match (tables, t.header) {
                     (TableFormat::Html, header) => {
-                        if header.is_none() && t.table.header_row && t.table.rows.len() > 1 {
+                        if header.is_none() && !t.table.head.is_empty() && !t.table.rows.is_empty() {
+                            // the rules' own reading of the cells (header and body spans) when
+                            // they close every cell, else the multi-level header
+                            t.table
+                                .spans
+                                .clone()
+                                .unwrap_or_else(|| crate::tables::head_html(&t.table.head, &t.table.rows[1..].to_vec()))
+                        } else if header.is_none() && t.table.header_row && t.table.rows.len() > 1 {
                             grid_html(Some(&t.table.rows[0]), &t.table.rows[1..].to_vec())
                         } else if header.is_none() {
                             t.table.spans.clone().unwrap_or_else(|| grid_html(None, &t.table.rows))
@@ -764,10 +971,19 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool)
                         grid_markdown_with(&rows, math)
                     }
                 },
-                Block::Text { text, caption: true, .. } => format!("*{text}*"),
-                Block::Text { text, heading, .. } if heading != 0 => format!("{} {text}", "#".repeat(heading as usize)),
-                Block::Text { text, list: true, .. } => format!("- {text}"),
-                Block::Text { text, .. } => text,
+                Block::Text { text, src, caption, heading, list, .. } => {
+                    // links last: every decision above was made on the plain text
+                    let text = crate::annots::link_text(&text, &crate::annots::linked_words(&src));
+                    if caption {
+                        format!("*{text}*")
+                    } else if heading != 0 {
+                        format!("{} {text}", "#".repeat(heading as usize))
+                    } else if list {
+                        format!("- {text}")
+                    } else {
+                        text
+                    }
+                }
             };
             vec![one]
         })
@@ -829,4 +1045,148 @@ fn table_title(it: &Paragraph, tab: &PlacedTable, p: &Params) -> bool {
         return false;
     }
     grid[0].iter().any(|c| !strip(c).is_empty() && data_cell(strip(c)))
+}
+
+/// A header drawn between rules (a short ruled table whose first row holds no number,
+/// [`Table::band_header`]) whose body was read from its gutters as a table of its own right
+/// under the lower rule, at least twice as long: one table. Each header column goes to the body
+/// column it overlaps most (in order, no two to one column, none over several); the header's
+/// rows go on top of the body's, its first rows joined when the later ones are its stacked lines
+/// (no digit, only columns the first fills).
+fn join_band_headers(blocks: &mut Vec<Block>, body: f64) {
+    let mut i = 0;
+    while i + 1 < blocks.len() {
+        let joined = match (&blocks[i], &blocks[i + 1]) {
+            (Block::Table(a), Block::Table(b)) => band_header_join(a, b, body),
+            _ => None,
+        };
+        if let Some(t) = joined {
+            blocks.splice(i..i + 2, [Block::Table(t)]);
+        }
+        i += 1;
+    }
+}
+
+fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<PlacedTable> {
+    let (ha, tb) = (&a.table, &b.table);
+    if !ha.band_header
+        || a.header.is_some()
+        || b.header.is_some()
+        || !tb.head.is_empty()
+        || tb.band_header
+        || !a.ruled
+        || b.ruled
+        || ha.rows.is_empty()
+        || tb.rows.len() < 3
+        || tb.rows.len() < 2 * ha.rows.len()
+        || ha.cols.len() < 2
+        || ha.cols.len() > tb.cols.len()
+        || ha.rows.iter().any(|r| r.len() != ha.cols.len())
+        || tb.rows.iter().any(|r| r.len() != tb.cols.len())
+        // as many columns, or nearly: a header covers its body's columns
+        || 4 * ha.cols.len() < 3 * tb.cols.len()
+    {
+        return None;
+    }
+    // past its first row, a header holds the stacked lines of its labels (no digit, filling
+    // fewer columns than the first row and only ones it fills) or rows of column numbers (every
+    // cell short, with a digit): a small table of its own (`Ann | Chair`) is not a header
+    let fills = |r: &Vec<String>| r.iter().map(|c| !c.is_empty()).collect::<Vec<bool>>();
+    let first = fills(&ha.rows[0]);
+    // one more row of labels may follow (the lower level of a two-level header: `Plan` over
+    // `Revenue | Capital | Total`), but not two
+    let mut labels = 0;
+    let headerlike = ha.rows[1..].iter().all(|r| {
+        let f = fills(r);
+        let digits = r.iter().any(|c| c.bytes().any(|b| b.is_ascii_digit()));
+        let stacked = !digits
+            && f.iter().zip(&first).all(|(&x, &y)| !x || y)
+            && f.iter().filter(|&&x| x).count() < first.iter().filter(|&&x| x).count();
+        let numbers = r
+            .iter()
+            .filter(|c| !c.is_empty())
+            .all(|c| c.chars().count() <= 16 && c.bytes().any(|b| b.is_ascii_digit()))
+            && f.iter().filter(|&&x| x).count() * 2 >= f.len();
+        let label_row = !digits && !stacked && !numbers;
+        labels += usize::from(label_row);
+        stacked || numbers || (label_row && labels == 1)
+    });
+    if !headerlike {
+        return None;
+    }
+    // right under the header's lower rule, across the same width
+    let gap = b.y0 - a.y1;
+    if !(-1.0..=2.5 * body.max(1.0)).contains(&gap) || b.x0 > a.x1 || a.x0 > b.x1 {
+        return None;
+    }
+    let mut map: Vec<usize> = Vec::with_capacity(ha.cols.len());
+    for &(c0, c1) in &ha.cols {
+        let (lo, hi) = (c0 - 2.0, c1 + 2.0);
+        let overlaps: Vec<(usize, f64)> = tb
+            .cols
+            .iter()
+            .enumerate()
+            .map(|(k, &(d0, d1))| (k, d1.min(hi) - d0.max(lo)))
+            .filter(|&(_, o)| o > 0.0)
+            .collect();
+        // a header column over several body columns (its cells spanning them) cannot be placed
+        let wide = overlaps.iter().filter(|&&(k, o)| o > 0.5 * (tb.cols[k].1 - tb.cols[k].0).max(1.0)).count();
+        if wide > 1 {
+            return None;
+        }
+        let best = overlaps.into_iter().max_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal))?;
+        if map.last().is_some_and(|&m| m >= best.0) {
+            return None;
+        }
+        map.push(best.0);
+    }
+    let spread = |row: &Vec<String>| {
+        let mut out = vec![String::new(); tb.cols.len()];
+        for (cell, &k) in row.iter().zip(&map) {
+            out[k].clone_from(cell);
+        }
+        out
+    };
+    let mut rows: Vec<Vec<String>> = Vec::with_capacity(tb.rows.len() + ha.rows.len());
+    // header rows without digits that fill only columns the first one fills are its stacked
+    // lines (`Total` / `Internal` / `Debt`): they join it column by column
+    let filled = |r: &Vec<String>| r.iter().map(|c| !c.is_empty()).collect::<Vec<bool>>();
+    let first = filled(&ha.rows[0]);
+    let stacked = ha
+        .rows
+        .iter()
+        .take_while(|r| {
+            !r.iter().any(|c| c.bytes().any(|b| b.is_ascii_digit()))
+                && filled(r).iter().zip(&first).all(|(&f, &g)| !f || g)
+        })
+        .count();
+    if stacked >= 2 {
+        let mut header = vec![String::new(); tb.cols.len()];
+        for row in &ha.rows[..stacked] {
+            for (k, cell) in spread(row).into_iter().enumerate() {
+                if !cell.is_empty() {
+                    if !header[k].is_empty() {
+                        header[k].push(' ');
+                    }
+                    header[k].push_str(&cell);
+                }
+            }
+        }
+        rows.push(header);
+        rows.extend(ha.rows[stacked..].iter().map(spread));
+    } else {
+        rows.extend(ha.rows.iter().map(spread));
+    }
+    rows.extend(tb.rows.iter().cloned());
+    let table = Table { rows, cols: tb.cols.clone(), sparse: tb.sparse, header_row: true, ..Table::default() };
+    Some(PlacedTable {
+        table: Rc::new(table),
+        x0: a.x0.min(b.x0),
+        x1: a.x1.max(b.x1),
+        y0: a.y0,
+        y1: b.y1,
+        header: None,
+        ruled: b.ruled,
+        quality: None,
+    })
 }
