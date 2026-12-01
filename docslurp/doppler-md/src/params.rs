@@ -17,11 +17,15 @@ macro_rules! params {
         pub struct Params {
             $( $(#[doc = $doc])* pub $name: params!(@ty $ty), )*
             pub use_blocks: UseBlocks,
+            /// The hyphenated words of the pages in the furniture window, for end-of-line
+            /// hyphens in prose (hyphens.rs); set by the converter for each page, `None` by
+            /// default (then a line-end hyphen is dropped, as before)
+            pub hyphen_words: Option<crate::hyphens::Evidence>,
         }
 
         impl Default for Params {
             fn default() -> Self {
-                Params { $( $name: $def, )* use_blocks: UseBlocks::Auto }
+                Params { $( $name: $def, )* use_blocks: UseBlocks::Auto, hyphen_words: None }
             }
         }
 

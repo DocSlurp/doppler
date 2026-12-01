@@ -115,7 +115,34 @@ fn html_tables_keep_script_tags() {
     assert!(!md.contains("&lt;sub&gt;"), "{md}");
 }
 
+#[test]
+fn hyphen_broken_paragraphs_join() {
+    // a list item whose wrapped line the layout made a paragraph of its own
+    let a = text_line("- Benefits under a dependent-care assis-", 100.0);
+    let b: Vec<W> = text_line("tance program.", 124.0)
+        .into_iter()
+        .map(|(t, x0, x1, s, y, sp)| (t, x0 + 10.0, x1 + 10.0, s, y, sp))
+        .collect();
+    let body = format!("{}</block><block>{}", line(&a), line(&b));
+    let md = convert(&page(&body, ""));
+    assert_eq!(md, "- Benefits under a dependent-care assistance program.");
+}
 
+#[test]
+fn line_end_hyphens_follow_the_document() {
+    let lines = [
+        text_line("Hyphenated: dependent-care costs are", 100.0),
+        text_line("listed here as the first paragraph text", 112.0),
+        text_line("that goes on with a care for dependent-", 124.0),
+        text_line("care and a com-", 136.0),
+        text_line("puting example, public- and private", 148.0),
+        text_line("sector- or division-wide.", 160.0),
+    ];
+    let body: String = lines.iter().map(|l| line(l)).collect();
+    let md = convert(&page(&body, ""));
+    assert!(md.contains("for dependent-care and a computing example"), "{md}");
+    assert!(md.contains("public- and private sector- or division-wide."), "{md}");
+}
 
 #[test]
 fn links_become_markdown_links() {

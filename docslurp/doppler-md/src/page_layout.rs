@@ -200,6 +200,7 @@ impl PageLayout {
                     .then_some(Tail { block, ..t })
             });
         }
+        join_hyphen_breaks(&mut blocks, p);
         Some(Self { blocks })
     }
 
@@ -478,7 +479,7 @@ fn join_within_column(items: &mut Vec<FlowItem>, body: f64, p: &Params, budget: 
         }
         let FlowItem::Paragraph(b) = items.remove(j) else { return None };
         if let FlowItem::Paragraph(a) = &mut items[i] {
-            crate::prose::append_line(&mut a.text, strip(&b.text), p);
+            crate::prose::append_prose_line(&mut a.text, strip(&b.text), p);
             a.lines.extend(b.lines);
         }
         // the joined paragraph may be interrupted again
@@ -554,11 +555,129 @@ fn join_column_break(
     }
     let FlowItem::Paragraph(next) = items.remove(k) else { return None };
     if let Block::Text { text, src, .. } = &mut blocks[t.block] {
-        crate::prose::append_line(text, strip(&next.text), p);
+        crate::prose::append_prose_line(text, strip(&next.text), p);
         src.extend(next.lines.iter().cloned());
     }
     // the paragraph may run on into a third column
     Tail::of(&next).map(|folded| Tail { block: t.block, ..folded })
+}
+
+/// Two prose paragraphs in a row, the first ending in a letter and a hyphen and the second
+/// starting in lowercase on the next line of the first one's column, in the same print size:
+/// one paragraph that the layout broke at the hyphen (see [`crate::hyphens`]). Only neighbouring text blocks: never across a table, a
+/// picture or a rendered region, never into a heading, a caption or a list item.
+fn join_hyphen_breaks(blocks: &mut Vec<Block>, p: &Params) {
+    if !p.dehyphenate {
+        return;
+    }
+    // (a paragraph broken at a hyphen is one that something interrupted)
+    let interrupted = p.join_interrupted_paragraphs;
+    let mut i = 0;
+    while i + 1 < blocks.len() {
+        let joins = match (&blocks[i], &blocks[i + 1]) {
+            (
+                Block::Text { text: a, heading: 0, caption: false, small: sa, src: src_a, .. },
+                Block::Text { text: b, heading: 0, caption: false, list: false, small: sb, src: src_b, .. },
+            ) => {
+                interrupted
+                    && sa == sb
+                    && crate::prose::ends_hyphenated_letter(rstrip(a))
+                    && strip(b).chars().next().is_some_and(crate::pyc::is_lower)
+                    && next_line_below(src_a, src_b)
+            }
+            _ => false,
+        };
+        if !joins {
+            run_in_heading(blocks, i, p);
+            i += 1;
+            continue;
+        }
+        if let Block::Text { text: b, lines: nb, src: sb, .. } = blocks.remove(i + 1)
+            && let Block::Text { text, lines, src, .. } = &mut blocks[i]
+        {
+            let keep = rstrip(text).len();
+            text.truncate(keep);
+            crate::prose::append_prose_line(text, strip(&b), p);
+            *lines += nb;
+            src.extend(sb);
+        }
+    }
+}
+
+/// A bold run-in heading broken at a hyphen (`How this publication is ar-`) whose last word
+/// goes on in bold at the start of the paragraph below (`ranged. Pub. 17 ...`): those bold
+/// words move into the heading, the paragraph keeps the rest.
+fn run_in_heading(blocks: &mut [Block], i: usize, p: &Params) {
+    let k = match (&blocks[i], blocks.get(i + 1)) {
+        (
+            Block::Text { text: a, heading, caption: false, src: src_a, .. },
+            Some(Block::Text { text: b, heading: 0, caption: false, list: false, src: src_b, .. }),
+        ) if *heading != 0
+            && crate::prose::ends_hyphenated_letter(rstrip(a))
+            && strip(b).chars().next().is_some_and(crate::pyc::is_lower)
+            && src_a.last().is_some_and(|l| l.words.iter().all(|w| w.bold))
+            && next_line_below(src_a, src_b) =>
+        {
+            let fb = &src_b[0];
+            let k = fb.words.iter().take_while(|w| w.bold).count();
+            // the bold words, as the line's text has them, open the paragraph's text
+            let head = Line::new(fb.words[..k].to_vec(), fb.block, fb.flow);
+            (k > 0 && k < fb.words.len() && strip(b).starts_with(strip(head.text()))).then_some(k)
+        }
+        _ => None,
+    };
+    let Some(k) = k else { return };
+    let (moved, rest_line) = match &blocks[i + 1] {
+        Block::Text { src, .. } => {
+            let fb = &src[0];
+            (Line::new(fb.words[..k].to_vec(), fb.block, fb.flow), Line::new(fb.words[k..].to_vec(), fb.block, fb.flow))
+        }
+        _ => return,
+    };
+    let fragment = strip(moved.text()).to_string();
+    if let Block::Text { text, src, .. } = &mut blocks[i + 1] {
+        let rest = strip(text).strip_prefix(&*fragment).map(|r| r.trim_start().to_string());
+        let Some(rest) = rest else { return };
+        *text = rest;
+        src[0] = Rc::new(rest_line);
+    }
+    if let Block::Text { text, src, .. } = &mut blocks[i] {
+        let keep = rstrip(text).len();
+        text.truncate(keep);
+        crate::prose::append_prose_line(text, &fragment, p);
+        src.push(Rc::new(moved));
+    }
+}
+
+/// A line that runs across columns (lines of several columns read as one): a gap of more
+/// than one and a half sizes between two of its words, or a word ending in a hyphen inside it
+/// before a lowercase word (a break of one column's line followed by the next column's text).
+fn spans_columns(l: &Line) -> bool {
+    let size = pmax(l.size(), 1.0);
+    l.words.windows(2).any(|w| {
+        w[1].x0 - w[0].x1 > 1.5 * size
+            || (crate::prose::ends_hyphenated_letter(&w[0].text)
+                && w[1].text.chars().next().is_some_and(crate::pyc::is_lower))
+    })
+}
+
+/// The first line of `b` is the next line of `a`'s column: just below `a`'s last line (within
+/// two and a half lines), starting at `a`'s left edge (an indent of up to three sizes), under it.
+fn next_line_below(a: &[Rc<Line>], b: &[Rc<Line>]) -> bool {
+    let (Some(la), Some(fb)) = (a.last(), b.first()) else { return false };
+    if la.rtl() || fb.rtl() {
+        return false;
+    }
+    if spans_columns(la) || spans_columns(fb) {
+        return false;
+    }
+    let size = pmax(la.size(), 1.0);
+    let left = left_of(a);
+    fb.y0 > la.y0
+        && fb.base() - la.base() <= 2.5 * size
+        && fb.x0 >= left - size
+        && fb.x0 <= left + 3.0 * size
+        && fb.x0 < la.x1
 }
 
 /// Replace detected members with their table, keeping the untouched elements in input order

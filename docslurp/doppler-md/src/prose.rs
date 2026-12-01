@@ -72,11 +72,32 @@ pub(crate) fn ends_hyphenated_letter(text: &str) -> bool {
 pub fn join_lines(lines: &[Rc<Line>], p: &Params) -> String {
     let mut text = String::new();
     for line in lines {
-        append_line(&mut text, strip(line.text()), p);
+        append_prose_line(&mut text, strip(line.text()), p);
     }
     text
 }
 
+/// [`append_line`] for prose: a line-end hyphen before a lowercase letter is kept when the
+/// document spells the word with it, or before a conjunction (see [`crate::hyphens`]).
+pub(crate) fn append_prose_line(text: &mut String, t: &str, p: &Params) {
+    if p.dehyphenate
+        && !text.is_empty()
+        && !(text.chars().next_back().is_some_and(is_cjk) && t.chars().next().is_some_and(is_cjk))
+        && ends_hyphenated_letter(text)
+        && t.chars().next().is_some_and(pyc::is_lower)
+    {
+        match crate::hyphens::decide(text, t, p.hyphen_words.as_ref()) {
+            crate::hyphens::Join::Word => {
+                text.pop();
+            }
+            crate::hyphens::Join::Hyphen => {}
+            crate::hyphens::Join::Suspended => text.push(' '),
+        }
+        text.push_str(t);
+        return;
+    }
+    append_line(text, t, p);
+}
 
 /// Continue `text` with the next line `t` (stripped): joined without a space across CJK text,
 /// a hyphen before a lowercase letter (`dehyphenate`) or a soft hyphen, else with one space.

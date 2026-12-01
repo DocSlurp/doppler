@@ -15,6 +15,7 @@ mod box_cells;
 mod entities;
 pub mod extract;
 pub mod heading_levels;
+mod hyphens;
 pub mod images;
 pub mod layout;
 pub mod math;
@@ -123,6 +124,8 @@ struct Margins {
     body: f64,
     marks: HashSet<String>,
     pictures: HashSet<String>,
+    /// the page's hyphenated words (see [`hyphens`])
+    hyphens: HashSet<String>,
 }
 
 impl Margins {
@@ -134,7 +137,16 @@ impl Margins {
         } else {
             HashSet::new()
         };
-        let mut m = Margins { cand: Vec::new(), keys: HashSet::new(), literals: HashSet::new(), body, marks, pictures };
+        let hyphens = if p.dehyphenate { hyphens::page_words(page) } else { HashSet::new() };
+        let mut m = Margins {
+            cand: Vec::new(),
+            keys: HashSet::new(),
+            literals: HashSet::new(),
+            body,
+            marks,
+            pictures,
+            hyphens,
+        };
         for (li, line) in page.lines.iter().enumerate() {
             let mid = (line.y0 + line.y1) / 2.0;
             let top = mid < page.height * band;
@@ -157,6 +169,7 @@ struct MarginCounts {
     literals: HashMap<MarginKey, usize>,
     marks: HashMap<String, usize>,
     pictures: HashMap<String, usize>,
+    hyphens: hyphens::Evidence,
 }
 
 impl MarginCounts {
@@ -173,9 +186,11 @@ impl MarginCounts {
         for k in &m.pictures {
             *self.pictures.entry(k.clone()).or_default() += 1;
         }
+        hyphens::add(&self.hyphens, &m.hyphens);
     }
 
     fn remove(&mut self, m: &Margins) {
+        hyphens::remove(&self.hyphens, &m.hyphens);
         for (map, keys) in [(&mut self.keys, &m.keys), (&mut self.literals, &m.literals)] {
             for k in keys {
                 if let Some(n) = map.get_mut(k) {
@@ -1307,8 +1322,13 @@ impl<'p> Converter<'p> {
 
     /// Lays out one page and passes its Markdown to `out` (`pi`: its index in the report).
     fn write_page(&mut self, pi: usize, mut page: Page, m: &Margins, out: &mut dyn FnMut(usize, String)) {
-        let math_params = Params { display_math_paragraphs: true, ..self.p.clone() };
-        let p = if self.o.math { &math_params } else { self.p };
+        // the hyphenated words of the window, for line-end hyphens in prose
+        let page_params = Params {
+            display_math_paragraphs: self.o.math || self.p.display_math_paragraphs,
+            hyphen_words: if self.p.dehyphenate { Some(self.counts.hyphens.clone()) } else { None },
+            ..self.p.clone()
+        };
+        let p = &page_params;
         let (body, body_color) = self.body.clone().unwrap_or((10.0, String::new()));
         // large words that repeat on enough pages (computed over the window, like running
         // headers); a page that loses words gets its margins read again
