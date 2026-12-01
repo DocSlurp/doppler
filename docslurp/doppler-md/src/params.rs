@@ -128,6 +128,13 @@ params! {
     /// line ending before this share of block width ends a paragraph
     short_line: num = 0.8,
     dehyphenate: flag = true,
+    /// superscripts and subscripts outside `--math` (scripts.rs): a word at most `script_size`
+    /// times the size of the word before it, its baseline at least `script_shift` of that size
+    /// above or below, starting within `script_gap` of that size after it
+    scripts: flag = true,
+    script_size: num = 0.85,
+    script_shift: num = 0.1,
+    script_gap: num = 0.3,
     tables: flag = true,
     /// horizontal gap / font size that splits a line into cells
     cell_gap: num = 0.9,

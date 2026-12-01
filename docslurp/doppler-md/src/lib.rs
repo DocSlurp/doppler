@@ -25,6 +25,7 @@ pub mod patterns;
 pub mod prose;
 pub mod pyc;
 mod rotation;
+mod scripts;
 mod stitch;
 mod table_join;
 pub use table_join::JoinedTable;
@@ -1140,6 +1141,10 @@ impl<'p> Converter<'p> {
         // links and form fields (pdftotext -annots), before anything reads the words
         annots::assign_links(&mut page);
         annots::place_fields(&mut page);
+        // (with --math, only pages without glyph records: math reads scripts from those)
+        if self.p.scripts && (!self.o.math || page.glyphs.is_empty()) {
+            scripts::rewrite_page(&mut page, self.p);
+        }
         if page.lines.iter().any(|l| !l.words.is_empty()) {
             self.text_pages += 1;
         }

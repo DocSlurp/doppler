@@ -5,7 +5,7 @@
 
 mod toolchain;
 
-use doppler_md::{Options, Params, to_markdown_report_with};
+use doppler_md::{Options, Params, TableFormat, to_markdown_report_with};
 
 /// A word: (text, x0, x1, size, baseline, space after).
 type W<'a> = (&'a str, f64, f64, f64, f64, bool);
@@ -49,8 +49,71 @@ fn convert_with(xhtml: &str, o: &Options) -> String {
     to_markdown_report_with(xhtml, &Params::default(), o).0.join("\u{c}")
 }
 
+#[test]
+fn superscripts_and_subscripts() {
+    let body = line(&[
+        ("costs", 72.0, 97.0, 10.0, 100.0, true),
+        ("1.0", 100.0, 112.0, 10.0, 100.0, true),
+        ("·", 114.0, 117.0, 10.0, 100.0, true),
+        ("10", 120.0, 130.0, 10.0, 100.0, false),
+        ("20", 130.0, 138.0, 7.0, 96.4, true),
+        ("and", 141.0, 156.0, 10.0, 100.0, true),
+        ("d", 159.0, 164.0, 10.0, 100.0, false),
+        ("model", 164.0, 181.0, 7.0, 101.5, true),
+        (",", 181.6, 184.0, 10.0, 100.0, true),
+        ("O(log", 187.0, 212.0, 10.0, 100.0, false),
+        ("k", 212.0, 216.0, 7.0, 101.5, true),
+        ("(n))", 216.7, 234.0, 10.0, 100.0, true),
+    ]);
+    let md = convert(&page(&body, ""));
+    assert_eq!(md, "costs 1.0 · 10²⁰ and d<sub>model</sub>, O(log<sub>k</sub>(n))");
+    // off by parameter: the old text
+    let mut p = Params::default();
+    p.apply_json(r#"{"scripts": false}"#).unwrap();
+    let old = to_markdown_report_with(&page(&body, ""), &p, &Options::default()).0.join("");
+    assert_eq!(old, "costs 1.0 · 1020 and dmodel , O(logk (n))");
+}
 
+#[test]
+fn a_script_split_onto_its_own_line_rejoins_its_word() {
+    // pdftotext wrote the raised "21" as a line of its own
+    let body = format!(
+        "{}{}",
+        line(&[
+            ("total", 72.0, 95.0, 10.0, 100.0, true),
+            ("1.1", 98.0, 110.0, 10.0, 100.0, true),
+            ("·", 112.0, 115.0, 10.0, 100.0, true),
+            ("10", 118.0, 128.0, 10.0, 100.0, true),
+            ("FLOPs", 140.0, 165.0, 10.0, 100.0, true),
+        ]),
+        line(&[("21", 128.0, 136.0, 7.0, 96.4, true)]),
+    );
+    assert_eq!(convert(&page(&body, "")), "total 1.1 · 10²¹ FLOPs");
+    // a word of letters on its own line stays a line of its own
+    let body = format!(
+        "{}{}",
+        line(&[("No.", 72.0, 90.0, 10.0, 100.0, true), ("None", 120.0, 145.0, 10.0, 100.0, true)]),
+        line(&[("STOP", 90.0, 110.0, 7.0, 96.4, true)]),
+    );
+    assert!(!convert(&page(&body, "")).contains("<sup>"));
+}
 
+#[test]
+fn html_tables_keep_script_tags() {
+    let mut body = String::new();
+    for (i, (a, b)) in [("d", "model"), ("x", "i"), ("y", "j")].iter().enumerate() {
+        let base = 100.0 + 14.0 * i as f64;
+        body += &line(&[
+            ("row", 72.0, 90.0, 10.0, base, true),
+            (a, 200.0, 205.0, 10.0, base, false),
+            (b, 205.0, 205.0 + 3.5 * b.len() as f64, 7.0, base + 1.5, true),
+            ("42", 320.0, 330.0, 10.0, base, true),
+        ]);
+    }
+    let md = convert_with(&page(&body, ""), &Options { tables: TableFormat::Html, ..Options::default() });
+    assert!(md.contains("<td>d<sub>model</sub></td>"), "{md}");
+    assert!(!md.contains("&lt;sub&gt;"), "{md}");
+}
 
 
 
@@ -253,6 +316,7 @@ fn end_to_end() {
     assert!(md.contains("[See example.org for details](https://example.org)"), "{md}");
     assert!(md.contains("Bad link here") && !md.contains("javascript"), "{md}");
     assert!(md.contains("Go to page one") && !md.contains("](#"), "{md}");
+    assert!(md.contains("10²⁰ FLOPs"), "{md}");
     assert!(!md.contains("hunter2"), "a password field's value is never written: {md}");
     assert!(!md.contains('✓') && !md.contains('✔'), "{md}");
 }

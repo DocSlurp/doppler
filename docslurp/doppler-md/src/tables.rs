@@ -1888,7 +1888,7 @@ pub fn grid_markdown_with(grid: &Grid, math: bool) -> String {
 /// visual order under `dir="rtl"` (the first cell is the rightmost column, as in GFM).
 pub fn grid_html(header: Option<&[String]>, rows: &Grid) -> String {
     let rtl = rows_rtl(header.into_iter().chain(rows.iter().map(Vec::as_slice)));
-    let esc = |x: &str| x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let esc = |x: &str| crate::scripts::html_cell(x);
     let row = |r: &[String], tag: &str| {
         // grid columns run left to right; under dir="rtl" the first cell is the rightmost
         let cell = |c: &String| format!("<{tag}>{}</{tag}>", esc(c));
@@ -3185,9 +3185,7 @@ fn ruled_html(
                 out.push_str(&format!(" colspan=\"{}\"", cb - ca + 1));
             }
             out.push('>');
-            out.push_str(
-                &texts[i].replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;"),
-            );
+            out.push_str(&crate::scripts::html_cell(&texts[i]));
             out.push_str("</td>");
         }
         out.push_str("</tr>\n");
