@@ -63,6 +63,7 @@
 #include "Form.h"
 #include "Error.h"
 #include "Page.h"
+#include "ContentReadBudget.h"
 #include "Catalog.h"
 #include "goo/gmem.h"
 
@@ -630,7 +631,13 @@ void Page::displaySlice(OutputDev *out, double hDPI, double vDPI, int rotate, bo
         if (globalParams->getPrintCommands()) {
             printf("***** Annotations\n");
         }
+        // DocSlurp: a page past its decoded content budget draws no more annotations (an
+        // appearance generated for NeedAppearances is work the budget does not count)
+        const ContentReadBudget *budget = out->getContentReadBudget();
         for (const std::shared_ptr<Annot> &annot : annots->getAnnots()) {
+            if (budget && budget->truncated) {
+                break;
+            }
             if ((annotDisplayDecideCbk && (*annotDisplayDecideCbk)(annot.get(), annotDisplayDecideCbkData)) || !annotDisplayDecideCbk) {
                 out->beginAnnot(annot.get());
                 annot->draw(gfx.get(), printing);

@@ -175,9 +175,10 @@ count. Do not parse `pdfinfo`'s `Pages:` line or use `getNumPages()` for these d
   writes to stderr directly is silenced too.
 - **Limits:** `-max-pages N` (default 100000, at most 10^9) and `-max-depth N` (default 256).
   Kid entries examined, including ones that count nothing, are capped at `2 * max-pages + 64`.
-  `-max-memory MiB` (default 4096, 0 for none) caps the process's address space on POSIX.
-  Exceeding any limit, or running out of memory, exits 3. Long options also accept `--`.
-- **Exit codes:** 0 ok; 1 cannot open (missing, not a PDF, unrepairable) or stdout cannot be
+  `-max-memory MiB` (default 4096, 0 for none) caps the process's address space on POSIX, and
+  `-timeout S` (default 600, 0 for none) the wall-clock time. Exceeding any limit, running out
+  of memory or time exits 3 (`pdfpagecount: timeout` for the time). Long options also accept `--`.
+- **Exit codes** (also in [Limits and exit codes](#limits-and-exit-codes)): 0 ok; 1 cannot open (missing, not a PDF, unrepairable) or stdout cannot be
   written; 2 encrypted and needs a password (an empty user password is tried; an unknown
   security handler also lands here); 3 limit exceeded; 4 malformed page tree; 99 usage. Treat
   any other status (a signal, say) as failure.
@@ -241,10 +242,13 @@ docslurp-oss checkout; skipped without one).
   stdout: no text output, no images, no rendering; fixed-string diagnostics, `-max-memory`,
   `-max-pages`, `-timeout`, and a Landlock + seccomp sandbox entered after the file is opened
   and before it is parsed (`utils/Confine`, shared with pdfregions; `-confine require` by
-  default). Exit 0 ok, 1 cannot open, 2 needs a password, 3 limit, 5 cannot confine, 99 usage.
+  default). Exit 0 ok, 1 cannot open, 2 needs a password, 3 limit (pages, memory, time, the
+  decoded content budget), 5 cannot confine, 99 usage; see [Limits and exit codes](#limits-and-exit-codes).
 - The three write byte-identical lines for the same input, range and level (except with
   `-glyphs`, which `--math` adds, or when pdftotext's XHTML header rebuilds the cross-reference
-  table: see the README). Facts are
+  table: see the README; and a run that reads context pages outside its facts range, which
+  spend the run's content budget too: it may stop, exit 8, where pdfpagefacts on the range
+  does not). Facts are
   deterministic (timing only with `-timing`) and page-local (`-f p -l p` gives a page the
   same line as a whole run). They never contain document text, paths, URIs or field values,
   except the capped, sanitised and untrusted `producer`/`creator`.
@@ -272,6 +276,78 @@ docslurp-oss checkout; skipped without one).
 
 Tests: `test/docslurp/page-facts/` (one fixture per family, schema, determinism, locality,
 pdftotext == pdfpagefacts, a 320-case mutation fuzz) and `docslurp/doppler-md/tests/page_facts.rs`.
+
+## Limits and exit codes
+
+Every util that reads a PDF bounds its time, memory and content work; a few hundred KB of
+compressed streams can otherwise cost minutes or gigabytes. Run them under a cgroup memory
+limit and a wall-clock timeout as well, and treat any status not listed below (a signal, say)
+as failure. Past `-max-memory`, an allocation through Poppler's `gmalloc` aborts (status 134)
+or makes the document unreadable (1) instead of exiting with the tool's memory status.
+
+| Limit | `pdftotext` | `pdftomarkdown` | `pdfpagecount` | `pdfpagefacts` | `pdfregions` |
+| --- | --- | --- | --- | --- | --- |
+| wall clock | `-timeout S` (+ `-timeout-per-page P`, `-timeout-max M`; default none) | `--text-timeout` etc. for pdftotext (60 s + 1 s a page, at most 3600 s); `--images-timeout` per pdfregions batch | `-timeout S` (600) | `-timeout S` (600) | `-timeout S` (120) |
+| address space (`RLIMIT_AS`, POSIX) | `-max-memory MiB` (4096) | `--text-max-memory MiB`, passed to pdftotext only when given | `-max-memory MiB` (4096) | `-max-memory MiB` (4096) | `-max-memory MiB` (2048) |
+| decoded content | 64 MiB a page; 64 MiB + 1 MiB a page for the run, at most 4 GiB | pdftotext's | none (reads no content) | as pdftotext | none (renders; time and memory bound it) |
+
+For every limit, 0 means none. `-max-memory` only ever lowers the soft limit (a lower one the
+caller set stays), keeps the hard one, and is skipped in sanitizer builds. pdftotext holds a PDF
+read from stdin in memory, so a PDF of several GB on stdin needs a higher `-max-memory` (or a
+path).
+
+**Decoded content budget** (`poppler/ContentReadBudget.h`). pdftotext and pdfpagefacts count
+the decoded bytes the content lexer reads: page content streams, forms, patterns, Type 3
+glyphs, annotation appearances and inline image data, every time they are drawn, so a stream
+that several pages share (or a form drawn many times) is charged on each draw. A page may read
+64 MiB; past that it is truncated (`contentTruncated="1"` on its `<page>`, a failed page facts
+line) and the run goes on. The run as a whole (a document, or a `-f`/`-l` range of it) may read
+64 MiB plus 1 MiB for every page it has started, at most 4 GiB (reached at page 4,032): the
+k-th page of a run may read what the pages before it left of 64 MiB + k MiB. A page that runs
+into that limit is truncated and the run stops after it: pdftotext writes that page, closes
+its output (`</doc>`, `</html>`) and exits 8 with `pdftotext: document content budget exceeded`
+on stderr (not with `-q`); pdfpagefacts exits 3 with `pdfpagefacts: document content budget
+exceeded`. Neither writes the page facts run line then. Normal documents are far inside the
+budget: born-digital pages decode to 9 to 90 KiB on average (Ghostscript's manual 9 KiB, a
+142-page statistics publication 89 KiB, at most 520 KiB on one page), so 1 MiB a page leaves
+more than ten times that, and a 20,000-page document of the densest kind uses 1.7 of its
+4 GiB. The 64 MiB base keeps a one-page run (or a one-page range) able to read a whole page's
+64 MiB. A run of drawings that average more than about 1 MiB a page (CAD sheets, dense maps)
+past the base stops with exit 8; convert it in smaller ranges. The cost per MiB depends on the
+operators: about 10 ms for whitespace, 30 ms for path segments, 100 ms for `q Q`. The budget
+counts bytes, not every cost of drawing them: a `Do` of a tiny form costs about 6 µs for its
+6 bytes, the data of an inline image is decoded to be skipped (its raw bytes are counted, not
+the decoded ones), and an appearance generated for `NeedAppearances` is not counted (a page past
+its budget draws no more annotations). So it bounds the amplification of shared and repeated
+streams, not run time: keep a `-timeout`.
+Before, the budget restarted on every page (the run's cap was 2 GiB): three pages that all
+drew one 100 MiB stream of `q Q` read 192 MiB (19.8 s of CPU), fifty of them 2 GiB (264 s);
+both now stop on page 2, after 66 MiB (6.7 and 9.1 s of CPU on a loaded host).
+
+A range is credited only the pages it reads (its own and any context pages before and after
+it), not the pages before it, so k ranges of a document can read up to k times 64 MiB more than
+one run over it, and a range can stop where the whole run does not (or, after heavy earlier
+pages, the other way round). This never changes output silently: a run within its budget is
+unaffected by it, and one past it fails with exit 8 (pdftomarkdown: exit 1), so
+`range.identity` has no entry for it.
+
+| Code | `pdftotext` | `pdftomarkdown` | `pdfpagecount` | `pdfpagefacts` | `pdfregions` |
+| --- | --- | --- | --- | --- | --- |
+| 0 | ok | ok | ok | ok | ok |
+| 1 | cannot open or decrypt | pdftotext failed (stderr names its status), cannot be run, or an I/O error | cannot open, or stdout cannot be written | cannot open, or stdout cannot be written | cannot open or decrypt |
+| 2 | cannot open the output file | bad arguments; no `<page>` in pdftotext's output; a refused `--images-resume` | encrypted, needs a password | encrypted, needs a password | bad arguments or a malformed job |
+| 3 | refused by the PDF's permissions | | limit: pages, depth, memory, time | limit: pages, memory, time, content budget | limit: memory, time |
+| 4 | page facts could not be written (the text is complete) | | malformed page tree | | stdout cannot be written |
+| 5 | | Markdown written, images in part (`--images-dir`) | | cannot confine (`-confine require`) | cannot confine |
+| 6 | past `-timeout` | Markdown written; images, plan or page facts failed | | | |
+| 7 | a page past its 64 MiB content limit (truncated; the rest is complete) | | | | |
+| 8 | the run's content budget: stopped after that page | | | | |
+| 9 | out of memory under `-max-memory` | | | | |
+| 99 | bad arguments (also a page range past the last page) | | bad arguments | bad arguments | |
+
+pdftomarkdown runs pdftotext with `-q` and turns every pdftotext failure into its own exit 1
+with a fixed message naming pdftotext's status (6: time, 7: a page's content limit, 8: the
+run's content budget, 9: memory).
 
 ## DocSlurp regression tests
 

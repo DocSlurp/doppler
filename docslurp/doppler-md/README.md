@@ -36,7 +36,7 @@ cargo install doppler-md --locked
 doppler-md [--html] [--math] [--markers] [--stream | --window N] [--body-pages N] [--body-size PT] [--body-color C] [--heading-levels size|rank] [--params JSON] [--report] [FILE|-]
 pdftomarkdown [--recover-fonts] [--html] [--join-page-tables] [--math] [--markers] [--page-markers] [--strict] [--stream | --window N] [--body-pages N] [--body-size PT] [--body-color C]
               [--heading-levels size|rank] [--report] [--params JSON] [-f N] [-l N] [--context N] [--estimate-body] [--opw PW] [--upw PW]
-              [--text-timeout S] [--text-timeout-per-page P] [--text-timeout-max M] [--images-dir DIR ...] [--] FILE.pdf
+              [--text-timeout S] [--text-timeout-per-page P] [--text-timeout-max M] [--text-max-memory MiB] [--images-dir DIR ...] [--] FILE.pdf
 ```
 
 Pages are written to stdout joined by form feeds. `--params` overrides the tuning parameters in
@@ -706,6 +706,10 @@ from the whole run:
 - `markers`: with `--markers`, a table that may run on from before the context (continuation
   markers and inherited table headers follow it page to page; the leading context pages are
   laid out, unwritten, to carry it).
+- (no entry) pdftotext's decoded content budget: a range is credited only the pages it reads
+  (context included), so it may stop where the whole run does not, or the other way round;
+  either run then fails (pdftotext status 8), so the pages written never differ for it. See
+  [DOCSLURP.md](../../DOCSLURP.md#limits-and-exit-codes).
 - `doc_work`: always for a range after page 1. The document work budget is spent page by
   page, and a range cannot see what the pages before it spent. It is credited the pages before
   it, though (the budget at a page depends on its page number, see [Work limits](#work-limits)),
@@ -1043,9 +1047,21 @@ Cost: PERF numbers in [docslurp/page-facts/PERF.md](../page-facts/PERF.md).
   the pdftotext used, which is probably not the DocSlurp fork), and 1 when pdftotext is not
   found, cannot be run or exits non-zero. pdftotext runs with `-q`, so the message names its
   exit status instead: 1 could not open or decrypt the PDF, 3 refused by the PDF's permissions,
-  6 ran past its time limit (below), 99 bad arguments (a first page past the last page of the
-  document, or not the fork). Page numbers outside 1 to 2147483647 and `-f` after `-l` exit 2
-  before pdftotext runs.
+  6 ran past its time limit (below), 7 a page past its decoded content limit, 8 the run past
+  its decoded content budget, 9 out of memory, 99 bad arguments (a first page past the last
+  page of the document, or not the fork). Page numbers outside 1 to 2147483647 and `-f` after
+  `-l` exit 2 before pdftotext runs. All of pdftotext's limits and statuses are in one table in
+  [DOCSLURP.md](../../DOCSLURP.md#limits-and-exit-codes).
+- pdftotext's decoded content budget: a page reads at most 64 MiB of decoded content (its
+  streams, forms, patterns, Type 3 glyphs and inline images, each time drawn), and the run
+  64 MiB plus 1 MiB a page read, at most 4 GiB. Past the run's budget pdftotext stops after
+  that page (status 8) and pdftomarkdown fails with exit status 1 and the fixed message
+  `pdftomarkdown: pdftotext exceeded the document's decoded content budget (status 8); no
+  Markdown` (with `--window` or `--stream`, the pages already written stay written).
+- pdftotext's address space is capped at 4096 MiB (its `-max-memory` default);
+  `--text-max-memory MiB` passes another value (0: none). Past it pdftotext exits 9 and
+  pdftomarkdown fails with exit status 1 and `pdftomarkdown: pdftotext ran out of memory
+  (status 9; see --text-max-memory); no Markdown`.
 - pdftotext always runs under a wall-clock limit: 60 s plus 1 s per page of the range, at most
   3600 s (`-timeout 60 -timeout-per-page 1 -timeout-max 3600`), with or without page facts.
   Plain pdftotext still has per-draw costs that no other limit bounds (a large direct image

@@ -49,8 +49,13 @@ levels deep (default 256).
 .BI \-max\-memory " MiB"
 Limit the process address space to
 .I MiB
-mebibytes on POSIX systems (default 4096; 0 for no limit). Running out of
-memory exits with code 3.
+mebibytes on POSIX systems (default 4096; 0 for no limit). It only ever lowers the soft
+limit. Running out of memory exits with code 3.
+.TP
+.BI \-timeout " seconds"
+Wall-clock limit, 0 for none (default 600). Past it the run exits with code 3,
+.B pdfpagecount: timeout
+on stderr and nothing on stdout.
 .TP
 .B \-claimed
 Also print the root /Count entry on a second line, or "none" if it is not
@@ -79,8 +84,9 @@ The file is encrypted and needs a password (or uses an unknown security
 handler).
 .TP
 3
-The page count, tree depth or work budget exceeds its limit, or memory ran
-out.
+The page count, tree depth or work budget exceeds its limit, or memory or time
+.RB ( \-timeout )
+ran out.
 .TP
 4
 The page tree is malformed: no valid /Pages root, no pages, a kid that is not
