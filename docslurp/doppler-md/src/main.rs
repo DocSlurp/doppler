@@ -16,9 +16,15 @@ use std::process::ExitCode;
 use doppler_md::{Options, Params, TableFormat};
 
 mod cli;
+mod diag;
 
 const USAGE: &str = "usage: doppler-md [--html] [--math] [--markers] [--stream | --window N] [--body-pages N]
-                  [--body-size PT] [--body-color C] [--heading-levels size|rank] [--params JSON] [--report] [FILE|-]
+                  [--body-size PT] [--body-color C] [--heading-levels size|rank] [--params JSON] [--report]
+                  [--spill-pages N] [FILE|-]
+
+  --spill-pages N  without a window: past N pages read, convert in two passes over a
+                 temporary copy of the input instead of holding every page (the same
+                 output; 0, the default: hold them)
 ";
 
 fn main() -> ExitCode {
@@ -27,6 +33,7 @@ fn main() -> ExitCode {
     let mut input: Option<String> = None;
     let mut want_report = false;
     let mut win = cli::WindowArgs::default();
+    let mut spill_pages = 0usize;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match win.take(&a, &mut || args.next()) {
@@ -46,6 +53,13 @@ fn main() -> ExitCode {
             "--html" => opts.tables = TableFormat::Html,
             "--math" => opts.math = true,
             "--markers" => opts.markers = true,
+            "--spill-pages" => match args.next().and_then(|n| n.parse::<usize>().ok()) {
+                Some(n) => spill_pages = n,
+                None => {
+                    eprint!("doppler-md: --spill-pages needs a number of pages\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             "--params" => {
                 let Some(json) = args.next() else {
                     eprint!("--params needs a JSON object\n{USAGE}");
@@ -64,6 +78,13 @@ fn main() -> ExitCode {
         }
     }
     let mut run = cli::Run::new(&params, &opts, win.window());
+    if spill_pages > 0 {
+        run.spill(cli::Spill {
+            after_pages: spill_pages,
+            after_bytes: cli::SPILL_AFTER_BYTES,
+            max_bytes: cli::SPILL_MAX_BYTES,
+        });
+    }
     let read = match input.as_deref() {
         None | Some("-") => run.read_from(&mut std::io::stdin().lock()),
         Some(path) => std::fs::File::open(path).and_then(|mut f| run.read_from(&mut f)),
@@ -73,5 +94,5 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let no_page = "no <page> in the input (not doppler -bbox-layout XHTML?)";
-    run.finish("doppler-md", want_report, no_page)
+    ExitCode::from(run.finish("doppler-md", want_report, no_page))
 }

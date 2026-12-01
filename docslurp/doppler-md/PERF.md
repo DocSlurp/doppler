@@ -190,3 +190,63 @@ exactly 0.01 on every table case, the judge's flat `htmlEncoding` penalty for a 
 HTML instead of a pipe table". That is a format preference, not lost data, so `--html` stays an
 opt-in output for renderers that want it. Harness and aggregate results:
 `docslurp-review/pdftomarkdown-20261029/`.
+
+## Batches and long documents (2026-11-30)
+
+Host: Linux arm64 container on an Apple M2 (2 vCPUs, shared with other builds; host load 8 to
+30 during the runs, so wall times are noisy and CPU is the better guide). Baseline: master
+`b1ef838aa` (pdftotext and pdftomarkdown built from it, same libpoppler). CPU is user+sys of
+the whole command and its children, peak RSS is the largest single process (GNU time), median
+of 5 interleaved runs. Inputs: 1,000 one-page PDFs (`pdfseparate` of 8 copies of the
+Ghostscript manual joined with `pdfunite`), a mixed set of 173 files (150 one-page, 20 ten-page,
+and three public IRS and NIST documents of 120 to 142 pages: 738 pages), the Ghostscript manual
+(this edition 497 pages) and the 8 copies (3,976 pages).
+
+**`--batch` against a process per file** (`for f in ...; do pdftomarkdown $f > out; done`):
+
+| set | arm | wall s | CPU s | files/s |
+| --- | --- | ---: | ---: | ---: |
+| 1,000 one-page | master, a process per file | 22.04 | 13.43 | 45 |
+| | this branch, a process per file | 18.43 | 13.07 | 54 |
+| | this branch, `--batch` | 10.84 | 9.33 | 92 |
+| mixed, 173 files | master, a process per file | 7.94 | 7.50 | 22 |
+| | this branch, `--batch` | 5.05 | 4.82 | 34 |
+
+2.03x files/s on one-page PDFs (1.6x on the mixed set, where pdftotext's own work on the longer
+files dominates). Per one-page file: 10.8 ms instead of 22 ms here (the same machine's direct
+`pdftotext` start alone is about 3 ms of that: exec, linking, GlobalParams). Every batch file's
+Markdown is the single run's bytes (`tests/batch.rs`).
+
+**Long documents** (no window; `--spill-pages 256`, the default, against holding every page):
+
+| input | arm | wall s | CPU s | peak RSS MiB |
+| --- | --- | ---: | ---: | ---: |
+| 1 page | master / this branch | 0.00 | 0.00 | 13.5 / 13.5 |
+| 497 pages | master | 0.76 | 0.71 | 30.1 |
+| | this branch (two passes) | 1.08 | 0.88 | 16.2 |
+| | this branch, `--spill-pages 0` (held) | 0.80 | 0.66 | 30.2 |
+| | `--window 64` | 0.74 | 0.67 | 16.2 |
+| 3,976 pages | master | 6.48 | 6.34 | 218.0 |
+| | this branch (two passes) | 7.25 | 6.76 | 49.3 |
+| | `--window 64` | 6.10 | 5.87 | 49.0 |
+
+With two passes the peak is pdftotext's own (about 50 MiB on the 3,976 pages); the converter
+alone (`doppler-md --spill-pages 256` on the saved 338 MB of XHTML) peaks at 15 MiB instead of
+217 MiB, and its CPU goes from 1.24 s to 2.26 s: the XHTML is parsed twice and written to and
+read from the temporary file. End to end that is 7% to 24% more CPU over runs (the second
+benchmark round, not shown, measured +14% on 497 pages and +24% on 3,976), against 4x to 4.5x
+less memory, with the Markdown and report unchanged; a window is cheaper but changes output.
+The threshold: held pages cost 30 to 55 KB each, and the input copy (85 KB a page of compact
+XHTML) is kept in memory only up to 4 MiB, then goes to the file. Peak RSS on 3,976 pages for
+`--spill-pages` 64, 256, 512 and 1,024 measured 48.9, 50.9, 111 and 173 MiB before the copy went
+to a file early and the held pages seeded the first pass; with that change 64 to 512 all stay at
+pdftotext's 50 MiB. 256 keeps the converter under about 15 MiB while documents of up to 256
+pages (most) pay nothing.
+
+Identity: `--spill-pages 1` and `64` against `0`, Markdown and `--report` byte for byte, with no
+option, `--html`, `--page-markers`, `--markers` and `--math` on the Ghostscript manual, IRS
+Publication 17 and a congressional document (CDOC-110hdoc50); without `--math` on NIST SP
+800-53r5; with no option, `--html` and `--page-markers` on the annotated US Constitution
+(GPO-CONAN-2017, a 9 MB Markdown). Also `tests/two_pass.rs` (the fixtures and a synthesized long
+document, 8 option sets, three input splittings) and `tests/batch.rs`. Not run: the 258-input golden set
+(not on this machine); `doppler-md --spill-pages 1 RAW` against `doppler-md RAW` checks it.

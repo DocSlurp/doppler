@@ -188,7 +188,7 @@ install(FILES pdftops.1 DESTINATION ${CMAKE_INSTALL_MANDIR}/man1)
 
 # pdftotext
 set(pdftotext_SOURCES
-  pdftotext.cc FontRecovery.cc Type3FontRecovery.cc printencodings.cc
+  pdftotext.cc TextWorker.cc FontRecovery.cc Type3FontRecovery.cc printencodings.cc
 )
 add_executable(pdftotext ${pdftotext_SOURCES})
 target_link_libraries(pdftotext ${common_libs} Freetype::Freetype)

@@ -29,6 +29,7 @@ mod rotation;
 mod scripts;
 mod stitch;
 mod table_join;
+pub mod table_quality;
 pub use table_join::JoinedTable;
 pub mod tables;
 mod unicode_tables;
@@ -163,7 +164,7 @@ impl Margins {
 }
 
 /// How many pages of a window have each margin key.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MarginCounts {
     keys: HashMap<MarginKey, usize>,
     literals: HashMap<MarginKey, usize>,
@@ -273,23 +274,40 @@ pub fn body_color_ok(c: &str) -> bool {
 /// clamped) and the colour passes [`body_color_ok`] (other colours are not counted), so a
 /// caller can always give an estimate back as `--body-size` / `--body-color`.
 pub(crate) fn body_size<'a>(pages: impl Iterator<Item = &'a Page>) -> (f64, String) {
-    let mut c = FloatCounter::new();
-    let mut colors: Counter<Rc<str>> = Counter::new();
+    let mut c = BodyCounter::default();
     for page in pages {
+        c.add(page);
+    }
+    c.estimate()
+}
+
+/// The counts behind [`body_size`], page by page: adding pages one at a time in order gives
+/// the estimate of all of them at once (ties go to the first seen either way).
+#[derive(Default)]
+struct BodyCounter {
+    sizes: FloatCounter,
+    colors: Counter<Rc<str>>,
+}
+
+impl BodyCounter {
+    fn add(&mut self, page: &Page) {
         for line in &page.lines {
             for w in &line.words {
                 let n = char_len(&w.text) as i64;
                 if body_color_ok(&w.color) {
-                    colors.add(w.color.clone(), n);
+                    self.colors.add(w.color.clone(), n);
                 }
                 if w.size != 0.0 && w.size.is_finite() {
-                    c.add((round0(w.size * 2.0) / 2.0).clamp(BODY_SIZE_MIN, BODY_SIZE_MAX), n);
+                    self.sizes.add((round0(w.size * 2.0) / 2.0).clamp(BODY_SIZE_MIN, BODY_SIZE_MAX), n);
                 }
             }
         }
     }
-    let color = colors.most_common().map(|s| s.to_string()).unwrap_or_default();
-    (c.most_common().unwrap_or(10.0), color)
+
+    fn estimate(&self) -> (f64, String) {
+        let color = self.colors.most_common().map(|s| s.to_string()).unwrap_or_default();
+        (self.sizes.most_common().unwrap_or(10.0), color)
+    }
 }
 
 /// Why a page was read as plain lines instead of being laid out.
@@ -381,6 +399,11 @@ pub struct Report {
     pub joined_tables: Vec<JoinedTable>,
     /// Additional joined tables beyond the report's cap.
     pub joined_tables_dropped: usize,
+    /// every table written, with how it was found and how sure the layout is of it (only with
+    /// [`Options::markers`]; at most [`MAX_DOC_TABLES`])
+    pub tables: Vec<table_quality::TableNote>,
+    /// tables past [`MAX_DOC_TABLES`] that have no entry in `tables` (their markers stand)
+    pub tables_dropped: usize,
 }
 
 /// The most uncertain math regions a report lists for a document.
@@ -389,10 +412,52 @@ pub const MAX_MATH_REGIONS: usize = 1000;
 /// The most image entries a report keeps for a document (the producer's own document cap).
 pub const MAX_DOC_IMAGES: usize = 100_000;
 
+/// The most table entries a report keeps for a document.
+pub const MAX_DOC_TABLES: usize = 100_000;
+
 impl Report {
     /// Whether the input had any `<page>` (input that is not doppler XHTML has none).
     pub fn page_found(&self) -> bool {
         self.parse.pages > 0
+    }
+
+    /// The report's `tables` member (with a leading comma), or nothing without tables.
+    fn tables_json(&self) -> String {
+        use table_quality::fixed2;
+        if self.tables.is_empty() {
+            return String::new();
+        }
+        let one = |t: &table_quality::TableNote| {
+            let quality = match t.quality {
+                Some(q) => format!(
+                    "\"confidence\":{},\"grid_support\":{},\"column_alignment\":{},\"fill_ratio\":{},\"row_consistency\":{}",
+                    fixed2(q.confidence()),
+                    fixed2(q.grid_support),
+                    fixed2(q.column_alignment),
+                    fixed2(q.fill_ratio),
+                    fixed2(q.row_consistency)
+                ),
+                None => "\"confidence\":null".to_string(),
+            };
+            format!(
+                "{{\"page\":{},\"index\":{},\"method\":\"{}\",\"rows\":{},\"columns\":{},\"bbox\":[{:.2},{:.2},{:.2},{:.2}],{quality}}}",
+                t.page,
+                t.index,
+                t.method.as_str(),
+                t.rows,
+                t.columns,
+                coord(t.bbox.0),
+                coord(t.bbox.1),
+                coord(t.bbox.2),
+                coord(t.bbox.3)
+            )
+        };
+        let dropped = if self.tables_dropped > 0 {
+            format!(",\"tables_dropped\":{}", self.tables_dropped)
+        } else {
+            String::new()
+        };
+        format!(",\"tables\":[{}]{dropped}", self.tables.iter().map(one).collect::<Vec<_>>().join(","))
     }
 
     /// The body estimate alone, as a JSON object (`pdftomarkdown --estimate-body`).
@@ -560,7 +625,7 @@ impl Report {
                 budget += &format!(",\"images_notes_dropped\":{}", self.images_notes_dropped);
             }
             format!(",\"images\":[{}]{budget}", self.images.iter().map(one).collect::<Vec<_>>().join(","))
-        };
+        } + &self.tables_json();
         format!(
             concat!(
                 "{{\"page_found\":{},\"pages\":{},\"unclosed_pages\":{},\"lines\":{},\"words\":{},",
@@ -932,6 +997,109 @@ pub struct Converter<'p> {
     headings_at_end: bool,
     /// the links of marked images (see [`extract::layout`])
     linker: extract::layout::Linker,
+    /// [`Converter::with_doc_stats`]: the whole document's statistics were given, so the margin
+    /// counts are complete and each page is written as soon as it is read
+    doc_stats: Option<DocStats>,
+}
+
+/// What a whole-document conversion (no furniture window) learns from every page before it
+/// writes the first: the body estimate and how many pages have each margin line, watermark
+/// word and backdrop picture. [`DocStatsPass`] collects them in one pass over the pages, holding
+/// only these counts; [`Converter::with_doc_stats`] then converts a second pass over the same
+/// pages page by page, and writes the same bytes as [`Converter::new`] with no window.
+#[derive(Clone, Default)]
+pub struct DocStats {
+    counts: MarginCounts,
+    pages: usize,
+    text_pages: usize,
+    body: (f64, String),
+}
+
+impl DocStats {
+    /// Pages counted.
+    pub fn pages(&self) -> usize {
+        self.pages
+    }
+}
+
+/// The first pass of a two-pass whole-document conversion (see [`DocStats`]): each page is read
+/// as [`Converter::push`] reads it (pictures dropped without markers, page-local watermarks
+/// stripped, math rewritten), counted, and dropped.
+pub struct DocStatsPass<'p> {
+    p: &'p Params,
+    o: Options,
+    stats: DocStats,
+    body: BodyCounter,
+    content_truncated: bool,
+}
+
+impl<'p> DocStatsPass<'p> {
+    /// With the parameters and options of the conversion that will use the statistics.
+    pub fn new(p: &'p Params, o: Options) -> Self {
+        DocStatsPass { p, o, stats: DocStats::default(), body: BodyCounter::default(), content_truncated: false }
+    }
+
+    pub fn push(&mut self, mut page: Page) {
+        self.content_truncated |= page.content_truncated;
+        normalize(&mut page, self.p, &self.o);
+        if page.lines.iter().any(|l| !l.words.is_empty()) {
+            self.stats.text_pages += 1;
+        }
+        self.body.add(&page);
+        self.stats.counts.add(&Margins::of(&page, self.p));
+        self.stats.pages += 1;
+    }
+
+    /// The first pass so far, from a whole-document converter's held pages: what
+    /// [`DocStatsPass::push`] of each of its pages would have counted (they were read the same
+    /// way), without reading them again. `None` (and the converter is dropped) unless `conv`
+    /// has no furniture window and no statistics given, and has written nothing.
+    pub fn from_held(conv: Converter<'p>) -> Option<Self> {
+        if conv.win.furniture.is_some() || conv.doc_stats.is_some() || conv.next > 0 {
+            return None;
+        }
+        let mut pass = DocStatsPass::new(conv.p, conv.o);
+        for (page, m) in &conv.ahead {
+            pass.body.add(page);
+            pass.stats.counts.add(m);
+        }
+        pass.stats.pages = conv.received;
+        pass.stats.text_pages = conv.text_pages;
+        pass.content_truncated = conv.report.content_truncated;
+        Some(pass)
+    }
+
+    /// Pages counted so far.
+    pub fn pages(&self) -> usize {
+        self.stats.pages
+    }
+
+    /// Whether a page so far was cut short by its producer (see [`Converter::content_truncated`]).
+    pub fn content_truncated(&self) -> bool {
+        self.content_truncated
+    }
+
+    pub fn finish(mut self) -> DocStats {
+        self.stats.body = self.body.estimate();
+        self.stats
+    }
+}
+
+/// What [`Converter::push`] does to a page before anything looks past it: without markers its
+/// pictures and drawings are dropped, page-local watermark words are stripped, and with math its
+/// lines are rewritten. Returns the watermark words stripped and the page's math statistics.
+fn normalize(page: &mut Page, p: &Params, o: &Options) -> (usize, Option<math::PageMath>) {
+    if !o.markers {
+        page.images = Vec::new();
+        page.graphics = Vec::new();
+    }
+    let watermark_words = if p.watermarks { watermark::strip_local(page, p) } else { 0 };
+    let math = o.math.then(|| {
+        let (lines, stats) = math::rewrite_page_with(page, &math::MathOptions::default(), Some(p));
+        page.lines = lines;
+        stats
+    });
+    (watermark_words, math)
 }
 
 impl<'p> Converter<'p> {
@@ -978,9 +1146,31 @@ impl<'p> Converter<'p> {
             headings: None,
             headings_at_end: false,
             linker: extract::layout::Linker::default(),
+            doc_stats: None,
         };
         c.decide_body(false);
         c
+    }
+
+    /// The second pass of a two-pass whole-document conversion: `stats` are the first pass's
+    /// over the same pages (see [`DocStats`]). Each page is written once it is read (after the
+    /// heading seed with [`HeadingLevels::Rank`]), holding one page instead of the document;
+    /// the pages and report are those of [`Converter::with`] with `win`. `win` must have no
+    /// furniture window and estimate the body over the whole document ([`BodySample::Document`])
+    /// or be given it (`None` otherwise: the statistics are of the whole document).
+    pub fn with_doc_stats(p: &'p Params, o: Options, win: Window, stats: DocStats) -> Option<Self> {
+        let body_given = win.body_size.is_some() && win.body_color.is_some();
+        if win.furniture.is_some() || !(win.body_sample() == BodySample::Document || body_given) {
+            return None;
+        }
+        let mut c = Self::with(p, o, win);
+        // the margins of every page are counted already
+        c.counts = stats.counts.clone();
+        c.counted = stats.pages;
+        c.doc_stats = Some(stats);
+        // a whole run fixes the body at the end of the input, over every page
+        c.decide_body(true);
+        Some(c)
     }
 
     /// The body (size, colour), once fixed: when the sample is complete, both were given, or
@@ -991,6 +1181,11 @@ impl<'p> Converter<'p> {
 
     pub fn content_truncated(&self) -> bool {
         self.report.content_truncated
+    }
+
+    /// Pages pushed so far (context pages included).
+    pub fn pages_read(&self) -> usize {
+        self.received
     }
 
     /// Whether the page read at local index `i` is written (not context).
@@ -1020,9 +1215,18 @@ impl<'p> Converter<'p> {
         let (size, color) = match given {
             (Some(s), Some(c)) => (s, c),
             (s, c) => {
-                self.body_info.sample_pages = self.received;
-                self.body_info.sample_text_pages = self.text_pages;
-                let (size, color) = body_size(self.ahead.iter().map(|(pg, _)| pg));
+                let (size, color) = match &self.doc_stats {
+                    Some(d) => {
+                        self.body_info.sample_pages = d.pages;
+                        self.body_info.sample_text_pages = d.text_pages;
+                        d.body.clone()
+                    }
+                    None => {
+                        self.body_info.sample_pages = self.received;
+                        self.body_info.sample_text_pages = self.text_pages;
+                        body_size(self.ahead.iter().map(|(pg, _)| pg))
+                    }
+                };
                 (s.unwrap_or(size), c.unwrap_or(color))
             }
         };
@@ -1130,33 +1334,25 @@ impl<'p> Converter<'p> {
             self.context_lines += page.lines.len();
             self.context_words += page.lines.iter().map(|l| l.words.len()).sum::<usize>();
         }
-        if !self.o.markers {
-            page.images = Vec::new();
-            page.graphics = Vec::new();
+        let (watermark_words, math) = normalize(&mut page, self.p, &self.o);
+        if emitted {
+            self.report.watermark_words += watermark_words;
         }
-        if self.p.watermarks {
-            let n = watermark::strip_local(&mut page, self.p);
-            if emitted {
-                self.report.watermark_words += n;
+        if let Some(mut stats) = math
+            && emitted
+        {
+            let pi = local - self.win.skip;
+            if stats.ocr_layer {
+                self.report.degraded.push((pi, Degraded::OcrTextLayer));
+            } else if stats.unreadable {
+                self.report.degraded.push((pi, Degraded::UnreadableText));
             }
-        }
-        if self.o.math {
-            let (lines, mut stats) = math::rewrite_page_with(&page, &math::MathOptions::default(), Some(self.p));
-            page.lines = lines;
-            if emitted {
-                let pi = local - self.win.skip;
-                if stats.ocr_layer {
-                    self.report.degraded.push((pi, Degraded::OcrTextLayer));
-                } else if stats.unreadable {
-                    self.report.degraded.push((pi, Degraded::UnreadableText));
-                }
-                let fallback = self.o.first_page.map_or_else(
-                    || self.win.first_page.saturating_add(local as u32),
-                    |first_page| first_page.saturating_add(pi as u32),
-                );
-                stats.document_page = Some(page.number.unwrap_or(fallback));
-                self.report.math.push(stats);
-            }
+            let fallback = self.o.first_page.map_or_else(
+                || self.win.first_page.saturating_add(local as u32),
+                |first_page| first_page.saturating_add(pi as u32),
+            );
+            stats.document_page = Some(page.number.unwrap_or(fallback));
+            self.report.math.push(stats);
         }
         // links and form fields (pdftotext -annots), before anything reads the words
         annots::assign_links(&mut page);
@@ -1177,7 +1373,10 @@ impl<'p> Converter<'p> {
         self.ahead.push_back((page, m));
         self.decide_body(false);
         self.decide_headings(false);
-        while self.ready() && self.win.furniture.is_some_and(|w| self.ahead.len() > w) {
+        while self.ready()
+            && (self.win.furniture.is_some_and(|w| self.ahead.len() > w)
+                || (self.doc_stats.is_some() && !self.ahead.is_empty()))
+        {
             self.write_next(out);
         }
     }
@@ -1280,6 +1479,8 @@ impl<'p> Converter<'p> {
         // margins of the pages up to `furniture` after this one go into the counts
         let upto = match self.win.furniture {
             Some(w) => self.next.saturating_add(w).saturating_add(1).min(self.received),
+            // the document's counts were given: nothing to add
+            None if self.doc_stats.is_some() => 0,
             None => self.received,
         };
         while self.added < upto {
@@ -1459,6 +1660,14 @@ impl<'p> Converter<'p> {
                 }
                 if self.o.markers {
                     self.carry = layout.stitch(&self.carry, page.height, p, &self.seal);
+                    layout.mark_tables(
+                        &page,
+                        &drop,
+                        marked,
+                        &self.seal,
+                        &mut self.report.tables,
+                        &mut self.report.tables_dropped,
+                    );
                 }
                 Ok(layout)
             }

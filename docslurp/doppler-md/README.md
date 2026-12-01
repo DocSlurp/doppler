@@ -36,7 +36,9 @@ cargo install doppler-md --locked
 doppler-md [--html] [--math] [--markers] [--stream | --window N] [--body-pages N] [--body-size PT] [--body-color C] [--heading-levels size|rank] [--params JSON] [--report] [FILE|-]
 pdftomarkdown [--recover-fonts] [--html] [--join-page-tables] [--math] [--markers] [--page-markers] [--strict] [--stream | --window N] [--body-pages N] [--body-size PT] [--body-color C]
               [--heading-levels size|rank] [--report] [--params JSON] [-f N] [-l N] [--context N] [--estimate-body] [--opw PW] [--upw PW]
-              [--text-timeout S] [--text-timeout-per-page P] [--text-timeout-max M] [--text-max-memory MiB] [--images-dir DIR ...] [--] FILE.pdf
+              [--text-timeout S] [--text-timeout-per-page P] [--text-timeout-max M] [--text-max-memory MiB]
+              [--spill-pages N] [--images-dir DIR ...] [--] FILE.pdf
+pdftomarkdown [OPTIONS] --batch MANIFEST.jsonl|-
 ```
 
 Pages are written to stdout joined by form feeds. `--params` overrides the tuning parameters in
@@ -68,6 +70,64 @@ Passwords are visible in the process list, as with pdftotext. `--` ends the opti
 a layout threshold can change the output, so `--strict` drops it: `pdftomarkdown --strict
 FILE.pdf` writes the same bytes as `pdftotext -bbox-layout -wordmeta -rules -annots FILE.pdf - |
 doppler-md`, the form the golden set and `parity.sh` use.
+
+## Batches (`--batch`)
+
+`pdftomarkdown [OPTIONS] --batch MANIFEST.jsonl` (or `--batch -` for stdin) converts many PDFs in
+one process. Each line of the manifest is a JSON object:
+
+```json
+{"input": "in/a.pdf", "output": "out/a.md"}
+{"input": "in/b.pdf", "output": "out/b.md", "html": true, "f": 2, "l": 9, "id": "b-42"}
+{"input": "in/c.pdf", "output": "out/c.md", "args": ["--stream", "--report"]}
+```
+
+The options on the command line apply to every file; a line's other keys add that file's own,
+after them. A key `k` is the option `--k` (`-k` for a single letter, `_` reads as `-`): `true` adds
+the flag, `false` and `null` leave it out, a number or a string is its value; `"args"` is a list
+of arguments taken as they are; `"id"` (any JSON value) is echoed in the result. Every option of
+a single run is accepted except `--batch`, `--page-facts-fd` and `--help`, and the input must be
+a file (not `-`).
+
+pdftotext runs as a worker (`pdftotext -worker 0`, a fork server: `utils/TextWorker.cc`). It
+starts and initialises once; each file is a fresh pdftotext process forked from that state, which
+has never opened a document, so a file costs a fork instead of an exec, dynamic linking and
+Poppler's initialisation, and nothing one file does (caches, globals, heap) can reach another's
+output. Each file keeps everything a single run has: pdftotext's time limit (`--text-timeout`
+...), its own address-space limit (`--text-max-memory`, pdftotext's 4096 MiB by default), its own
+converter with its own work budget and body estimate, and the worker kills a job that outlives
+the `--text-timeout-max` cap by 30 s. A job that crashes or hits a limit fails alone; a worker
+that stops (or cannot be reached) fails the file it was running and is restarted for the next
+one. A pdftotext without `-worker` leaves the batch to a process per file (the header says
+`"worker": false`).
+
+Each file's Markdown is written to a temporary file beside its output (`.NAME.PID.part`) and
+renamed over the output when it is complete (exit status 0, or 5 and 6, where the Markdown was
+written); a failed file leaves no output (an existing one is untouched), and an output that is
+the input is refused. Stdout is JSON Lines, schema `pdftomarkdown-batch/1`, flushed line by line:
+
+```json
+{"schema":"pdftomarkdown-batch/1","type":"header","version":"0.1.2","worker":true}
+{"type":"file","line":1,"input":"in/a.pdf","output":"out/a.md","status":"ok","exit_code":0,"pages":1,"timings":{"wall_ms":2.9,"text_wall_ms":1.6,"text_user_ms":0.9,"text_sys_ms":0.5,"text_max_rss_kib":11204},"messages":[]}
+{"type":"file","line":2,"id":"b-42","input":"in/b.pdf","output":"out/b.md","status":"failed","exit_code":1,"timings":{...},"messages":["pdftomarkdown: .../pdftotext could not open or decrypt in/b.pdf (status 1)"]}
+{"type":"summary","files":2,"ok":1,"failed":1,"worker":true,"worker_starts":1,"worker_lost":0,"wall_ms":9.1,"exit_code":1}
+```
+
+`status` is `ok` (exit code 0), `partial` (5 or 6: the Markdown was written, the images or page
+facts only in part), `failed` or `invalid` (a line that is not a JSON object with `input` and
+`output`, longer than 1 MiB, or with a key that is not an option name; exit code 2).
+`exit_code` is the status a single run with the same options would have exited with;
+`messages` are what it would have printed on stderr (at most 32), and `report` is its
+`--report` object. `timings` has the file's wall-clock time and, from the worker, pdftotext's
+wall, user and system time and peak RSS; `two_pass` is `true` when the file was converted in two
+passes (see [Long documents without a window](#long-documents-without-a-window)). The batch
+exits with 0 when every file's exit code is 0, 1 otherwise, and 2 for a usage error (no line is
+written then).
+
+Every file's Markdown is the bytes a single run writes: `tests/batch.rs` compares each file of
+a batch with a single run of the same options, in the manifest's order, reversed and repeated,
+with and without the worker, and with a worker that dies mid-batch; `test/docslurp/text-worker`
+checks the worker's jobs against direct pdftotext runs. Measurements: [PERF.md](PERF.md#batches-and-long-documents-2026-11-30).
 
 ## Math (`--math`)
 
@@ -189,6 +249,9 @@ byte-identical.
   a matching header or an explicit continuation note. Body text between parts prevents a join. HTML tables with explicit spans stay separate. The option is independent of
   `--page-markers` and cannot be combined with `--markers` or `--images-dir`. Convert
   complete documents to join across all their page boundaries.
+- **Tables.** `<!-- doppler:table method=ruled confidence=0.93 -->` before every table, and its
+  entry in the report's `tables`: see [Table method and
+  confidence](#multi-level-headers-split-columns-prose-columns-and-table-confidence).
 - **Paragraphs across pages.** `<!-- doppler:paragraph-continued -->` above a paragraph that
   goes on, in lowercase, from a last paragraph with no end of sentence. Join with a space, or
   without one after a hyphen.
@@ -552,6 +615,104 @@ field boxes, charts, org-chart boxes and photo labels stay as they were.
   body text is the next section's heading (`### 4.6.3.2 ...`); a caption such as
   `Table 4.6-2 ...` stays a caption.
 
+## Multi-level headers, split columns, prose columns and table confidence
+
+Five parameters (all on by default; `--params '{"name":0}'` restores the old output; with all
+five off and without `--markers` the output is byte-identical to 0.1.2):
+
+- `ruled_header_spans`: **multi-level headers in ruled tables.** When a rule under the header
+  runs under some header cells only (a rule under `Accidental Deaths` but not under `Year`), the
+  bands above it and the band under it are the header's levels. Each band is cut into the
+  table's columns: two columns are one cell unless a vertical rule crosses the band between them
+  (with no vertical rule in the header, unless no text bridges the gap: booktabs with
+  `\cmidrule`), and a cell goes on into the band below where no rule separates them and that
+  band has a cell over the same columns. A cell must span columns (a header of stacked lines
+  only is read as before), cells must be rectangles, a cell spanning anything must hold text, the
+  rule closing the header must cover 95% of the table's width, no header cell may hold a value (a
+  number with a decimal point or separator, or of five digits), a cell spanning columns may hold
+  no number but a year or a range of years, and no label may sit over a value in the same columns
+  (a data row): otherwise the header is read as before. Without vertical rules, a cell spans a
+  gutter when one of its words crosses the gutter's middle, or when two words of one line a word
+  space apart sit either side of it over a rule under both columns that does not span the table
+  (labels that each sit over their own column, `2019` and `2020`, stay apart). The first four
+  inner rules are looked at, so a header has five bands at most.
+  - **Pipe tables have no spans, so the header is one compound row**: each column gets the text
+    of every header cell over it, top level first, joined by ` / `. An upper cell spanning
+    several columns is repeated over each: `Accidental Deaths / Incidence | Accidental Deaths /
+    Rate`. A cell spanning header rows counts once (`Sl. No.`).
+  - With `--html` the header is a `<thead>` of its levels with `colspan` and `rowspan`; the
+    body follows in `<tbody>`.
+  - The header's words go to the column of their middle (or the nearest one), inside its cell.
+  - With `--html`, a ruled grid whose cells the rules close (`rowspan`/`colspan` read from the
+    rules, header and body) keeps that reading; the `<thead>` above is used otherwise.
+  - The header is never split from its body: a short ruled table (three bands and six rows at
+    most) whose first row holds no number, with a borderless table at least twice as long
+    right under it whose columns it overlaps in order (none over several; three quarters of the
+    body's columns at least), is that table's header: its rows go on top of the body's. Past
+    its first row the header may hold only stacked lines of its labels (no digit, fewer columns
+    than the first row and only ones it fills, joined to it), rows of column numbers (short
+    cells with a digit, half the columns filled) and one row of lower-level labels: a small
+    table of its own (two rows of entries) is never taken.
+- `ruled_cell_lines`: the lines of a ruled cell are read one by one and joined as a paragraph's
+  are (a space between lines, a word broken by a hyphen made whole). They were read as one line,
+  which glued words at line ends (`Populationgrowth`, `Total2`) and could scramble the order of
+  a cell's lines.
+- `ruled_row_not_caption`: in a group of three rules or more, a top band (one of the first
+  two) whose lines sit side by side on one baseline, hold no digit and two letters each (not the
+  `/*` of a code listing) is a header row, not a
+  caption between two tables; after such a header row, any band of side-by-side lines is a row
+  too. Lines of one band that each fill the same columns (half the table's, two at least) are
+  rows of their own rather than the lines of one row's cells (rules drawn under every other
+  row): below the first band, or in it too when two later bands hold several rows. (This half
+  reads a cell's lines one by one, so it acts only with `ruled_cell_lines`.)
+- `numeric_column_split`: a column that holds two numbers in many rows (`2.3 · 10^19   1.4 ·
+  10^20` under one header spanning both) is two columns: the gutters missed the gap because a
+  value centred across both, or a header, crosses it. The column is split at the gap the rows
+  with two numbers share (`narrow_gutter` font sizes wide at least) when at least three rows,
+  and a third of the rows with a number there, have two, and at most a quarter of those (or
+  one) cross the gap, and at most two rows of text (or 15% of the rows) cross it; at most 16
+  splits a table. The two halves meet at the gap's middle. A number in scientific notation (`3.3 · 10^18`)
+  stays whole, in the column of its middle; a bracketed citation after a name in the same cell
+  (`Deep-Att + PosUnk Ensemble [39]`) stays in the name's cell.
+- `prose_column_guard`: **columns of running text are not a table.** A borderless table of two
+  or three columns that all hold prose (a newspaper's narrow columns, read line by line across the gutter) is
+  rejected: at least three rows, no column of numbers, every column three cells or more with a
+  median of four words or more (of two columns, one may be a caption beside the text, one or
+  two cells), a first column that is not labels ending in a colon, and text running on from row
+  to row (a sixth of the cells end in a hyphen broken word, or seven in ten end without sentence
+  punctuation and three in ten start in lower case). Its lines are read column by column, top
+  to bottom, in the table's place: a column's lines join as a paragraph's (hyphenated words made
+  whole), and a paragraph ends at a row where the column is empty, after a gap of one and a half
+  times the rows' median pitch, or where an indented line follows an end of sentence. Key/value tables, numbered and bulleted lists and tables of short
+  cells are unaffected.
+
+**Table method and confidence** (`--markers`). Each table written gets
+`<!-- doppler:table method=M confidence=C -->` before it (before its `table-continued`
+marker, if any, which stays right above the table), and the report's `tables` lists it:
+`{"page", "index", "method", "rows", "columns", "bbox", "confidence", "grid_support",
+"column_alignment", "fill_ratio", "row_consistency"}` (at most 100,000 a document; past that
+`tables_dropped` counts the rest, whose markers stand). `method` is `ruled` (from drawn rules:
+a ruled grid, booktabs rules or cell boxes) or `whitespace` (from the gaps between words; a ruled
+header joined to a borderless body is `whitespace`). `confidence` (two decimals) is the mean of
+four components in [0, 1]:
+
+| component | |
+|---|---|
+| `grid_support` | ruled: half the share of its top and bottom edges drawn as rules, half the share of its inner column boundaries backed by vertical rules over half its height (without vertical rules, the gutter clearance below); whitespace: the share of (line, gutter) pairs no word crosses, times 0.5 plus half the gutters' median width over a font size (at most 1) |
+| `column_alignment` | per column, the share of its cells (one per line) whose left edge, right edge or centre (the best of the three) lies within a point and a quarter font size of the column's median; the mean over columns weighted by their cells |
+| `fill_ratio` | filled cells over rows times columns |
+| `row_consistency` | rows (past the first row, when there are three rows or more) whose filled cells number the median count, give or take one |
+
+Route tables under a threshold of your choosing (0.6, say) to a vision model; the score is a
+heuristic over the layout, not a calibrated probability. It is computed only with `--markers`.
+A table of more than 100,000 words or 4,096 columns, or whose columns are not in order, or a
+page whose tables visit more than a million words and rules in all, gets
+`confidence=` (empty) and `"confidence": null`, never a partial score. Tables inside a rotated
+region are written inside it and get no marker. The page facts carry the router's view of the
+same thing before any layout (`tableLayout.tables`, see
+[page-facts README](../page-facts/README.md#math-and-table-encodings-mathtables)). Without
+`--markers` the Markdown and the report are unchanged.
+
 ## Streaming
 
 Both binaries read their input in 64 KiB pieces and parse pages as they complete; the raw
@@ -606,6 +767,35 @@ instead of 69 MB; the converter alone stays at 16 MiB with a 32-page body sample
 
 With a window, pages already written stay written when pdftotext later fails: the exit
 status, not the output, says whether the conversion finished.
+
+### Long documents without a window
+
+Without `--window` or `--stream` every page waits for the last one, and held pages cost about
+30 to 55 KB each (3,976 pages of the Ghostscript manual peaked at 218 MiB). `pdftomarkdown` therefore holds at most
+`--spill-pages` pages (256 by default; also at most 64 MiB of pdftotext output): past that, it
+copies pdftotext's output to an unnamed temporary file in `$TMPDIR` (created `0600` and
+unlinked at once) and converts in two passes. The first pass reads each page as the converter
+would (pictures dropped without `--markers`, page-local watermarks stripped, math rewritten),
+adds its margin lines, repeated watermark words and backdrop pictures to the whole document's
+repetition counts and its words to the body estimate, and drops it. The second pass reads the
+copy again and writes each page as soon as it is read, with those counts and that body: exactly
+what holding every page decides, so the Markdown and the `--report` line are the same bytes
+(the library API is `DocStatsPass` and `Converter::with_doc_stats`). Memory stays flat: the
+counts, one page, and the parser's buffer (the input copy stays in memory up to 4 MiB, then goes
+to the file; at the switch the pages held are counted as they are, not read again). The cost is
+parsing the XHTML twice (pdftotext runs once): 7% to 24% more CPU end to end on the measured
+documents, against 4x less peak memory (PERF.md); and the copy's size on disk (about 85 KB a
+page; at most 16 GiB, past which the conversion fails with exit status 1 before any Markdown is
+written; a full disk fails it the same way, and on a tmpfs `$TMPDIR` the copy is memory). When
+the temporary file cannot be created the pages stay held, with the same output. Only the whole
+document's body estimate takes two passes: `--body-pages` without a window (a sample of the
+first pages) holds the pages as before. `--spill-pages 0` always holds them. `doppler-md` takes `--spill-pages N` too (default 0, hold), which is how the golden set
+checks identity: `doppler-md --spill-pages 1 RAW` against `doppler-md RAW`.
+
+This keeps the whole-document furniture decisions, unlike `--window`: a furniture window by
+default would change running heads, footers and the body estimate on long documents (see the
+measurements in [FURNITURE.md](FURNITURE.md)), and is still the choice when the first page
+should arrive before pdftotext finishes.
 
 ### Heading levels (`--heading-levels size|rank`)
 
