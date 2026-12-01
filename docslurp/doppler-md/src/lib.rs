@@ -25,6 +25,7 @@ pub mod params;
 pub mod patterns;
 pub mod prose;
 pub mod pyc;
+pub mod records;
 mod rotation;
 mod scripts;
 mod stitch;

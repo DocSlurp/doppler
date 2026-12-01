@@ -981,8 +981,12 @@ fn is_break(c: char) -> bool {
 /// `CONTROL_RE.sub('', html.unescape(raw).translate(BREAKS))`: line and paragraph breaks
 /// (literal or from `&#10;`-style references) become spaces, so word text cannot forge
 /// Markdown lines or table rows; other control characters and U+FFFD are removed.
-fn word_text(raw: &str) -> Rc<str> {
-    let t = pyc::html_unescape(raw);
+pub(crate) fn word_text(raw: &str) -> Rc<str> {
+    clean_text(&pyc::html_unescape(raw))
+}
+
+/// The second half of [`word_text`], on unescaped text.
+pub(crate) fn clean_text(t: &str) -> Rc<str> {
     // on the bytes: any C0 control, DEL, or the lead bytes of U+0085 (C2 85), U+2028/U+2029
     // (E2 80 A8/A9) and U+FFFD (EF BF BD)
     let special = t.bytes().any(|c| c < 0x20 || c == 0x7f || c == 0xc2 || c == 0xe2 || c == 0xef);
@@ -993,7 +997,7 @@ fn word_text(raw: &str) -> Rc<str> {
                 .collect::<String>(),
         )
     } else {
-        Rc::from(&*t)
+        Rc::from(t)
     }
 }
 
@@ -1112,7 +1116,7 @@ fn scan_of(kind: Option<&str>, image: Option<&str>) -> Option<ScanInfo> {
 }
 
 /// A `crop="W H"` value worth passing on: short, and only number characters.
-fn crop_value(v: &str) -> bool {
+pub(crate) fn crop_value(v: &str) -> bool {
     !v.is_empty() && v.len() <= 48 && v.bytes().all(|b| b.is_ascii_digit() || b".+-e infa".contains(&b))
 }
 
@@ -1140,8 +1144,9 @@ pub fn parse_with(xhtml: &str, report: &mut ParseReport, glyphs: bool) -> Vec<Pa
 }
 
 /// [`parse_report`] state between pieces of input: the open page and `<line>`, and the flow and
-/// block counters, which run across pages.
-struct ParseState {
+/// block counters, which run across pages. The XHTML tag scanner ([`Parser`]) and the record
+/// reader ([`crate::records`]) both build pages through its handlers.
+pub(crate) struct ParseState {
     glyphs: bool,
     glyph_target: bool,
     /// the glyph records that follow belong to a word left out (`widget="1"`): skipped, not
@@ -1164,6 +1169,8 @@ struct ParseState {
     flow: i64,
     block: i64,
     last_color: Option<Rc<str>>,
+    /// the last word's font name and its (bold, italic, math font)
+    last_font: Option<(Box<str>, (bool, bool, bool))>,
     report: ParseReport,
 }
 
@@ -1185,6 +1192,7 @@ impl Default for ParseState {
             flow: -1,
             block: -1,
             last_color: None,
+            last_font: None,
             report: ParseReport::default(),
         }
     }
@@ -1210,37 +1218,92 @@ fn undecided(s: &str, lt: usize, scan: &mut Scan) -> bool {
     scan.word_close.find(b, t, |h| finder.find(h)).is_none() && scan.newline.find(b, t, |h| memchr(b'\n', h)).is_none()
 }
 
+/// A `<page>` start tag's values, as [`ParseState::open_page`] takes them (from XHTML attributes
+/// or a record).
+pub(crate) struct PageOpen {
+    /// `None`: absent or not a number (612 by 792 then)
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    /// `rulesTruncated`: `Some(true)` for "1", `Some(false)` for "0"
+    pub rules_truncated: Option<bool>,
+    /// `glyphsTruncated="1"`
+    pub glyphs_truncated: bool,
+    /// `contentTruncated="1"`
+    pub content_truncated: bool,
+    pub number: Option<u32>,
+    /// `imagesTruncated="1"`
+    pub images_truncated: bool,
+    pub scan: Option<ScanInfo>,
+    /// `crop`, when [`crop_value`] passes it
+    pub crop: Option<Box<str>>,
+    /// `xrefRebuilt="1"`
+    pub xref_rebuilt: bool,
+    /// `annotsTruncated="1"`
+    pub annots_truncated: bool,
+}
+
+/// An `<image>`'s values besides its box, as [`ParseState::image`] takes them.
+pub(crate) struct ImageAttrs {
+    pub px_w: u32,
+    pub px_h: u32,
+    /// `kind="mask"`
+    pub mask: bool,
+    pub obj: Option<(u32, u32)>,
+    pub copy: CopyClass,
+    /// `orient="0"`, `overlaid="0"`, `copyable="1"`, any `smask`
+    pub orient0: bool,
+    pub overlaid0: bool,
+    pub copyable: bool,
+    pub smask: bool,
+}
+
+/// What a `<link>` or `<field>` carries, as [`ParseState::annot`] takes it.
+pub(crate) enum Annot<'a> {
+    /// the link's URI, unescaped (`None` when absent)
+    Link(Option<Cow<'a, str>>),
+    /// a text or choice field's value, as [`word_text`] reads it
+    Text(Rc<str>),
+    /// a check box or radio button
+    Check(bool),
+    /// another kind of field (left out)
+    Other,
+}
+
+/// A `<word>`'s numbers and metadata once they are known to be valid, as
+/// [`ParseState::push_word`] takes them.
+pub(crate) struct WordAttrs<'a> {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub size: f64,
+    pub base: f64,
+    /// `fontName` as written (escaped)
+    pub font: &'a str,
+    /// (bold, italic, math font) of `font` when the caller knows it ([`font_flags`]); else it
+    /// is computed here (cached for the last font name)
+    pub style: Option<(bool, bool, bool)>,
+    /// `invisible="1"`
+    pub invisible: bool,
+    /// `spaceAfter` is not "0"
+    pub space: bool,
+    pub color: &'a str,
+    pub rot: u8,
+    /// `shown`: `Some` for "1" or "0"
+    pub shown: Option<bool>,
+}
+
 impl ParseState {
     /// Parses `s` (the input after what earlier runs consumed) and passes each completed page
     /// to `emit`. Unless `eof`, stops before a tag that more input could change and returns
     /// where it stopped; the next run starts there.
     fn run(&mut self, s: &str, eof: bool, emit: &mut dyn FnMut(Page)) -> usize {
-        let ParseState {
-            page,
-            words,
-            in_line,
-            flow,
-            block,
-            last_color,
-            report,
-            glyphs,
-            glyph_target,
-            widget_glyphs,
-            line_glyphs,
-            doc_glyphs,
-            page_glyphs,
-            last_glyph_name,
-            glyph_strs,
-            font_index,
-        } = self;
-        let glyphs = *glyphs;
+        let glyphs = self.glyphs;
         let mut ga = [None; 9];
         let mut fa = [None; 9];
         let b = s.as_bytes();
         let mut a = Attrs([None; KEYS.len()]);
         let mut scan = Scan::new();
-        // font names repeat word after word: cache the last style
-        let mut last_font: Option<(&str, (bool, bool, bool))> = None;
         let mut pos = 0;
         while let Some(off) = memchr(b'<', &b[pos..]) {
             let lt = pos + off;
@@ -1255,8 +1318,8 @@ impl ParseState {
                         })
                     })
                 {
-                    report.glyphs_skipped += 1;
-                    if let Some(pg) = page.as_mut() {
+                    self.report.glyphs_skipped += 1;
+                    if let Some(pg) = self.page.as_mut() {
                         pg.glyphs_truncated = true;
                     }
                 }
@@ -1264,179 +1327,28 @@ impl ParseState {
                 continue;
             };
             pos = end;
-            let have_page = page.is_some();
             if !matches!(tag, Tag::Glyph(_)) {
-                *glyph_target = false;
-                *widget_glyphs = false;
+                self.glyph_target = false;
+                self.widget_glyphs = false;
             }
             match tag {
-                Tag::Extra(attrs) => {
-                    let Some(pg) = page.as_mut() else { continue };
-                    if *page_glyphs >= MAX_PAGE_GLYPHS || *doc_glyphs >= MAX_DOC_GLYPHS {
-                        report.glyphs_skipped += 1;
-                        pg.glyphs_truncated = true;
-                        continue;
-                    }
-                    parse_attrs(attrs, &mut ga, glyph_key);
-                    let (Some(x), Some(w), Some(base), Some(size)) = (
-                        ga[G_X].and_then(py_float),
-                        ga[G_W].and_then(py_float),
-                        ga[G_B].and_then(py_float),
-                        ga[G_Z].and_then(py_float).filter(|z| *z > 0.0),
-                    ) else {
-                        report.glyphs_skipped += 1;
-                        pg.glyphs_truncated = true;
-                        continue;
-                    };
-                    let font = ga[G_F].and_then(|f| f.parse::<i64>().ok()).and_then(|id| font_index.get(&id).copied());
-                    pg.extra_glyphs.push(Glyph {
-                        x,
-                        w,
-                        base: Some(base),
-                        size: Some(size),
-                        font,
-                        code: ga[G_C].and_then(|c| c.parse::<u32>().ok()).unwrap_or(u32::MAX),
-                        text: Rc::from(""),
-                        src: UniSource::Code,
-                        name: ga[G_N].map(|n| Rc::from(&*pyc::html_unescape(n))),
-                    });
-                    *page_glyphs += 1;
-                    *doc_glyphs += 1;
-                }
-                Tag::Glyph(attrs) => {
-                    if *widget_glyphs {
-                        continue;
-                    }
-                    let Some(word) = words.last_mut().filter(|_| *glyph_target && *in_line) else {
-                        report.glyphs_skipped += 1;
-                        if let Some(pg) = page.as_mut() {
-                            pg.glyphs_truncated = true;
-                        }
-                        continue;
-                    };
-                    if *page_glyphs >= MAX_PAGE_GLYPHS || *doc_glyphs >= MAX_DOC_GLYPHS {
-                        report.glyphs_skipped += 1;
-                        if let Some(pg) = page.as_mut() {
-                            pg.glyphs_truncated = true;
-                        }
-                        continue;
-                    }
-                    parse_attrs(attrs, &mut ga, glyph_key);
-                    let (Some(x), Some(w)) = (ga[G_X].and_then(py_float), ga[G_W].and_then(py_float)) else {
-                        report.glyphs_skipped += 1;
-                        if let Some(pg) = page.as_mut() {
-                            pg.glyphs_truncated = true;
-                        }
-                        continue;
-                    };
-                    let unicode = ga[G_U].unwrap_or("");
-                    let invalid_text = unicode.split(' ').filter(|h| !h.is_empty()).enumerate().any(|(n, h)| {
-                        n >= MAX_GLYPH_CHARS
-                            || h.len() > 8
-                            || u32::from_str_radix(h, 16).ok().and_then(char::from_u32).is_none()
-                    });
-                    let invalid_geometry = ga[G_B].is_some_and(|v| py_float(v).is_none())
-                        || ga[G_Z].is_some_and(|v| py_float(v).is_none_or(|z| z <= 0.0));
-                    if invalid_text || invalid_geometry {
-                        report.glyphs_skipped += 1;
-                        if let Some(pg) = page.as_mut() {
-                            pg.glyphs_truncated = true;
-                        }
-                        continue;
-                    }
-                    let src = match ga[G_S] {
-                        Some("t") => UniSource::ToUnicode,
-                        Some("n") => UniSource::Name,
-                        Some("a") => UniSource::ActualText,
-                        _ => UniSource::Code,
-                    };
-                    let font = ga[G_F].and_then(|f| f.parse::<i64>().ok()).and_then(|id| font_index.get(&id).copied());
-                    let name = ga[G_N].map(|n| match &*last_glyph_name {
-                        Some(rc) if **rc == *n => rc.clone(),
-                        _ => {
-                            let rc = intern(glyph_strs, &pyc::html_unescape(n));
-                            *last_glyph_name = Some(rc.clone());
-                            rc
-                        }
-                    });
-                    line_glyphs.push(Glyph {
-                        x,
-                        w,
-                        base: ga[G_B].and_then(py_float),
-                        size: ga[G_Z].and_then(py_float).filter(|z| *z > 0.0),
-                        font,
-                        code: ga[G_C].and_then(|c| c.parse::<u32>().ok()).unwrap_or(u32::MAX),
-                        text: intern(glyph_strs, &glyph_text(ga[G_U].unwrap_or(""))),
-                        src,
-                        name,
-                    });
-                    word.glyphs.end += 1;
-                    *page_glyphs += 1;
-                    *doc_glyphs += 1;
-                }
-                Tag::Font(attrs) => {
-                    let Some(pg) = page.as_mut() else { continue };
-                    if pg.fonts.len() >= MAX_PAGE_FONTS {
-                        pg.glyphs_truncated = true;
-                        report.fonts_skipped += 1;
-                        continue;
-                    }
-                    parse_attrs(attrs, &mut fa, font_key);
-                    let Some(id) =
-                        fa[F_ID].and_then(|v| v.parse::<i64>().ok()).filter(|id| !font_index.contains_key(id))
-                    else {
-                        report.fonts_skipped += 1;
-                        continue;
-                    };
-                    font_index.insert(id, pg.fonts.len() as u16);
-                    let text = |k: usize| -> Rc<str> { Rc::from(&*pyc::html_unescape(fa[k].unwrap_or(""))) };
-                    let flag = |k: usize| fa[k] == Some("1");
-                    pg.fonts.push(FontInfo {
-                        id,
-                        name: text(F_NAME),
-                        kind: text(F_TYPE),
-                        encoding: text(F_ENC),
-                        embedded: flag(F_EMB),
-                        symbolic: flag(F_SYM),
-                        cid: flag(F_CID),
-                        has_to_unicode: flag(F_TU),
-                        to_unicode_misses: fa[F_TUMISS].and_then(|v| v.parse().ok()).unwrap_or(0),
-                    });
-                }
-
+                Tag::Extra(attrs) => self.extra_glyph(attrs, &mut ga),
+                Tag::Glyph(attrs) => self.glyph(attrs, &mut ga),
+                Tag::Font(attrs) => self.font(attrs, &mut fa),
                 Tag::Rule(boxed, attrs) => {
-                    if !have_page {
+                    if self.page.is_none() {
                         continue;
                     }
                     a.parse_into(attrs);
-                    let (Some(x0), Some(y0), Some(x1), Some(y1)) =
-                        (coord(&a, X_MIN), coord(&a, Y_MIN), coord(&a, X_MAX), coord(&a, Y_MAX))
-                    else {
-                        report.rules_skipped += 1;
-                        continue;
-                    };
-                    let color = a.0[COLOR].unwrap_or("#000000").to_string();
-                    if let Some(pg) = page.as_mut() {
-                        pg.rules.push(Rule { x0, y0, x1, y1, color, boxed });
-                    }
+                    self.rule(boxed, coords(&a), a.0[COLOR].unwrap_or("#000000"));
                 }
                 Tag::Image(attrs) => {
-                    if !have_page {
+                    if self.page.is_none() {
                         continue;
                     }
                     a.parse_into(attrs);
-                    let (Some(x0), Some(y0), Some(x1), Some(y1)) =
-                        (coord(&a, X_MIN), coord(&a, Y_MIN), coord(&a, X_MAX), coord(&a, Y_MAX))
-                    else {
-                        report.images_skipped += 1;
-                        continue;
-                    };
                     let px = |k: usize| a.0[k].and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-                    let image = Image {
-                        x0,
-                        y0,
-                        x1,
-                        y1,
+                    let attrs = ImageAttrs {
                         px_w: px(WIDTH),
                         px_h: px(HEIGHT),
                         mask: a.0[KIND] == Some("mask"),
@@ -1447,277 +1359,507 @@ impl ParseState {
                             Some("decode") => CopyClass::Decode,
                             _ => CopyClass::Render,
                         },
-                        copy_exact: a.0[ORIENT] == Some("0")
-                            && a.0[OVERLAID] == Some("0")
-                            && a.0[COPYABLE] == Some("1")
-                            && !report.xref_rebuilt,
-                        plain: !report.xref_rebuilt
-                            && a.0[ORIENT] == Some("0")
-                            && a.0[OVERLAID] == Some("0")
-                            && a.0[SMASK].is_none()
-                            && a.0[KIND] != Some("mask"),
+                        orient0: a.0[ORIENT] == Some("0"),
+                        overlaid0: a.0[OVERLAID] == Some("0"),
+                        copyable: a.0[COPYABLE] == Some("1"),
+                        smask: a.0[SMASK].is_some(),
                     };
-                    if let Some(pg) = page.as_mut() {
-                        if pg.images.len() < MAX_PAGE_IMAGES {
-                            pg.images.push(image);
-                        } else {
-                            pg.images_truncated = true;
-                            report.images_skipped += 1;
-                        }
-                    }
+                    self.image(coords(&a), attrs);
                 }
                 Tag::Xref(attrs) => {
                     a.parse_into(attrs);
-                    report.xref_rebuilt |= a.0[REBUILT] == Some("1");
+                    self.xref(a.0[REBUILT] == Some("1"));
                 }
                 Tag::Link(attrs) | Tag::Field(attrs) => {
-                    let Some(pg) = page.as_mut() else { continue };
-                    let field = matches!(tag, Tag::Field(_));
+                    if self.page.is_none() {
+                        continue;
+                    }
                     a.parse_into(attrs);
-                    let (Some(x0), Some(y0), Some(x1), Some(y1)) =
-                        (coord(&a, X_MIN), coord(&a, Y_MIN), coord(&a, X_MAX), coord(&a, Y_MAX))
-                    else {
-                        pg.annots_truncated = true;
-                        continue;
+                    let what = match tag {
+                        Tag::Link(_) => Annot::Link(a.0[URI].map(pyc::html_unescape)),
+                        _ => match a.0[KIND] {
+                            Some("text" | "choice") => Annot::Text(word_text(a.0[VALUE].unwrap_or(""))),
+                            Some("checkbox" | "radio") => Annot::Check(a.0[CHECKED] == Some("1")),
+                            _ => Annot::Other,
+                        },
                     };
-                    if !(x0 <= x1 && y0 <= y1) {
-                        pg.annots_truncated = true;
-                        continue;
-                    }
-                    if !field {
-                        let Some(uri) = a.0[URI].map(pyc::html_unescape).filter(|u| u.len() <= MAX_URI_BYTES) else {
-                            pg.annots_truncated = true;
-                            continue;
-                        };
-                        if pg.links.len() >= MAX_PAGE_LINKS {
-                            pg.annots_truncated = true;
-                            continue;
-                        }
-                        pg.links.push(LinkBox { x0, y0, x1, y1, uri: Rc::from(&*uri) });
-                        continue;
-                    }
-                    let value = match a.0[KIND] {
-                        Some("text" | "choice") => {
-                            let t = word_text(a.0[VALUE].unwrap_or(""));
-                            let t: String = t.chars().take(MAX_FIELD_CHARS).collect();
-                            let t = strip(&t);
-                            if t.is_empty() {
-                                continue;
-                            }
-                            FieldValue::Text(Rc::from(t))
-                        }
-                        Some("checkbox" | "radio") => FieldValue::Check(a.0[CHECKED] == Some("1")),
-                        _ => continue,
-                    };
-                    if pg.fields.len() >= MAX_PAGE_FIELDS {
-                        pg.annots_truncated = true;
-                        continue;
-                    }
-                    pg.fields.push(FieldBox { x0, y0, x1, y1, value });
+                    self.annot(coords(&a), what);
                 }
                 Tag::Graphic(attrs) => {
-                    if !have_page {
+                    if self.page.is_none() {
                         continue;
                     }
                     a.parse_into(attrs);
-                    let (Some(x0), Some(y0), Some(x1), Some(y1)) =
-                        (coord(&a, X_MIN), coord(&a, Y_MIN), coord(&a, X_MAX), coord(&a, Y_MAX))
-                    else {
-                        report.graphics_skipped += 1;
-                        continue;
-                    };
-                    if x0 > x1 || y0 > y1 {
-                        report.graphics_skipped += 1;
-                        continue;
-                    }
                     let n = |k: usize| a.0[k].and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-                    let graphic = Graphic {
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        paths: n(PATHS),
-                        segments: n(SEGMENTS),
-                        curves: n(CURVES),
-                        directions: n(DIRECTIONS).min(8) as u32,
-                    };
-                    if let Some(pg) = page.as_mut() {
-                        if pg.graphics.len() < MAX_PAGE_GRAPHICS {
-                            pg.graphics.push(graphic);
-                        } else {
-                            report.graphics_skipped += 1;
-                        }
-                    }
+                    self.graphic(coords(&a), n(PATHS), n(SEGMENTS), n(CURVES), n(DIRECTIONS));
                 }
                 Tag::Open("page", attrs) => {
-                    report.pages += 1;
                     a.parse_into(attrs);
-                    report.xref_rebuilt |= a.0[XREF_REBUILT] == Some("1");
-                    let dim = |k: usize, d: f64| a.0[k].map_or(Some(d), py_float).unwrap_or(d);
-                    let rules_truncated = match a.0[RULES_TRUNCATED] {
-                        Some("1") => Some(true),
-                        Some("0") => Some(false),
-                        _ => None,
-                    };
-                    if rules_truncated == Some(true) {
-                        report.rules_truncated_pages.push(report.pages - 1);
-                    }
-                    report.page_info.push(PageInfo {
-                        crop: a.0[CROP].filter(|v| crop_value(v)).map(Into::into),
+                    let open = PageOpen {
+                        width: a.0[WIDTH].and_then(py_float),
+                        height: a.0[HEIGHT].and_then(py_float),
+                        rules_truncated: match a.0[RULES_TRUNCATED] {
+                            Some("1") => Some(true),
+                            Some("0") => Some(false),
+                            _ => None,
+                        },
+                        glyphs_truncated: a.0[GLYPHS_TRUNCATED] == Some("1"),
+                        content_truncated: a.0[CONTENT_TRUNCATED] == Some("1"),
                         number: a.0[NUMBER].and_then(|v| v.parse::<u32>().ok()),
-                        ..Default::default()
-                    });
-                    *page_glyphs = 0;
-                    line_glyphs.clear();
-                    font_index.clear();
-                    let content_truncated = a.0[CONTENT_TRUNCATED] == Some("1");
-                    let next = Page {
-                        content_truncated,
-                        number: a.0[NUMBER].and_then(|v| v.parse::<u32>().ok()),
-                        images: Vec::new(),
                         images_truncated: a.0[IMAGES_TRUNCATED] == Some("1"),
                         scan: scan_of(a.0[SCAN], a.0[SCAN_IMAGE]),
-                        graphics: Vec::new(),
-                        glyphs: Vec::new(),
-                        fonts: Vec::new(),
-                        extra_glyphs: Vec::new(),
-                        glyphs_truncated: glyphs && (content_truncated || a.0[GLYPHS_TRUNCATED] == Some("1")),
-                        links: Vec::new(),
-                        fields: Vec::new(),
+                        crop: a.0[CROP].filter(|v| crop_value(v)).map(Into::into),
+                        xref_rebuilt: a.0[XREF_REBUILT] == Some("1"),
                         annots_truncated: a.0[ANNOTS_TRUNCATED] == Some("1"),
-                        width: dim(WIDTH, 612.0),
-                        height: dim(HEIGHT, 792.0),
-                        lines: Vec::new(),
-                        rules: Vec::new(),
-                        rules_truncated,
                     };
-                    if let Some(done) = page.replace(next) {
-                        if done.glyphs_truncated {
-                            report.glyphs_truncated_pages.push(report.pages - 2);
-                        }
-                        emit(done);
-                    }
+                    self.open_page(open, emit);
                 }
-                Tag::Open("flow", _) => *flow += 1,
-                Tag::Open("block", _) => *block += 1,
-                Tag::Open(_, _) => {
-                    report.words_unclosed_line += words.len();
-                    words.clear();
-                    line_glyphs.clear();
-                    *in_line = true;
-                }
-                Tag::Close(name) => {
-                    report.page_closes += (name == "page") as usize;
-                    if name == "line" && have_page && *in_line && !words.is_empty() {
-                        report.lines += 1;
-                        report.words += words.len();
-                        // exact-size copy out of the reused buffer (mem::take would hand the line
-                        // the grown buffer and regrow a new one for every line)
-                        #[allow(clippy::drain_collect)]
-                        let mut ws: Vec<Word> = words.drain(..).collect();
-                        *in_line = false;
-                        if let Some(pg) = page.as_mut() {
-                            if glyphs {
-                                let mut at = pg.glyphs.len() as u32;
-                                for w in &mut ws {
-                                    let n = w.glyphs.len() as u32;
-                                    w.glyphs = GlyphRange { start: at, end: at + n };
-                                    at += n;
-                                }
-                                pg.glyphs.append(line_glyphs);
-                            }
-                            pg.lines.push(Rc::new(Line::new(ws, *block, *flow)));
-                        }
-                    }
-                }
-                Tag::Word(attrs, text) => {
-                    if !*in_line {
-                        report.words_outside_line += 1;
-                        continue;
-                    }
-                    a.parse_into(attrs);
-                    if [X_MIN, Y_MIN, X_MAX, Y_MAX].iter().any(|&k| a.0[k].is_none()) {
-                        report.words_missing_coord += 1;
-                        continue;
-                    }
-                    // drawn by a form field's appearance: the field's record carries its value
-                    if a.0[WIDGET] == Some("1") {
-                        report.words_widget += 1;
-                        *widget_glyphs = true;
-                        continue;
-                    }
-                    let (Some(x0), Some(y0), Some(x1), Some(y1), Some(size), Some(base)) = (
-                        coord(&a, X_MIN),
-                        coord(&a, Y_MIN),
-                        coord(&a, X_MAX),
-                        coord(&a, Y_MAX),
-                        opt_num(&a, FONT_SIZE),
-                        opt_num(&a, BASELINE),
-                    ) else {
-                        report.words_bad_number += 1;
-                        continue;
-                    };
-                    let font = a.0[FONT_NAME].unwrap_or("");
-                    let (bold, italic, math_font) = match last_font {
-                        Some((f, style)) if f == font => style,
-                        _ => {
-                            let (bold, italic) = Word::font_style(font);
-                            let name = match font.split_once('+') {
-                                Some((tag, name)) if tag.len() == 6 && tag.bytes().all(|c| c.is_ascii_uppercase()) => {
-                                    name
-                                }
-                                _ => font,
-                            };
-                            let flags = (bold, italic, crate::math::symbols::font_role(name).is_math());
-                            last_font = Some((font, flags));
-                            flags
-                        }
-                    };
-                    if let Some(info) = report.page_info.last_mut() {
-                        info.words = info.words.saturating_add(1);
-                        info.invisible = info.invisible.saturating_add((a.0[INVISIBLE] == Some("1")) as u32);
-                    }
-                    words.push(Word {
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        text: word_text(text),
-                        bold,
-                        italic,
-                        math_font,
-                        size,
-                        base,
-                        space: a.0[SPACE_AFTER].unwrap_or("1") != "0",
-                        color: interned(last_color, a.0[COLOR].unwrap_or("")),
-                        glyphs: GlyphRange::default(),
-                        invisible: glyphs && a.0[INVISIBLE] == Some("1"),
-                        shown: if glyphs {
-                            match a.get("shown") {
-                                Some("1") => Some(true),
-                                Some("0") => Some(false),
-                                _ => None,
-                            }
-                        } else {
-                            None
-                        },
-                        rot: match a.0[ROTATION] {
-                            Some("1") => 1,
-                            Some("2") => 2,
-                            Some("3") => 3,
-                            _ => 0,
-                        },
-                        link: None,
-                    });
-                    *glyph_target = glyphs;
-                }
+                Tag::Open("flow", _) => self.flow += 1,
+                Tag::Open("block", _) => self.block += 1,
+                Tag::Open(_, _) => self.open_line(),
+                Tag::Close(name) => self.close(name),
+                Tag::Word(attrs, text) => self.word(attrs, &mut a, || word_text(text)),
             }
         }
         s.len()
     }
 
+    /// `<xg>`: a named glyph that belongs to no word.
+    fn extra_glyph<'s>(&mut self, attrs: &'s str, ga: &mut [Option<&'s str>; 9]) {
+        let Some(pg) = self.page.as_mut() else { return };
+        let report = &mut self.report;
+        if self.page_glyphs >= MAX_PAGE_GLYPHS || self.doc_glyphs >= MAX_DOC_GLYPHS {
+            report.glyphs_skipped += 1;
+            pg.glyphs_truncated = true;
+            return;
+        }
+        parse_attrs(attrs, ga, glyph_key);
+        let (Some(x), Some(w), Some(base), Some(size)) = (
+            ga[G_X].and_then(py_float),
+            ga[G_W].and_then(py_float),
+            ga[G_B].and_then(py_float),
+            ga[G_Z].and_then(py_float).filter(|z| *z > 0.0),
+        ) else {
+            report.glyphs_skipped += 1;
+            pg.glyphs_truncated = true;
+            return;
+        };
+        let font = ga[G_F].and_then(|f| f.parse::<i64>().ok()).and_then(|id| self.font_index.get(&id).copied());
+        pg.extra_glyphs.push(Glyph {
+            x,
+            w,
+            base: Some(base),
+            size: Some(size),
+            font,
+            code: ga[G_C].and_then(|c| c.parse::<u32>().ok()).unwrap_or(u32::MAX),
+            text: Rc::from(""),
+            src: UniSource::Code,
+            name: ga[G_N].map(|n| Rc::from(&*pyc::html_unescape(n))),
+        });
+        self.page_glyphs += 1;
+        self.doc_glyphs += 1;
+    }
+
+    /// Counts a dropped glyph record and marks its page incomplete.
+    fn glyph_skipped(&mut self) {
+        self.report.glyphs_skipped += 1;
+        if let Some(pg) = self.page.as_mut() {
+            pg.glyphs_truncated = true;
+        }
+    }
+
+    /// `<g>`: a glyph of the last word.
+    fn glyph<'s>(&mut self, attrs: &'s str, ga: &mut [Option<&'s str>; 9]) {
+        if self.widget_glyphs {
+            return;
+        }
+        if !(self.glyph_target && self.in_line && !self.words.is_empty()) {
+            self.glyph_skipped();
+            return;
+        }
+        if self.page_glyphs >= MAX_PAGE_GLYPHS || self.doc_glyphs >= MAX_DOC_GLYPHS {
+            self.glyph_skipped();
+            return;
+        }
+        parse_attrs(attrs, ga, glyph_key);
+        let (Some(x), Some(w)) = (ga[G_X].and_then(py_float), ga[G_W].and_then(py_float)) else {
+            self.glyph_skipped();
+            return;
+        };
+        let unicode = ga[G_U].unwrap_or("");
+        let invalid_text = unicode.split(' ').filter(|h| !h.is_empty()).enumerate().any(|(n, h)| {
+            n >= MAX_GLYPH_CHARS || h.len() > 8 || u32::from_str_radix(h, 16).ok().and_then(char::from_u32).is_none()
+        });
+        let invalid_geometry = ga[G_B].is_some_and(|v| py_float(v).is_none())
+            || ga[G_Z].is_some_and(|v| py_float(v).is_none_or(|z| z <= 0.0));
+        if invalid_text || invalid_geometry {
+            self.glyph_skipped();
+            return;
+        }
+        let src = match ga[G_S] {
+            Some("t") => UniSource::ToUnicode,
+            Some("n") => UniSource::Name,
+            Some("a") => UniSource::ActualText,
+            _ => UniSource::Code,
+        };
+        let font = ga[G_F].and_then(|f| f.parse::<i64>().ok()).and_then(|id| self.font_index.get(&id).copied());
+        let name = ga[G_N].map(|n| match &self.last_glyph_name {
+            Some(rc) if **rc == *n => rc.clone(),
+            _ => {
+                let rc = intern(&mut self.glyph_strs, &pyc::html_unescape(n));
+                self.last_glyph_name = Some(rc.clone());
+                rc
+            }
+        });
+        let text = intern(&mut self.glyph_strs, &glyph_text(ga[G_U].unwrap_or("")));
+        self.line_glyphs.push(Glyph {
+            x,
+            w,
+            base: ga[G_B].and_then(py_float),
+            size: ga[G_Z].and_then(py_float).filter(|z| *z > 0.0),
+            font,
+            code: ga[G_C].and_then(|c| c.parse::<u32>().ok()).unwrap_or(u32::MAX),
+            text,
+            src,
+            name,
+        });
+        if let Some(word) = self.words.last_mut() {
+            word.glyphs.end += 1;
+        }
+        self.page_glyphs += 1;
+        self.doc_glyphs += 1;
+    }
+
+    /// `<font>`: an entry of the page's font table.
+    fn font<'s>(&mut self, attrs: &'s str, fa: &mut [Option<&'s str>; 9]) {
+        let Some(pg) = self.page.as_mut() else { return };
+        if pg.fonts.len() >= MAX_PAGE_FONTS {
+            pg.glyphs_truncated = true;
+            self.report.fonts_skipped += 1;
+            return;
+        }
+        parse_attrs(attrs, fa, font_key);
+        let Some(id) = fa[F_ID].and_then(|v| v.parse::<i64>().ok()).filter(|id| !self.font_index.contains_key(id))
+        else {
+            self.report.fonts_skipped += 1;
+            return;
+        };
+        self.font_index.insert(id, pg.fonts.len() as u16);
+        let text = |k: usize| -> Rc<str> { Rc::from(&*pyc::html_unescape(fa[k].unwrap_or(""))) };
+        let flag = |k: usize| fa[k] == Some("1");
+        pg.fonts.push(FontInfo {
+            id,
+            name: text(F_NAME),
+            kind: text(F_TYPE),
+            encoding: text(F_ENC),
+            embedded: flag(F_EMB),
+            symbolic: flag(F_SYM),
+            cid: flag(F_CID),
+            has_to_unicode: flag(F_TU),
+            to_unicode_misses: fa[F_TUMISS].and_then(|v| v.parse().ok()).unwrap_or(0),
+        });
+    }
+
+    /// A rule or box of the open page; `coords` is `None` when one of them is missing or not a
+    /// finite number.
+    pub(crate) fn rule(&mut self, boxed: bool, coords: Option<[f64; 4]>, color: &str) {
+        let Some(pg) = self.page.as_mut() else { return };
+        let Some([x0, y0, x1, y1]) = coords else {
+            self.report.rules_skipped += 1;
+            return;
+        };
+        pg.rules.push(Rule { x0, y0, x1, y1, color: color.to_string(), boxed });
+    }
+
+    /// An image of the open page.
+    pub(crate) fn image(&mut self, coords: Option<[f64; 4]>, a: ImageAttrs) {
+        let Some(pg) = self.page.as_mut() else { return };
+        let Some([x0, y0, x1, y1]) = coords else {
+            self.report.images_skipped += 1;
+            return;
+        };
+        let rebuilt = self.report.xref_rebuilt;
+        let image = Image {
+            x0,
+            y0,
+            x1,
+            y1,
+            px_w: a.px_w,
+            px_h: a.px_h,
+            mask: a.mask,
+            obj: a.obj,
+            copy: a.copy,
+            copy_exact: a.orient0 && a.overlaid0 && a.copyable && !rebuilt,
+            plain: !rebuilt && a.orient0 && a.overlaid0 && !a.smask && !a.mask,
+        };
+        if pg.images.len() < MAX_PAGE_IMAGES {
+            pg.images.push(image);
+        } else {
+            pg.images_truncated = true;
+            self.report.images_skipped += 1;
+        }
+    }
+
+    /// A cluster of vector drawing of the open page.
+    pub(crate) fn graphic(
+        &mut self,
+        coords: Option<[f64; 4]>,
+        paths: u64,
+        segments: u64,
+        curves: u64,
+        directions: u64,
+    ) {
+        let Some(pg) = self.page.as_mut() else { return };
+        let Some([x0, y0, x1, y1]) = coords.filter(|[x0, y0, x1, y1]| x0 <= x1 && y0 <= y1) else {
+            self.report.graphics_skipped += 1;
+            return;
+        };
+        let graphic = Graphic { x0, y0, x1, y1, paths, segments, curves, directions: directions.min(8) as u32 };
+        if pg.graphics.len() < MAX_PAGE_GRAPHICS {
+            pg.graphics.push(graphic);
+        } else {
+            self.report.graphics_skipped += 1;
+        }
+    }
+
+    /// `<xref rebuilt="1"/>` after the last page.
+    pub(crate) fn xref(&mut self, rebuilt: bool) {
+        self.report.xref_rebuilt |= rebuilt;
+    }
+
+    /// A `<page>` start tag: the page before it is complete.
+    pub(crate) fn open_page(&mut self, h: PageOpen, emit: &mut dyn FnMut(Page)) {
+        let report = &mut self.report;
+        report.pages += 1;
+        report.xref_rebuilt |= h.xref_rebuilt;
+        if h.rules_truncated == Some(true) {
+            report.rules_truncated_pages.push(report.pages - 1);
+        }
+        report.page_info.push(PageInfo { crop: h.crop, number: h.number, ..Default::default() });
+        self.page_glyphs = 0;
+        self.line_glyphs.clear();
+        self.font_index.clear();
+        let next = Page {
+            content_truncated: h.content_truncated,
+            number: h.number,
+            images: Vec::new(),
+            images_truncated: h.images_truncated,
+            scan: h.scan,
+            graphics: Vec::new(),
+            glyphs: Vec::new(),
+            fonts: Vec::new(),
+            extra_glyphs: Vec::new(),
+            glyphs_truncated: self.glyphs && (h.content_truncated || h.glyphs_truncated),
+            links: Vec::new(),
+            fields: Vec::new(),
+            annots_truncated: h.annots_truncated,
+            width: h.width.unwrap_or(612.0),
+            height: h.height.unwrap_or(792.0),
+            lines: Vec::new(),
+            rules: Vec::new(),
+            rules_truncated: h.rules_truncated,
+        };
+        if let Some(done) = self.page.replace(next) {
+            if done.glyphs_truncated {
+                report.glyphs_truncated_pages.push(report.pages - 2);
+            }
+            emit(done);
+        }
+    }
+
+    /// `<flow>` and `<block>`.
+    pub(crate) fn open_flow(&mut self) {
+        self.flow += 1;
+    }
+    pub(crate) fn open_block(&mut self) {
+        self.block += 1;
+    }
+
+    /// `<line>`: the words of a line left open are dropped.
+    pub(crate) fn open_line(&mut self) {
+        self.report.words_unclosed_line += self.words.len();
+        self.words.clear();
+        self.line_glyphs.clear();
+        self.in_line = true;
+    }
+
+    /// `</page>`, `</flow>`, `</block>` or `</line>`.
+    pub(crate) fn close(&mut self, name: &str) {
+        self.report.page_closes += (name == "page") as usize;
+        if !(name == "line" && self.page.is_some() && self.in_line && !self.words.is_empty()) {
+            return;
+        }
+        self.report.lines += 1;
+        self.report.words += self.words.len();
+        // exact-size copy out of the reused buffer (mem::take would hand the line the grown
+        // buffer and regrow a new one for every line)
+        #[allow(clippy::drain_collect)]
+        let mut ws: Vec<Word> = self.words.drain(..).collect();
+        self.in_line = false;
+        if let Some(pg) = self.page.as_mut() {
+            if self.glyphs {
+                let mut at = pg.glyphs.len() as u32;
+                for w in &mut ws {
+                    let n = w.glyphs.len() as u32;
+                    w.glyphs = GlyphRange { start: at, end: at + n };
+                    at += n;
+                }
+                pg.glyphs.append(&mut self.line_glyphs);
+            }
+            pg.lines.push(Rc::new(Line::new(ws, self.block, self.flow)));
+        }
+    }
+
+    /// `<word attrs>text</word>`: `a` is scratch space for the attributes; `text` gives the word's
+    /// text once the word is known to be kept.
+    pub(crate) fn word<'s>(&mut self, attrs: &'s str, a: &mut Attrs<'s>, text: impl FnOnce() -> Rc<str>) {
+        if !self.in_line {
+            self.report.words_outside_line += 1;
+            return;
+        }
+        a.parse_into(attrs);
+        if [X_MIN, Y_MIN, X_MAX, Y_MAX].iter().any(|&k| a.0[k].is_none()) {
+            self.report.words_missing_coord += 1;
+            return;
+        }
+        if a.0[WIDGET] == Some("1") {
+            self.widget_word();
+            return;
+        }
+        let (Some(x0), Some(y0), Some(x1), Some(y1), Some(size), Some(base)) = (
+            coord(a, X_MIN),
+            coord(a, Y_MIN),
+            coord(a, X_MAX),
+            coord(a, Y_MAX),
+            opt_num(a, FONT_SIZE),
+            opt_num(a, BASELINE),
+        ) else {
+            self.report.words_bad_number += 1;
+            return;
+        };
+        let w = WordAttrs {
+            x0,
+            y0,
+            x1,
+            y1,
+            size,
+            base,
+            font: a.0[FONT_NAME].unwrap_or(""),
+            invisible: a.0[INVISIBLE] == Some("1"),
+            space: a.0[SPACE_AFTER].unwrap_or("1") != "0",
+            color: a.0[COLOR].unwrap_or(""),
+            style: None,
+            rot: match a.0[ROTATION] {
+                Some("1") => 1,
+                Some("2") => 2,
+                Some("3") => 3,
+                _ => 0,
+            },
+            shown: match a.get("shown") {
+                Some("1") => Some(true),
+                Some("0") => Some(false),
+                _ => None,
+            },
+        };
+        self.push_word(w, text());
+    }
+
+    /// A word a form field's appearance drew (`widget="1"`), in an open line: the field's own
+    /// record gives its value; the word and its glyph records are left out.
+    pub(crate) fn widget_word(&mut self) {
+        self.report.words_widget += 1;
+        self.widget_glyphs = true;
+    }
+
+    /// A link or form field of the open page (`pdftotext -annots`); `coords` is `None` when
+    /// one of them is missing or not a finite number.
+    pub(crate) fn annot(&mut self, coords: Option<[f64; 4]>, what: Annot) {
+        let Some(pg) = self.page.as_mut() else { return };
+        let Some([x0, y0, x1, y1]) = coords.filter(|[x0, y0, x1, y1]| x0 <= x1 && y0 <= y1) else {
+            pg.annots_truncated = true;
+            return;
+        };
+        let value = match what {
+            Annot::Link(uri) => {
+                let Some(uri) = uri.filter(|u| u.len() <= MAX_URI_BYTES) else {
+                    pg.annots_truncated = true;
+                    return;
+                };
+                if pg.links.len() >= MAX_PAGE_LINKS {
+                    pg.annots_truncated = true;
+                    return;
+                }
+                pg.links.push(LinkBox { x0, y0, x1, y1, uri: Rc::from(&*uri) });
+                return;
+            }
+            Annot::Text(t) => {
+                let t: String = t.chars().take(MAX_FIELD_CHARS).collect();
+                let t = strip(&t);
+                if t.is_empty() {
+                    return;
+                }
+                FieldValue::Text(Rc::from(t))
+            }
+            Annot::Check(on) => FieldValue::Check(on),
+            Annot::Other => return,
+        };
+        if pg.fields.len() >= MAX_PAGE_FIELDS {
+            pg.annots_truncated = true;
+            return;
+        }
+        pg.fields.push(FieldBox { x0, y0, x1, y1, value });
+    }
+
+    /// Whether a `<line>` is open (a word outside one is counted and dropped).
+    pub(crate) fn in_line(&self) -> bool {
+        self.in_line
+    }
+
+    /// Counts a word outside any `<line>`.
+    pub(crate) fn word_outside_line(&mut self) {
+        self.report.words_outside_line += 1;
+    }
+
+    /// A valid word of the open `<line>` (see [`ParseState::in_line`]).
+    pub(crate) fn push_word(&mut self, w: WordAttrs, text: Rc<str>) {
+        let (bold, italic, math_font) = match (w.style, &self.last_font) {
+            (Some(style), _) => style,
+            (None, Some((f, style))) if **f == *w.font => *style,
+            _ => {
+                let flags = font_flags(w.font);
+                self.last_font = Some((w.font.into(), flags));
+                flags
+            }
+        };
+        if let Some(info) = self.report.page_info.last_mut() {
+            info.words = info.words.saturating_add(1);
+            info.invisible = info.invisible.saturating_add(w.invisible as u32);
+        }
+        let glyphs = self.glyphs;
+        self.words.push(Word {
+            x0: w.x0,
+            y0: w.y0,
+            x1: w.x1,
+            y1: w.y1,
+            text,
+            bold,
+            italic,
+            math_font,
+            size: w.size,
+            base: w.base,
+            space: w.space,
+            color: interned(&mut self.last_color, w.color),
+            glyphs: GlyphRange::default(),
+            invisible: glyphs && w.invisible,
+            shown: if glyphs { w.shown } else { None },
+            rot: w.rot,
+            link: None,
+        });
+        self.glyph_target = glyphs;
+    }
+
     /// The end of the input: emits the last page and returns the report.
-    fn finish(mut self, emit: &mut dyn FnMut(Page)) -> ParseReport {
+    pub(crate) fn finish(mut self, emit: &mut dyn FnMut(Page)) -> ParseReport {
         if self.in_line && !self.words.is_empty() {
             self.report.unclosed_line_at_eof = true;
             self.report.words_unclosed_line += self.words.len();
@@ -1730,6 +1872,21 @@ impl ParseState {
         }
         self.report
     }
+}
+
+/// (bold, italic, math font) of a word's `fontName`.
+pub(crate) fn font_flags(font: &str) -> (bool, bool, bool) {
+    let (bold, italic) = Word::font_style(font);
+    let name = match font.split_once('+') {
+        Some((tag, name)) if tag.len() == 6 && tag.bytes().all(|c| c.is_ascii_uppercase()) => name,
+        _ => font,
+    };
+    (bold, italic, crate::math::symbols::font_role(name).is_math())
+}
+
+/// The four coordinates of a rule, image or graphic, if all are finite numbers.
+fn coords(a: &Attrs) -> Option<[f64; 4]> {
+    Some([coord(a, X_MIN)?, coord(a, Y_MIN)?, coord(a, X_MAX)?, coord(a, Y_MAX)?])
 }
 
 /// Appends `bytes` to `out` as `String::from_utf8_lossy` decodes the whole input (each invalid

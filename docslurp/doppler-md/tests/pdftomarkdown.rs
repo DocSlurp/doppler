@@ -256,7 +256,8 @@ fn stream_and_window_match_the_default_on_a_short_document() {
     assert_eq!(bad.status.code(), Some(2));
 }
 
-/// A stand-in pdftotext that writes three pages of doppler XHTML, then exits 1.
+/// A stand-in pdftotext that writes three pages of doppler XHTML, then exits 1 (read with
+/// `--handoff xhtml`; tests/records.rs has the same with records).
 #[cfg(unix)]
 fn failing_pdftotext(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -280,11 +281,11 @@ fn a_failing_pdftotext_fails_the_run_and_only_a_window_writes_early_pages() {
     let scratch = Scratch(std::env::temp_dir().join(format!("pdftomarkdown-fail-{}", std::process::id())));
     std::fs::create_dir_all(&scratch.0).unwrap();
     let fake = failing_pdftotext(&scratch.0);
-    let whole = run(&fake, &["x.pdf"]);
+    let whole = run(&fake, &["--handoff", "xhtml", "x.pdf"]);
     assert_eq!(whole.status.code(), Some(1));
     assert!(whole.stdout.is_empty(), "{}", String::from_utf8_lossy(&whole.stdout));
     // --window 0 writes a page once the next one opens: "third" waits for the end, which fails
-    let streamed = run(&fake, &["--window", "0", "--body-pages", "1", "x.pdf"]);
+    let streamed = run(&fake, &["--handoff", "xhtml", "--window", "0", "--body-pages", "1", "x.pdf"]);
     assert_eq!(streamed.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&streamed.stdout), "first\x0csecond");
 }
@@ -415,7 +416,8 @@ fn ranges_with_context_and_the_estimated_body_match_a_whole_run() {
 }
 
 /// A stand-in pdftotext that writes `n` pages of doppler XHTML in `size` point print (whatever
-/// the page range asked for) and records its arguments in `args.txt` beside it.
+/// the page range asked for) and records its arguments in `args.txt` beside it (read with
+/// `--handoff xhtml`).
 #[cfg(unix)]
 fn fake_pdftotext(dir: &Path, n: usize, size: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -474,7 +476,7 @@ fn estimate_body_succeeds_when_the_input_ends_before_the_sample() {
         &["--stream", "--estimate-body", "-f", "2", "-l", "3", "x.pdf"],
         &["--window", "2", "--body-pages", "200", "--estimate-body", "x.pdf"],
     ] {
-        let r = run(&fake, args);
+        let r = run(&fake, &[&["--handoff", "xhtml"][..], args].concat());
         assert_eq!(r.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&r.stderr));
         let est: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
         assert_eq!(est["body_size"], 11, "{args:?}");
@@ -497,11 +499,14 @@ fn every_estimate_is_accepted_back_as_the_body() {
         let scratch = Scratch(std::env::temp_dir().join(format!("pdftomarkdown-roundtrip-{}-{k}", std::process::id())));
         std::fs::create_dir_all(&scratch.0).unwrap();
         let fake = fake_pdftotext(&scratch.0, 3, size);
-        let r = run(&fake, &["--stream", "--estimate-body", "x.pdf"]);
+        let r = run(&fake, &["--handoff", "xhtml", "--stream", "--estimate-body", "x.pdf"]);
         assert_eq!(r.status.code(), Some(0), "{size}");
         let est: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
         let (bs, bc) = (est["body_size"].to_string(), est["body_color"].as_str().unwrap().to_string());
-        let back = run(&fake, &["--stream", "--body-size", &bs, "--body-color", &bc, "-f", "2", "-l", "2", "x.pdf"]);
+        let back = run(
+            &fake,
+            &["--handoff", "xhtml", "--stream", "--body-size", &bs, "--body-color", &bc, "-f", "2", "-l", "2", "x.pdf"],
+        );
         assert_eq!(back.status.code(), Some(0), "{size} -> {bs}: {}", String::from_utf8_lossy(&back.stderr));
     }
 }
@@ -513,7 +518,7 @@ fn a_range_reads_the_window_either_side_by_default() {
     std::fs::create_dir_all(&scratch.0).unwrap();
     let fake = fake_pdftotext(&scratch.0, 50, "10");
     let read = |args: &[&str]| {
-        let r = run(&fake, &[args, &["-f", "20", "-l", "25", "x.pdf"]].concat());
+        let r = run(&fake, &[&["--handoff", "xhtml"][..], args, &["-f", "20", "-l", "25", "x.pdf"]].concat());
         assert_eq!(r.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&r.stderr));
         let a = std::fs::read_to_string(scratch.0.join("args.txt")).unwrap();
         let a: Vec<&str> = a.split_whitespace().collect();

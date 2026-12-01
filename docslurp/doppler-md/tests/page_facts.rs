@@ -586,13 +586,15 @@ fn incomplete_content_prevents_image_plan_and_body_estimate() {
         .unwrap();
         std::fs::set_permissions(&producer, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let output = md(&producer, &["--markers", "--images-plan-out", plan.to_str().unwrap()], &pdf);
+        // the stand-in writes XHTML
+        let output =
+            md(&producer, &["--handoff", "xhtml", "--markers", "--images-plan-out", plan.to_str().unwrap()], &pdf);
         assert_eq!(output.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&output.stderr).contains("output is incomplete"));
         assert!(std::fs::read(&plan).unwrap_or_default().is_empty());
         let _ = std::fs::remove_file(&plan);
 
-        let output = md(&producer, &["--estimate-body"], &pdf);
+        let output = md(&producer, &["--handoff", "xhtml", "--estimate-body"], &pdf);
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
     }
