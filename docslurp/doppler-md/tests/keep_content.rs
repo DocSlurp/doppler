@@ -330,7 +330,7 @@ fn end_to_end() {
         "BT /F1 12 Tf 72 563 Td (See example.org for details) Tj ET ",
         "BT /F1 12 Tf 72 533 Td (Bad link here) Tj ET ",
         "BT /F1 12 Tf 72 503 Td (Go to page one) Tj ET ",
-        "BT /F1 12 Tf 72 473 Td (Training cost 1.0 x 10) Tj /F1 8 Tf 0 4 Td (20) Tj /F1 12 Tf 0 -4 Td ( FLOPs) Tj ET ",
+        "BT /F1 12 Tf 72 473 Td (Training cost 1.0 x 10) Tj /F1 8 Tf 4 Ts (20) Tj /F1 12 Tf 0 Ts ( FLOPs) Tj ET ",
         "BT /F1 12 Tf 72 443 Td (Secret:) Tj ET ",
     );
     let objects = [
