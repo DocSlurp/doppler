@@ -790,9 +790,7 @@ fn convert(
             Some(6) => eprintln!(
                 "pdftomarkdown: pdftotext ran past its time limit (status 6; see --text-timeout); no Markdown"
             ),
-            Some(7) => eprintln!(
-                "pdftomarkdown: pdftotext exhausted its decoded content byte budget (status 7); output is incomplete"
-            ),
+            Some(7) => eprintln!("pdftomarkdown: pdftotext exhausted its decoded content byte budget (status 7); output is incomplete"),
             Some(n) => eprintln!("pdftomarkdown: {} exited with status {n}", exe.display()),
             None => eprintln!("pdftomarkdown: {} {}", exe.display(), status),
         }
