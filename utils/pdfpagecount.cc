@@ -37,6 +37,7 @@
 #    include <unistd.h>
 #endif
 #include "parseargs.h"
+#include "AddressSpaceLimit.h"
 #include "goo/GooString.h"
 #include "GlobalParams.h"
 #include "Object.h"
@@ -117,23 +118,6 @@ static void silenceStderr()
 #endif
 }
 
-// Caps this process's address space; a small compressed file can make
-// Poppler allocate gigabytes while parsing.
-static void limitMemory(long long mebibytes)
-{
-#ifndef _WIN32
-    if (mebibytes > 0) {
-        const rlim_t bytes = static_cast<rlim_t>(mebibytes) * 1024 * 1024;
-        struct rlimit current;
-        if (getrlimit(RLIMIT_AS, &current) == 0 && (current.rlim_max == RLIM_INFINITY || bytes < current.rlim_max)) {
-            const struct rlimit wanted = { bytes, current.rlim_max };
-            setrlimit(RLIMIT_AS, &wanted);
-        }
-    }
-#else
-    (void)mebibytes;
-#endif
-}
 
 static void writeDiagnostic(const char *msg)
 {
@@ -417,10 +401,15 @@ int main(int argc, char *argv[])
         sa.sa_handler = onTimeout;
         sigemptyset(&sa.sa_mask);
         sigaction(SIGALRM, &sa, nullptr);
+        // a SIGALRM blocked by the caller would turn the limit off
+        sigset_t alrm;
+        sigemptyset(&alrm);
+        sigaddset(&alrm, SIGALRM);
+        sigprocmask(SIG_UNBLOCK, &alrm, nullptr);
         alarm(static_cast<unsigned>(timeout));
     }
 #endif
-    limitMemory(maxMemory);
+    limitAddressSpace(maxMemory);
     std::set_new_handler(outOfMemory);
     globalParams = std::make_unique<GlobalParams>();
     setErrorCallback(quietErrorCallback);

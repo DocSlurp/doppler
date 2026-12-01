@@ -53,6 +53,7 @@
 #include <cmath>
 #include <cstring>
 #include "parseargs.h"
+#include "AddressSpaceLimit.h"
 #include "printencodings.h"
 #include "goo/GooString.h"
 #include "FontRecovery.h"
@@ -93,7 +94,6 @@
 #    include <csignal>
 #    include <pthread.h>
 #    include <unistd.h>
-#    include <sys/resource.h>
 #endif
 #include "PageFacts.h"
 #include "doppler_commit.h"
@@ -948,23 +948,6 @@ static void outOfMemory()
     std::_Exit(exitOutOfMemory);
 }
 
-// Caps the address space, as pdfpagecount and pdfpagefacts do: a small compressed file can make
-// Poppler allocate gigabytes.
-static void limitMemory(long long mebibytes)
-{
-#ifndef _WIN32
-    if (mebibytes > 0) {
-        const rlim_t bytes = static_cast<rlim_t>(mebibytes) * 1024 * 1024;
-        struct rlimit current;
-        if (getrlimit(RLIMIT_AS, &current) == 0 && (current.rlim_max == RLIM_INFINITY || bytes < current.rlim_max)) {
-            const struct rlimit wanted = { bytes, current.rlim_max };
-            setrlimit(RLIMIT_AS, &wanted);
-        }
-    }
-#else
-    (void)mebibytes;
-#endif
-}
 #ifndef _WIN32
 static volatile sig_atomic_t writingFactsLine = 0;
 static volatile sig_atomic_t timeoutPassed = 0;
@@ -1220,7 +1203,7 @@ int main(int argc, char *argv[])
     }
 #endif
 
-    limitMemory(maxMemory);
+    limitAddressSpace(maxMemory);
     std::set_new_handler(outOfMemory);
 
     // read config file

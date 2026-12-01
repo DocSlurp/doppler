@@ -41,6 +41,40 @@ def shared_content_pdf(pages, decoded=40 * MIB):
     return t.build_pdf(objects)
 
 
+def inline_image_pdf(pages, raw=40 * MIB):
+    """`pages` pages sharing one content stream: a word, then an inline image of `raw` bytes of
+    unfiltered data (read through the content stream, charged like any content byte)."""
+    head = b"BT /F1 12 Tf 72 700 Td (" + MARKER.encode() + b") Tj ET\n"
+    width = 1024
+    height = raw // width
+    data = head + b"q 100 0 0 100 0 0 cm BI /W %d /H %d /CS /G /BPC 8 ID\n" % (width, height) + b"\x00" * (width * height) + b"\nEI Q\n"
+    body = zlib.compress(data, 9)
+    kids = " ".join("%d 0 R" % (5 + i) for i in range(pages))
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, pages),
+        b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(body) + body + b"\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ] + ["<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 3 0 R >>"] * pages
+    return t.build_pdf(objects)
+
+
+def heavy_first_page_pdf(pages=3):
+    """Page 1 draws 80 MiB (past the page's own limit), the later pages a word each."""
+    head = b"BT /F1 12 Tf 72 700 Td (" + MARKER.encode() + b") Tj ET\n"
+    heavy = zlib.compress(head + b" " * (80 * MIB), 9)
+    light = zlib.compress(head, 9)
+    kids = " ".join("%d 0 R" % (6 + i) for i in range(pages))
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, pages),
+        b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(heavy) + heavy + b"\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(light) + light + b"\nendstream",
+    ] + ["<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents %d 0 R >>" % (3 if i == 0 else 5) for i in range(pages)]
+    return t.build_pdf(objects)
+
+
 def run(util, *args, timeout=120):
     proc = subprocess.run([os.path.join(utils.bindir, util)] + [str(a) for a in args], capture_output=True, timeout=timeout)
     return proc.returncode, proc.stdout.decode("utf-8", "replace"), proc.stderr.decode("utf-8", "replace")
@@ -80,6 +114,20 @@ with t.TempDir() as d:
     rc, out, _ = run("pdftotext", "-q", "-tsv", three, "-")
     t.check(rc == CONTENT_BUDGET and out.count("###PAGE###") == 2, "-tsv: two pages, exit 8", repr((rc, out.count("###PAGE###"))))
 
+    # inline image data counts too (read through EmbedStream from the shared stream)
+    inline = d.write("inline-3.pdf", inline_image_pdf(3))
+    rc, out, _ = run("pdftotext", "-q", "-bbox-layout", inline, "-")
+    t.check(rc == CONTENT_BUDGET and len(pages_of(out)) == 2, "shared inline image data past the run's budget: exit 8 on page 2", repr((rc, len(pages_of(out)))))
+    rc, out, _ = run("pdftotext", "-q", "-bbox-layout", "-l", 1, inline, "-")
+    t.check(rc == 0 and "contentTruncated" not in out, "one page of it: exit 0", repr(rc))
+
+    # only a page's own limit (64 MiB): that page is truncated, the run goes on, exit 7
+    heavy = d.write("heavy-first.pdf", heavy_first_page_pdf())
+    rc, out, err = run("pdftotext", "-bbox-layout", heavy, "-")
+    seen = pages_of(out)
+    t.check(rc == 7 and len(seen) == 3 and 'contentTruncated="1"' in seen[0] and "contentTruncated" not in seen[1] + seen[2], "a page past its own limit: exit 7, every page written", repr((rc, seen)))
+    t.check("document content budget" not in err and out.count(MARKER) == 2, "exit 7: the later pages are whole", repr((err[-200:], out.count(MARKER))))
+
     # a range is credited its own pages: one page of the three reads it whole
     for page in (1, 2, 3):
         rc, out, err = run("pdftotext", "-q", "-bbox-layout", "-f", page, "-l", page, three, "-")
@@ -111,11 +159,12 @@ with t.TempDir() as d:
     for v in (-1, "x", 1073741825, "1.5", ""):
         rc, out, _ = run("pdftotext", "-max-memory", v, one, "-")
         t.check(rc == 99 and out == "", "-max-memory %r: exit 99" % (v,), repr(rc))
-    rc, out, err = run("pdftotext", "-max-memory", 1, one, "-")
-    # where the first allocation fails decides how: 9, a gmalloc abort, or a document Poppler
-    # could not read (1)
-    t.check(rc in (1, 9, -6, 134) and MARKER not in out and MARKER not in err, "-max-memory 1: fails", repr((rc, err[-200:])))
-    if rc == 9:
-        t.check(err == "pdftotext: out of memory\n", "exit 9: the fixed message", repr(err))
+    if sys.platform.startswith("linux"):  # RLIMIT_AS is not enforced everywhere (macOS)
+        rc, out, err = run("pdftotext", "-max-memory", 1, one, "-")
+        # where the first allocation fails decides how: 9, a gmalloc abort, a document Poppler
+        # could not read (1), or a stack that could not grow
+        t.check(rc in (1, 9, -6, -11) and MARKER not in out and MARKER not in err, "-max-memory 1: fails", repr((rc, err[-200:])))
+        if rc == 9:
+            t.check(err == "pdftotext: out of memory\n", "exit 9: the fixed message", repr(err))
 
 t.finish()

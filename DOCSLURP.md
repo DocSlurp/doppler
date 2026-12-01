@@ -245,7 +245,9 @@ docslurp-oss checkout; skipped without one).
   decoded content budget), 5 cannot confine, 99 usage; see [Limits and exit codes](#limits-and-exit-codes).
 - The three write byte-identical lines for the same input, range and level (except with
   `-glyphs`, which `--math` adds, or when pdftotext's XHTML header rebuilds the cross-reference
-  table: see the README). Facts are
+  table: see the README; and a run that reads context pages outside its facts range, which
+  spend the run's content budget too: it may stop, exit 8, where pdfpagefacts on the range
+  does not). Facts are
   deterministic (timing only with `-timing`) and page-local (`-f p -l p` gives a page the
   same line as a whole run). They never contain document text, paths, URIs or field values,
   except the capped, sanitised and untrusted `producer`/`creator`.
@@ -288,7 +290,10 @@ or makes the document unreadable (1) instead of exiting with the tool's memory s
 | address space (`RLIMIT_AS`, POSIX) | `-max-memory MiB` (4096) | `--text-max-memory MiB`, passed to pdftotext only when given | `-max-memory MiB` (4096) | `-max-memory MiB` (4096) | `-max-memory MiB` (2048) |
 | decoded content | 64 MiB a page; 64 MiB + 1 MiB a page for the run, at most 4 GiB | pdftotext's | none (reads no content) | as pdftotext | none (renders; time and memory bound it) |
 
-For every limit, 0 means none. `-max-memory` sets the soft limit when it is below the hard one.
+For every limit, 0 means none. `-max-memory` only ever lowers the soft limit (a lower one the
+caller set stays), keeps the hard one, and is skipped in sanitizer builds. pdftotext holds a PDF
+read from stdin in memory, so a PDF of several GB on stdin needs a higher `-max-memory` (or a
+path).
 
 **Decoded content budget** (`poppler/ContentReadBudget.h`). pdftotext and pdfpagefacts count
 the decoded bytes the content lexer reads: page content streams, forms, patterns, Type 3
@@ -308,8 +313,12 @@ more than ten times that, and a 20,000-page document of the densest kind uses 1.
 4 GiB. The 64 MiB base keeps a one-page run (or a one-page range) able to read a whole page's
 64 MiB. A run of drawings that average more than about 1 MiB a page (CAD sheets, dense maps)
 past the base stops with exit 8; convert it in smaller ranges. The cost per MiB depends on the
-operators: about 10 ms for whitespace, 30 ms for path segments, 100 ms for `q Q` (the most
-expensive measured), so the budget bounds a hostile run to about 6 s plus 0.1 s a page.
+operators: about 10 ms for whitespace, 30 ms for path segments, 100 ms for `q Q`. The budget
+counts bytes, not every cost of drawing them: a `Do` of a tiny form costs about 6 µs for its
+6 bytes, the data of an inline image is decoded to be skipped (its raw bytes are counted, not
+the decoded ones), and an appearance generated for `NeedAppearances` is not counted (a page past
+its budget draws no more annotations). So it bounds the amplification of shared and repeated
+streams, not run time: keep a `-timeout`.
 Before, the budget restarted on every page (the run's cap was 2 GiB): three pages that all
 drew one 100 MiB stream of `q Q` read 192 MiB (19.8 s of CPU), fifty of them 2 GiB (264 s);
 both now stop on page 2, after 66 MiB (6.7 and 9.1 s of CPU on a loaded host).
