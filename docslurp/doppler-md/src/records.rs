@@ -247,9 +247,12 @@ pub struct Reader {
     /// decimal places of word coordinates, once the stream's start is read
     scale: Option<usize>,
     ended: bool,
+    /// any byte read at all
+    started: bool,
     failed: Option<RecordError>,
-    /// the font name of the following words (escaped, as the XHTML attribute)
-    font: Option<String>,
+    /// the font name of the following words (escaped, as the XHTML attribute) and its style,
+    /// computed once per font record (a long name is not compared again for every word)
+    font: Option<(String, (bool, bool, bool))>,
 }
 
 impl Default for Reader {
@@ -260,7 +263,15 @@ impl Default for Reader {
 
 impl Reader {
     pub fn new() -> Self {
-        Reader { state: ParseState::default(), buf: Vec::new(), scale: None, ended: false, failed: None, font: None }
+        Reader {
+            state: ParseState::default(),
+            buf: Vec::new(),
+            scale: None,
+            ended: false,
+            started: false,
+            failed: None,
+            font: None,
+        }
     }
 
     /// Reads `bytes` and passes each page they complete to `emit`. After an error every call
@@ -269,6 +280,7 @@ impl Reader {
         if let Some(e) = self.failed {
             return Err(e);
         }
+        self.started |= !bytes.is_empty();
         let r = if self.buf.is_empty() {
             self.records(bytes, emit).map(|used| self.buf.extend_from_slice(&bytes[used..]))
         } else {
@@ -287,9 +299,10 @@ impl Reader {
         r
     }
 
-    /// Whether the end record has been read (the stream is complete).
+    /// Whether the stream is whole: its end record was read, or it is empty (no output at all,
+    /// which reads as no page, as empty XHTML does).
     pub fn complete(&self) -> bool {
-        self.ended && self.failed.is_none() && self.buf.is_empty()
+        self.failed.is_none() && self.buf.is_empty() && (self.ended || !self.started)
     }
 
     /// Ends the input: emits the last page and returns the report. Call [`Reader::complete`]
@@ -321,6 +334,9 @@ impl Reader {
                 return Err(RecordError::AfterEnd);
             }
             let kind = data[at];
+            if !(PAGE..=XREF_REBUILT).contains(&kind) && kind != END {
+                return Err(RecordError::Malformed);
+            }
             let Some((len, n)) = varint(&data[at + 1..])? else { break };
             if len > MAX_RECORD as u64 {
                 return Err(RecordError::TooLong);
@@ -398,7 +414,8 @@ impl Reader {
             FONT => {
                 let name = String::from_utf8_lossy(f.bytes()?).into_owned();
                 f.done()?;
-                self.font = Some(name);
+                let style = model::font_flags(&name);
+                self.font = Some((name, style));
             }
             WORD => {
                 let scale = self.scale.unwrap_or(0);
@@ -411,7 +428,7 @@ impl Reader {
                 if flags & !WORD_FLAGS != 0 {
                     return Err(RecordError::Malformed);
                 }
-                let Some(font) = self.font.as_deref() else { return Err(RecordError::Malformed) };
+                let Some((font, style)) = self.font.as_ref() else { return Err(RecordError::Malformed) };
                 if !st.in_line() {
                     st.word_outside_line();
                     return Ok(());
@@ -431,6 +448,7 @@ impl Reader {
                     size,
                     base,
                     font,
+                    style: Some(*style),
                     invisible: flags & WORD_INVISIBLE != 0,
                     space: flags & WORD_SPACE_AFTER != 0,
                     color,
@@ -556,9 +574,30 @@ mod tests {
     #[test]
     fn raw_text_reads_as_the_escaped_xhtml_text() {
         let pieces: [&[u8]; 24] = [
-            b"a", b"Z", b" ", b"&", b"&amp;", b"&#10;", b"<", b">", b"\"", b"'", b"\t", b"\n", b"\r", b"\x01", b"\x7f",
-            "\u{85}".as_bytes(), "\u{2028}".as_bytes(), "\u{fffd}".as_bytes(), "\u{fffe}".as_bytes(), "\u{ffff}".as_bytes(),
-            "é漢".as_bytes(), b"\xef\xbf", b"\xe2\x80", b"\xc3",
+            b"a",
+            b"Z",
+            b" ",
+            b"&",
+            b"&amp;",
+            b"&#10;",
+            b"<",
+            b">",
+            b"\"",
+            b"'",
+            b"\t",
+            b"\n",
+            b"\r",
+            b"\x01",
+            b"\x7f",
+            "\u{85}".as_bytes(),
+            "\u{2028}".as_bytes(),
+            "\u{fffd}".as_bytes(),
+            "\u{fffe}".as_bytes(),
+            "\u{ffff}".as_bytes(),
+            "é漢".as_bytes(),
+            b"\xef\xbf",
+            b"\xe2\x80",
+            b"\xc3",
         ];
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         for _ in 0..100_000 {
@@ -600,6 +639,11 @@ mod tests {
         x: String,
         r: Vec<u8>,
         scale: usize,
+        /// the font of the last FONT record on this page (one is sent only when it changes)
+        font: Option<String>,
+        /// FONT and WORD records written
+        fonts: usize,
+        words: usize,
     }
 
     /// A number as both: its `%.<scale>f` text and its record field.
@@ -633,7 +677,7 @@ mod tests {
         fn new(scale: usize) -> Both {
             let mut r = MAGIC.to_vec();
             r.extend_from_slice(&[VERSION, scale as u8]);
-            Both { x: "<doc>\n".into(), r, scale }
+            Both { x: "<doc>\n".into(), r, scale, font: None, fonts: 0, words: 0 }
         }
         fn rec(&mut self, kind: u8, payload: &[u8]) {
             self.r.push(kind);
@@ -644,7 +688,15 @@ mod tests {
             self.rec(kind, &[]);
             self.x.push_str(xhtml);
         }
-        fn page(&mut self, w: u64, h: u64, number: Option<i64>, scan: Option<(u8, i64)>, crop: Option<&str>, flags: u64) {
+        fn page(
+            &mut self,
+            w: u64,
+            h: u64,
+            number: Option<i64>,
+            scan: Option<(u8, i64)>,
+            crop: Option<&str>,
+            flags: u64,
+        ) {
             let (wt, wf) = number_pair(w, 6);
             let (ht, hf) = number_pair(h, 6);
             let mut p = [wf, hf].concat();
@@ -681,9 +733,19 @@ mod tests {
                 attrs += " xrefRebuilt=\"1\"";
             }
             self.rec(PAGE, &p);
+            self.font = None;
             self.x += &format!("  <page {attrs}>\n");
         }
-        fn word(&mut self, c: [(u64, bool); 4], size: u64, base: u64, font: &str, flags: u64, rgb: [u8; 3], text: &[u8]) {
+        fn word(
+            &mut self,
+            c: [(u64, bool); 4],
+            size: u64,
+            base: u64,
+            font: &str,
+            flags: u64,
+            rgb: [u8; 3],
+            text: &[u8],
+        ) {
             let mut p = Vec::new();
             let mut attrs = String::new();
             for (k, (m, neg)) in c.iter().enumerate() {
@@ -698,10 +760,15 @@ mod tests {
             put(&mut p, flags);
             p.extend_from_slice(&rgb);
             bytes(&mut p, text);
-            let mut f = Vec::new();
-            bytes(&mut f, font.as_bytes());
-            self.rec(FONT, &f);
+            if self.font.as_deref() != Some(font) {
+                let mut f = Vec::new();
+                bytes(&mut f, font.as_bytes());
+                self.rec(FONT, &f);
+                self.font = Some(font.to_string());
+                self.fonts += 1;
+            }
             self.rec(WORD, &p);
+            self.words += 1;
             let rot = flags >> 2;
             let color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
             self.x += &format!(
@@ -744,8 +811,10 @@ mod tests {
             put(&mut p, zig(w));
             put(&mut p, zig(h));
             put(&mut p, flags | obj.map_or(0, |_| IMAGE_REF));
-            let mut attrs =
-                format!("xMin=\"{}\" yMin=\"{}\" xMax=\"{}\" yMax=\"{}\" width=\"{w}\" height=\"{h}\"", c[0], c[1], c[2], c[3]);
+            let mut attrs = format!(
+                "xMin=\"{}\" yMin=\"{}\" xMax=\"{}\" yMax=\"{}\" width=\"{w}\" height=\"{h}\"",
+                c[0], c[1], c[2], c[3]
+            );
             if flags & IMAGE_MASK != 0 {
                 attrs += " kind=\"mask\"";
             }
@@ -807,13 +876,35 @@ mod tests {
         // before any page: dropped the same way
         d.rule(false, ["1.00", "2.00", "3.00", "4.00"], "#000000");
         d.empty(LINE, "<line>");
-        d.word([(1, false), (2, false), (3, false), (4, false)], 12_000_000, 700_000_000, "Helvetica", 1, [0, 0, 0], b"orphan");
+        d.word(
+            [(1, false), (2, false), (3, false), (4, false)],
+            12_000_000,
+            700_000_000,
+            "Helvetica",
+            1,
+            [0, 0, 0],
+            b"orphan",
+        );
         d.empty(LINE_END, "</line>\n");
-        d.page(612_000_000, 792_000_000, Some(3), Some((1, 1)), Some("612 792"), PAGE_RULES_TRUNCATED | PAGE_XREF_REBUILT);
+        d.page(
+            612_000_000,
+            792_000_000,
+            Some(3),
+            Some((1, 1)),
+            Some("612 792"),
+            PAGE_RULES_TRUNCATED | PAGE_XREF_REBUILT,
+        );
         d.rule(false, ["72.00", "560.00", "540.00", "562.00"], "#0000ff");
         d.rule(true, ["nan", "1.00", "2.00", "3.00"], "#808080");
         d.rule(true, ["-0.00", "-1.25", "1e3", "inf"], "#808080");
-        d.image(["0.00", "0.00", "612.00", "792.00"], 2480, -1, IMAGE_ORIENT0 | IMAGE_OVERLAID0 | IMAGE_COPYABLE, Some((12, 0)), 1);
+        d.image(
+            ["0.00", "0.00", "612.00", "792.00"],
+            2480,
+            -1,
+            IMAGE_ORIENT0 | IMAGE_OVERLAID0 | IMAGE_COPYABLE,
+            Some((12, 0)),
+            1,
+        );
         d.image(["10.00", "10.00", "20.00", "20.00"], 8, 8, IMAGE_MASK | IMAGE_SMASK | IMAGE_ORIENT0, Some((-1, 0)), 2);
         d.image(["10.00", "x", "20.00", "20.00"], 8, 8, 0, None, 0);
         d.graphic(["1.00", "2.00", "300.00", "400.00"], [3, 40, 12, 9]);
@@ -839,16 +930,39 @@ mod tests {
         d.empty(LINE_END, "</line>\n");
         d.empty(PAGE_END, "</page>\n");
         d.word(c, 12_000_000, 709_000_000, "Helvetica", 1, [0, 0, 0], b"outside");
-        d.page(595_275_591, 841_889_764, None, Some((3, 2001)), Some("bad crop!"), PAGE_CONTENT_TRUNCATED | PAGE_IMAGES_TRUNCATED);
+        d.page(
+            595_275_591,
+            841_889_764,
+            None,
+            Some((3, 2001)),
+            Some("bad crop!"),
+            PAGE_CONTENT_TRUNCATED | PAGE_IMAGES_TRUNCATED,
+        );
         d.empty(FLOW, "<flow>\n");
         d.empty(BLOCK, "<block>\n");
         d.empty(LINE, "<line>\n");
-        d.word([(1, false), (2, false), (3, false), (4, false)], 10_500_000, 4_000_000, "Helvetica", 1, [0, 0, 0], "مرحبا 12".as_bytes());
+        d.word(
+            [(1, false), (2, false), (3, false), (4, false)],
+            10_500_000,
+            4_000_000,
+            "Helvetica",
+            1,
+            [0, 0, 0],
+            "مرحبا 12".as_bytes(),
+        );
         d.empty(LINE_END, "</line>\n");
         d.empty(PAGE_END, "</page>\n");
         d.page(100_000_000, 200_000_000, Some(9), None, None, 0);
         d.empty(LINE, "<line>\n");
-        d.word([(1, false), (2, false), (3, false), (4, false)], 10_500_000, 4_000_000, "Helvetica", 1, [0, 0, 0], b"unclosed");
+        d.word(
+            [(1, false), (2, false), (3, false), (4, false)],
+            10_500_000,
+            4_000_000,
+            "Helvetica",
+            1,
+            [0, 0, 0],
+            b"unclosed",
+        );
         d.empty(XREF_REBUILT, "<xref rebuilt=\"1\"/>\n");
         d.empty(END, "</doc>\n");
         d
@@ -877,6 +991,8 @@ mod tests {
                 assert_eq!(format!("{pages:#?}"), format!("{xhtml:#?}"), "chunk {chunk}");
                 assert_eq!(rec_report, report);
             }
+            // fonts are sent once per run of words with the same font (and again after a page)
+            assert!(d.fonts > 0 && d.fonts < d.words, "{} {}", d.fonts, d.words);
             // the sample reaches every counter
             assert!(report.rules_skipped > 0 && report.images_skipped > 0 && report.graphics_skipped > 0);
             assert!(report.words_bad_number > 0 && report.words_missing_coord > 0 && report.words_outside_line > 0);
@@ -888,7 +1004,8 @@ mod tests {
     #[test]
     fn every_prefix_is_incomplete_and_harmless() {
         let d = sample(3);
-        for n in 0..d.r.len() {
+        assert!(Reader::new().complete(), "an empty stream is whole (and has no page)");
+        for n in 1..d.r.len() {
             let mut reader = Reader::new();
             reader.push(&d.r[..n], &mut |_| {}).unwrap();
             assert!(!reader.complete(), "prefix {n}");
@@ -949,6 +1066,20 @@ mod tests {
         for rec in [vec![0x42, 0], vec![FLOW, 1, 0], vec![WORD, 1, 0], vec![FONT, 2, 5, b'a']] {
             assert_eq!(push(&[start(3), rec.clone()].concat()), Err(RecordError::Malformed), "{rec:?}");
         }
+        // a word after a page without its own font record (fonts do not carry over pages)
+        let mut d = Both::new(3);
+        d.page(612_000_000, 792_000_000, None, None, None, 0);
+        d.empty(LINE, "<line>\n");
+        let before = d.r.len();
+        d.word([(1, false), (2, false), (3, false), (4, false)], 1, 1, "F", 1, [0, 0, 0], b"a");
+        // FONT, length 2, name length 1, "F"; then the WORD record
+        assert_eq!(&d.r[before..before + 4], &[FONT, 2, 1, b'F']);
+        let word = d.r[before + 4..].to_vec();
+        assert_eq!(push(&d.r), Ok(()));
+        d.page(612_000_000, 792_000_000, None, None, None, 0);
+        d.empty(LINE, "<line>\n");
+        d.r.extend_from_slice(&word);
+        assert_eq!(push(&d.r), Err(RecordError::Malformed));
         // anything after the end record
         assert_eq!(push(&[start(3), vec![END, 0, FLOW, 0]].concat()), Err(RecordError::AfterEnd));
         // a length that ends the input is only incomplete

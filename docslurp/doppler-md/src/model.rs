@@ -1171,6 +1171,9 @@ pub(crate) struct WordAttrs<'a> {
     pub base: f64,
     /// `fontName` as written (escaped)
     pub font: &'a str,
+    /// (bold, italic, math font) of `font` when the caller knows it ([`font_flags`]); else it
+    /// is computed here (cached for the last font name)
+    pub style: Option<(bool, bool, bool)>,
     /// `invisible="1"`
     pub invisible: bool,
     /// `spaceAfter` is not "0"
@@ -1469,7 +1472,14 @@ impl ParseState {
     }
 
     /// A cluster of vector drawing of the open page.
-    pub(crate) fn graphic(&mut self, coords: Option<[f64; 4]>, paths: u64, segments: u64, curves: u64, directions: u64) {
+    pub(crate) fn graphic(
+        &mut self,
+        coords: Option<[f64; 4]>,
+        paths: u64,
+        segments: u64,
+        curves: u64,
+        directions: u64,
+    ) {
         let Some(pg) = self.page.as_mut() else { return };
         let Some([x0, y0, x1, y1]) = coords.filter(|[x0, y0, x1, y1]| x0 <= x1 && y0 <= y1) else {
             self.report.graphics_skipped += 1;
@@ -1602,6 +1612,7 @@ impl ParseState {
             invisible: a.0[INVISIBLE] == Some("1"),
             space: a.0[SPACE_AFTER].unwrap_or("1") != "0",
             color: a.0[COLOR].unwrap_or(""),
+            style: None,
             rot: match a.0[ROTATION] {
                 Some("1") => 1,
                 Some("2") => 2,
@@ -1629,8 +1640,9 @@ impl ParseState {
 
     /// A valid word of the open `<line>` (see [`ParseState::in_line`]).
     pub(crate) fn push_word(&mut self, w: WordAttrs, text: Rc<str>) {
-        let (bold, italic, math_font) = match &self.last_font {
-            Some((f, style)) if **f == *w.font => *style,
+        let (bold, italic, math_font) = match (w.style, &self.last_font) {
+            (Some(style), _) => style,
+            (None, Some((f, style))) if **f == *w.font => *style,
             _ => {
                 let flags = font_flags(w.font);
                 self.last_font = Some((w.font.into(), flags));
@@ -1680,7 +1692,7 @@ impl ParseState {
 }
 
 /// (bold, italic, math font) of a word's `fontName`.
-fn font_flags(font: &str) -> (bool, bool, bool) {
+pub(crate) fn font_flags(font: &str) -> (bool, bool, bool) {
     let (bold, italic) = Word::font_style(font);
     let name = match font.split_once('+') {
         Some((tag, name)) if tag.len() == 6 && tag.bytes().all(|c| c.is_ascii_uppercase()) => name,

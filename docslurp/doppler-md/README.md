@@ -85,7 +85,8 @@ both on a corpus (Markdown, `--html`, `--markers`, `--strict`, `--stream`, range
 estimate, `--images-dir` folders and page facts), and `tests/records.rs` does so on synthesized
 PDFs. `--math` reads XHTML (records carry no glyph records). The reader bounds every length (a
 record at 64 MiB), checks every flag and kind, and stops at the first malformed record: the
-conversion fails with a fixed message (no document data) and no Markdown; a stream that ends
+conversion fails (exit status 1) with a fixed message (no document data) and no Markdown,
+except for the pages a `--stream`/`--window` run had already written; a stream that ends
 without its end record although pdftotext succeeded fails the same way. Records are the default
 (except with `--math`); `--handoff xhtml` keeps the XHTML path, for debugging and for a
 pdftotext without `-records`.

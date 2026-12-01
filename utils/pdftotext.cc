@@ -1472,14 +1472,15 @@ int main(int argc, char *argv[])
         }
     }
 
+    if (recordsFailed) {
+        // a record past DocRecords::maxRecord, or a failed write: the stream stops there,
+        // without an end record
+        error(errIO, -1, "Couldn't write the -records layout");
+        return 2;
+    }
     // A distinct status also covers quiet or plain-text paths without an XHTML marker.
     if (contentTruncated) {
         return 7;
-    }
-    if (recordsFailed) {
-        // a record past DocRecords::maxRecord: the stream stops before it, without an end record
-        error(errIO, -1, "A layout record is too long for -records");
-        return 2;
     }
     if (pageFactsWriteFailed) {
         // the text output is complete: its own exit code, so a caller can keep it
@@ -1992,8 +1993,8 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
             // nothing after a record that could not be sent
             if (recordsFailed) {
                 records->out.clear();
-            } else {
-                records->flush(f);
+            } else if (!records->flush(f)) {
+                recordsFailed = true;
             }
             continue;
         }
@@ -2018,8 +2019,8 @@ void printDocBBox(FILE *f, PDFDoc *doc, TextOutputDev *textOut, int first, int l
         records->empty(DocRecords::End);
         if (recordsFailed) {
             records->out.clear();
-        } else {
-            records->flush(f);
+        } else if (!records->flush(f) || fflush(f) != 0) {
+            recordsFailed = true;
         }
         records = nullptr;
         glyphContext = nullptr;

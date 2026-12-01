@@ -286,8 +286,8 @@ carry what pdftomarkdown reads from the XHTML (pages, flows, blocks, lines, word
 metadata, rules, images and drawing clusters), each number as the fixed-point form of the
 text the XHTML would print, so the converter's pages are identical. The format and its
 version are described in docslurp/doppler-md/src/records.rs. Not with \-glyphs or
-\-tagged-span-evidence (exit status 99). A record longer than 64 MiB ends the stream without
-its end record and pdftotext exits with status 2.
+\-tagged-span-evidence (exit status 99). A record longer than 64 MiB, or a failed write, ends the
+stream without its end record and pdftotext exits with status 2.
 .TP
 .B \-images
 With \-bbox-layout: also output where each visible image and image mask lands, as

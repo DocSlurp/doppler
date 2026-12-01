@@ -137,7 +137,8 @@ impl<'p> Run<'p> {
             let _ = self.feed(&[], true);
         }
         let Run { input, mut conv, mut out, mut written, flush_pages, mut write_error, .. } = self;
-        let mut emit = |page| conv.push(page, &mut |_, md| write_page(&mut out, &mut written, flush_pages, &mut write_error, &md));
+        let mut emit =
+            |page| conv.push(page, &mut |_, md| write_page(&mut out, &mut written, flush_pages, &mut write_error, &md));
         let parse = match input {
             Input::Xhtml { parser, .. } => parser.finish(&mut emit),
             Input::Records(reader) => reader.finish(&mut emit),

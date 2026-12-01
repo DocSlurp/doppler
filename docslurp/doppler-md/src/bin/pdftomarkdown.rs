@@ -803,9 +803,8 @@ fn convert(
             Some(99) => eprintln!(
                 "pdftomarkdown: {} exited with status 99 (bad arguments: a page range past the last \
                  page, or not the DocSlurp pdftotext, which needs -bbox-layout -wordmeta -rules \
-                 -compact-layout{})",
-                exe.display(),
-                if records { " -records; --handoff xhtml works without it" } else { "" }
+                 -compact-layout)",
+                exe.display()
             ),
             // -q hides poppler's message; name its documented exit codes instead
             Some(1) => eprintln!(

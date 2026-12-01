@@ -8,6 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod toolchain;
+
 const PDFTOMARKDOWN: &str = env!("CARGO_BIN_EXE_pdftomarkdown");
 
 fn pdftotext() -> Option<PathBuf> {
@@ -52,7 +54,8 @@ fn pdf(pages: &[Vec<u8>]) -> Vec<u8> {
             )
             .into_bytes(),
         );
-        objects.push([format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(), content, b"\nendstream"].concat());
+        objects
+            .push([format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(), content, b"\nendstream"].concat());
     }
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
@@ -91,18 +94,34 @@ fn pages() -> Vec<Vec<u8>> {
     let mut second = String::from("BT /F1 10 Tf 72 700 Td (Second page with a footnote1) Tj ET\n");
     second += "BT /F1 6 Tf 160.25 704 Td (1) Tj ET\n";
     for i in 0..30 {
-        second += &format!("BT /F1 10 Tf 72 {} Td (Line {i} of a long paragraph that wraps across the page) Tj ET\n", 680 - 12 * i);
+        second += &format!(
+            "BT /F1 10 Tf 72 {} Td (Line {i} of a long paragraph that wraps across the page) Tj ET\n",
+            680 - 12 * i
+        );
     }
     // a full-page scan
     let third = "q 612 0 0 792 0 0 cm /Im1 Do Q\n".to_string();
     let fourth = "BT /F1 10 Tf -5.0005 -0.0004 Td (Off the page) Tj ET\n".to_string();
-    [first, second, third, fourth].map(String::into_bytes).to_vec()
+    let mut pages = [first, second, third, fourth].map(String::into_bytes).to_vec();
+    // enough pages with text for the 16-page body sample, so --estimate-body stops reading
+    // (and stops pdftotext) before the end
+    for n in 0..18 {
+        let mut p = format!("BT /F2 14 Tf 72 740 Td (Section {n}) Tj ET\n");
+        for i in 0..20 {
+            p += &format!(
+                "BT /F1 10 Tf 72 {} Td (Body line {i} of section {n}, with words to read.) Tj ET\n",
+                700 - 14 * i
+            );
+        }
+        pages.push(p.into_bytes());
+    }
+    pages
 }
 
 #[test]
 fn records_and_xhtml_give_the_same_output() {
     let Some(pdftotext) = pdftotext() else {
-        eprintln!("skipped: set PDFTOTEXT to the DocSlurp pdftotext with -records (or build it in ../../build)");
+        toolchain::skip("records", "PDFTOTEXT set to the DocSlurp pdftotext with -records");
         return;
     };
     let scratch = Scratch(std::env::temp_dir().join(format!("pdftomarkdown-records-{}", std::process::id())));
@@ -187,4 +206,80 @@ fn a_bad_record_stream_fails_closed() {
         assert!(out.stdout.is_empty(), "{tail}");
         assert!(err.contains(message) && !err.contains("secret"), "{tail}: {err}");
     }
+}
+
+/// Three pages as records (no end record): what a pdftotext killed after page three wrote.
+fn three_pages() -> Vec<u8> {
+    fn put(out: &mut Vec<u8>, mut v: u64) {
+        while v >= 0x80 {
+            out.push((v as u8 & 0x7f) | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+    fn rec(out: &mut Vec<u8>, kind: u8, payload: &[u8]) {
+        out.push(kind);
+        put(out, payload.len() as u64);
+        out.extend_from_slice(payload);
+    }
+    let mut s = b"\x89DPLREC\n\x01\x03".to_vec();
+    for text in ["first", "second", "third"] {
+        let mut page = Vec::new();
+        for m in [612_000_000u64, 792_000_000] {
+            put(&mut page, m << 2);
+        }
+        put(&mut page, 0);
+        rec(&mut s, 0x10, &page);
+        rec(&mut s, 0x12, &[]);
+        rec(&mut s, 0x13, &[]);
+        rec(&mut s, 0x14, &[]);
+        rec(&mut s, 0x16, &[1, b'F']);
+        let mut word = Vec::new();
+        for m in [72_000u64, 290_000, 200_000, 300_000, 10_000_000, 298_000_000] {
+            put(&mut word, m << 2);
+        }
+        word.extend_from_slice(&[1, 0, 0, 0, text.len() as u8]);
+        word.extend_from_slice(text.as_bytes());
+        rec(&mut s, 0x17, &word);
+        rec(&mut s, 0x15, &[]);
+        rec(&mut s, 0x11, &[]);
+    }
+    s
+}
+
+/// A pdftotext that fails after writing three pages: no Markdown, except the pages a window
+/// had already written (as with XHTML in tests/pdftomarkdown.rs).
+#[cfg(unix)]
+#[test]
+fn a_failing_pdftotext_writes_only_what_a_window_released() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch(std::env::temp_dir().join(format!("pdftomarkdown-records-fail-{}", std::process::id())));
+    std::fs::create_dir_all(&scratch.0).unwrap();
+    let stream = scratch.0.join("stream.bin");
+    std::fs::write(&stream, three_pages()).unwrap();
+    let fake = scratch.0.join("pdftotext");
+    for (status, whole_status) in [(1, 1), (0, 1)] {
+        // exit 1: pdftotext failed; exit 0: it claims success but the end record is missing
+        std::fs::write(&fake, format!("#!/bin/sh\ncat '{}'\nexit {status}\n", stream.display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |args: &[&str]| {
+            Command::new(PDFTOMARKDOWN)
+                .args(["--handoff", "records"])
+                .args(args)
+                .arg("x.pdf")
+                .env("PDFTOTEXT", &fake)
+                .output()
+                .unwrap()
+        };
+        let whole = run(&[]);
+        assert_eq!(whole.status.code(), Some(whole_status), "{}", String::from_utf8_lossy(&whole.stderr));
+        assert!(whole.stdout.is_empty(), "{}", String::from_utf8_lossy(&whole.stdout));
+        let streamed = run(&["--window", "0", "--body-pages", "1"]);
+        assert_eq!(streamed.status.code(), Some(1));
+        assert_eq!(String::from_utf8_lossy(&streamed.stdout), "first\x0csecond");
+    }
+    // an empty stream from a pdftotext that succeeded is no page (exit 2), as empty XHTML is
+    std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+    let out = Command::new(PDFTOMARKDOWN).arg("x.pdf").env("PDFTOTEXT", &fake).output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
 }
