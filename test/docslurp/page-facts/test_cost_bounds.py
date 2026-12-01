@@ -181,6 +181,14 @@ def error_dense(pages=4, draws=50):
     return d.pages([content] * pages, resources="/XObject << /X %d 0 R >>" % fx)
 
 
+def save_restore_dense(pages=40):
+    """Pages sharing one 16 MiB content stream of `q Q`: about 1.5 s of CPU a page, within the
+    run's decoded content budget for several seconds (a run that -timeout must stop)."""
+    d = Doc()
+    content = d.stream(b"q Q\n" * (4 << 20), compress=True)
+    return d.pages([content] * pages)
+
+
 def slim_graphics(pages=2000):
     """Pages whose drawing fills all 16x16 summary cells: the upper half diagonal strokes that
     chain into one figure, the lower half isolated dots."""
@@ -653,8 +661,10 @@ with t.TempDir() as d:
 
     # 3. error-dense content: errors are classified from their format strings, never formatted
     #    for facts (was 11x the pass)
-    path = d.write("errors.pdf", error_dense())
-    ls = bounded("4 pages of 50 draws of 1 MB of unknown operators", path)
+    #    (15 draws a page: the 4 pages stay within the run's decoded content budget, 64 MiB + 1 MiB
+    #    a page)
+    path = d.write("errors.pdf", error_dense(draws=15))
+    ls = bounded("4 pages of 15 draws of 1 MB of unknown operators", path)
     t.check(all("bad-content-stream" in page(ls, n)["parseWarnings"] and "syntax-error" in page(ls, n)["parseWarnings"] for n in range(1, 5)), "error-dense pages: bad-content-stream and syntax-error", repr(page(ls, 1)["parseWarnings"]))
     # pdftotext prints poppler's messages exactly as without facts
     small = d.write("errors-small.pdf", t.simple_page_pdf(b"l\nl\n/Q0 Do\nBT /F1 12 Tf 72 700 Td (x) Tj ET\n\x80\x80 foo\n"))
@@ -838,7 +848,7 @@ with t.TempDir() as d:
     t.check(sum(i["visibleWordsCentredInside"] for i in items) >= sum(i["visibleWordsInside"] for i in items), "words over images: centred counts at least the whole-box ones", repr([i["visibleWordsCentredInside"] for i in items])[:200])
 
     # 8. pdftotext -timeout: exit code 6, whole facts lines, no run line
-    slow = d.write("slow.pdf", error_dense(pages=40))
+    slow = d.write("slow.pdf", save_restore_dense())
     start = time.monotonic()
     rc, facts, _ = pdftotext_facts(slow, "-timeout", "1")
     secs = time.monotonic() - start

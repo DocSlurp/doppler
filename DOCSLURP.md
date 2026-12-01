@@ -279,8 +279,8 @@ pdftotext == pdfpagefacts, a 320-case mutation fuzz) and `docslurp/doppler-md/te
 Every util that reads a PDF bounds its time, memory and content work; a few hundred KB of
 compressed streams can otherwise cost minutes or gigabytes. Run them under a cgroup memory
 limit and a wall-clock timeout as well, and treat any status not listed below (a signal, say)
-as failure. Allocation failures inside Poppler's `gmalloc` abort (status 134) instead of
-exiting with the tool's memory status.
+as failure. Past `-max-memory`, an allocation through Poppler's `gmalloc` aborts (status 134)
+or makes the document unreadable (1) instead of exiting with the tool's memory status.
 
 | Limit | `pdftotext` | `pdftomarkdown` | `pdfpagecount` | `pdfpagefacts` | `pdfregions` |
 | --- | --- | --- | --- | --- | --- |
@@ -302,12 +302,17 @@ into that limit is truncated and the run stops after it: pdftotext writes that p
 its output (`</doc>`, `</html>`) and exits 8 with `pdftotext: document content budget exceeded`
 on stderr (not with `-q`); pdfpagefacts exits 3 with `pdfpagefacts: document content budget
 exceeded`. Neither writes the page facts run line then. Normal documents are far inside the
-budget: born-digital pages decode to tens of KB on average (Ghostscript's 477-page manual:
-see the measurements in the PR that added it), so a 20,000-page document uses a few percent of
-its 4 GiB. The 64 MiB base keeps a one-page run (or a one-page range) able to read a whole
-page's 64 MiB. Before, the budget restarted on every page (and the run's cap was 2 GiB): three
-pages that all drew one 100 MiB stream of `q Q` read 192 MiB in 15.7 s; they now stop after
-66 MiB.
+budget: born-digital pages decode to 9 to 90 KiB on average (Ghostscript's manual 9 KiB, a
+142-page statistics publication 89 KiB, at most 520 KiB on one page), so 1 MiB a page leaves
+more than ten times that, and a 20,000-page document of the densest kind uses 1.7 of its
+4 GiB. The 64 MiB base keeps a one-page run (or a one-page range) able to read a whole page's
+64 MiB. A run of drawings that average more than about 1 MiB a page (CAD sheets, dense maps)
+past the base stops with exit 8; convert it in smaller ranges. The cost per MiB depends on the
+operators: about 10 ms for whitespace, 30 ms for path segments, 100 ms for `q Q` (the most
+expensive measured), so the budget bounds a hostile run to about 6 s plus 0.1 s a page.
+Before, the budget restarted on every page (the run's cap was 2 GiB): three pages that all
+drew one 100 MiB stream of `q Q` read 192 MiB (19.8 s of CPU), fifty of them 2 GiB (264 s);
+both now stop on page 2, after 66 MiB (6.7 and 9.1 s of CPU on a loaded host).
 
 A range is credited only the pages it reads (its own and any context pages before and after
 it), not the pages before it, so k ranges of a document can read up to k times 64 MiB more than

@@ -103,4 +103,19 @@ with t.TempDir() as d:
 
     print("three shared pages stopped in %.2f s" % elapsed)
 
+    # pdftotext -max-memory MiB (default 4096, 0 for none): the address space, as pdfpagecount
+    # and pdfpagefacts; an allocation past it exits 9 (one through gmalloc aborts: 134)
+    for args in ((), ("-max-memory", 0), ("-max-memory", 4096)):
+        rc, out, _ = run("pdftotext", *(args + (one, "-")))
+        t.check(rc == 0 and MARKER in out, "pdftotext %r: exit 0" % (args,), repr(rc))
+    for v in (-1, "x", 1073741825, "1.5", ""):
+        rc, out, _ = run("pdftotext", "-max-memory", v, one, "-")
+        t.check(rc == 99 and out == "", "-max-memory %r: exit 99" % (v,), repr(rc))
+    rc, out, err = run("pdftotext", "-max-memory", 1, one, "-")
+    # where the first allocation fails decides how: 9, a gmalloc abort, or a document Poppler
+    # could not read (1)
+    t.check(rc in (1, 9, -6, 134) and MARKER not in out and MARKER not in err, "-max-memory 1: fails", repr((rc, err[-200:])))
+    if rc == 9:
+        t.check(err == "pdftotext: out of memory\n", "exit 9: the fixed message", repr(err))
+
 t.finish()

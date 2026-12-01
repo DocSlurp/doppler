@@ -600,7 +600,7 @@ fn pdftotext_always_runs_under_a_time_limit() {
 /// A stand-in pdftotext that records its arguments in `argv` and exits with `status`, writing
 /// nothing.
 #[cfg(unix)]
-fn failing_pdftotext(dir: &Path, argv: &Path, status: u8) -> PathBuf {
+fn exiting_pdftotext(dir: &Path, argv: &Path, status: u8) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let exe = dir.join(format!("pdftotext-{status}"));
     std::fs::write(&exe, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit {status}\n", argv.display())).unwrap();
@@ -621,7 +621,7 @@ fn pdftotext_memory_limit_and_content_budget() {
         (8, "pdftomarkdown: pdftotext exceeded the document's decoded content budget (status 8); no Markdown"),
         (9, "pdftomarkdown: pdftotext ran out of memory (status 9; see --text-max-memory); no Markdown"),
     ] {
-        let fake = failing_pdftotext(&scratch.0, &argv, status);
+        let fake = exiting_pdftotext(&scratch.0, &argv, status);
         let out = run(&fake, &["x.pdf"]);
         assert_eq!(out.status.code(), Some(1), "{status}");
         assert!(out.stdout.is_empty());
@@ -631,7 +631,7 @@ fn pdftotext_memory_limit_and_content_budget() {
     }
 
     // --text-max-memory is passed through
-    let fake = failing_pdftotext(&scratch.0, &argv, 9);
+    let fake = exiting_pdftotext(&scratch.0, &argv, 9);
     for v in ["0", "512", "1073741824"] {
         run(&fake, &["--text-max-memory", v, "x.pdf"]);
         assert!(last_run().contains(&format!("-max-memory {v}")), "{}", last_run());
