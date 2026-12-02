@@ -28,6 +28,7 @@ download() {
 PREFIX="$1"
 DOWNLOADS="$2"
 WORK="$3"
+RELEASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$PREFIX/lib" "$PREFIX/include" "$PREFIX/licenses" "$DOWNLOADS" "$WORK"
 JOBS="$(nproc)"
 
@@ -176,6 +177,16 @@ for entry in "${SOURCES[@]}"; do
       licenses "$name" "$version" "$src" LICENSE
       ;;
     expat)
+      # Backport upstream PR1537 (public merge2026-11-30): CVE-2026-137992.
+      # Preserve the exact applied patch alongside the original source archive.
+      expat_patch="$RELEASE_DIR/patches/expat-CVE-2026-137992.patch"
+      echo "9391b67e603ec4e67f082b7cc3ffac93c42ab583f8df7ba51c992f720012e4c3  $expat_patch" | sha256sum -c --quiet - >&2
+      cp "$expat_patch" "$DOWNLOADS/expat-CVE-2026-137992.patch"
+      patch --batch --fuzz=0 --directory="$src" -p2 < "$expat_patch" >&2
+      printf '%s\t%s\t%s\t%s\t%s\n' "expat-patch" "CVE-2026-137992" \
+        "expat-CVE-2026-137992.patch" \
+        "https://github.com/libexpat/libexpat/commit/accaab524822d6191bc2ddbeeb7f01e0a56c37fc.diff" \
+        "9391b67e603ec4e67f082b7cc3ffac93c42ab583f8df7ba51c992f720012e4c3" >> "$PREFIX/SOURCES.tsv"
       cmake_build "$src" -DEXPAT_SHARED_LIBS=OFF -DEXPAT_BUILD_TOOLS=OFF -DEXPAT_BUILD_EXAMPLES=OFF \
         -DEXPAT_BUILD_TESTS=OFF -DEXPAT_BUILD_DOCS=OFF
       licenses "$name" "$version" "$src" COPYING
