@@ -259,7 +259,9 @@ fn drive(
     std::thread::spawn(move || {
         let _ = stdin.write_all(lines.as_bytes());
     });
-    let (tx, rx) = mpsc::sync_channel::<Msg>(2);
+    // One record queued: the reader thread already holds one while it blocks on a full channel, and the document VM has no
+    // second core for the renderer to run ahead on, so a deeper queue only keeps decoded crops alive (up to 48 MiB each).
+    let (tx, rx) = mpsc::sync_channel::<Msg>(1);
     let expect: Vec<Job> = jobs.to_vec();
     std::thread::spawn(move || read_records(stdout, &expect, &tx));
     let mut answered = 0;
