@@ -1,6 +1,6 @@
 [package]
 name = "doppler-md"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.88"
 description = "PDF to Markdown: converts the XHTML that Doppler's pdftotext writes (words, boxes, rules) into Markdown with tables, headings, lists and math. Library, the doppler-md filter and the pdftomarkdown driver."
@@ -47,3 +47,7 @@ regex = "1"
 lto = "fat"
 codegen-units = 1
 panic = "unwind"
+
+# Lossy WebP imports RGB straight into YUV (no ARGB copy; same bytes): docslurp/vendor/webp/PATCHED.md
+[patch.crates-io]
+webp = { path = "../vendor/webp" }
