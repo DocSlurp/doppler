@@ -47,3 +47,7 @@ regex = "1"
 lto = "fat"
 codegen-units = 1
 panic = "unwind"
+
+# Lossy WebP imports RGB straight into YUV (no ARGB copy; same bytes): docslurp/vendor/webp/PATCHED.md
+[patch.crates-io]
+webp = { path = "../vendor/webp" }
