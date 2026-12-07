@@ -12,8 +12,8 @@
 //! `pdftotext -bbox-layout -wordmeta -rules -annots` into `doppler-md`.
 //!
 //! `--images-dir DIR` also writes the marked pictures and figures (rendered by `pdfregions`)
-//! to DIR where the Markdown's links point; stdout is closed once the Markdown is complete,
-//! before extraction. Exit status 5 when the Markdown was written and the images only in part
+//! to DIR where the Markdown's links point. Plain Markdown stdout closes before extraction.
+//! With `--jsonl`, image records and the closing record follow extraction. Exit status 5 when the Markdown was written and the images only in part
 //! (DIR and its manifest kept), 6 when extraction failed (DIR removed).
 //!
 //! pdftotext is `$PDFTOTEXT` if set, else the `pdftotext` next to this executable; never one from
@@ -43,6 +43,8 @@ mod cli;
 mod diag;
 #[path = "../facts_file.rs"]
 mod facts_file;
+#[path = "../jsonl.rs"]
+mod jsonl;
 #[path = "../scan_thresholds.rs"]
 mod scan_thresholds;
 #[path = "../worker.rs"]
@@ -59,12 +61,17 @@ use facts_file::FactsFile;
 use scan_thresholds::ScanThresholds;
 
 const USAGE: &str = "\
-usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --window N] [--body-pages N]
+usage: pdftomarkdown [--jsonl] [--html] [--math] [--markers] [--strict] [--stream | --window N] [--body-pages N]
                      [--body-size PT] [--body-color C] [--report] [--params JSON] [-f N] [-l N] [--context N]
                      [--heading-levels size|rank] [--estimate-body] [--opw PW] [--upw PW]
                      [--images-dir DIR [image options]] [--spill-pages N] [--furniture-out FILE] [--] FILE.pdf
        pdftomarkdown [options for every file] --batch MANIFEST.jsonl|-
 
+  --jsonl        write a UTF-8 JSON Lines stream with independent records. Concatenate the
+                 md records in order to recover the Markdown; the end record closes the run.
+                 In batch mode each manifest output gets its own stream. Furniture is included;
+                 --furniture-out cannot be combined with --jsonl.
+  --jsonl-layout include reading-order block types and available bounding boxes (implies --jsonl).
   --html         write tables as HTML <table> blocks (prose stays Markdown)
   --join-page-tables  join compatible tables across consecutive page slots; the report
                  lists their page spans. Incompatible with --markers and --images-dir.
@@ -182,7 +189,7 @@ DIR/page-0012/figure-001.svg, and DIR/manifest.jsonl, written last, listing ever
 file (JSON Lines, doppler-images/3: a header line, one line per image, one per batch, and an
 end line with the line counts and the SHA-256 of the lines before it; a file without a valid
 end line is incomplete); DIR and its page folders are created 0700 and files 0600 whatever the umask; stdout is
-closed once the Markdown is complete, before extraction):
+closed once plain Markdown is complete, or after the end record with --jsonl):
   --images-dir DIR            write the marked pictures and figures to DIR, which must not exist
   --images-min-side N[px|pt]  no file under this smallest side (24px: pixels at the dpi)
   --raster-quality N          lossy WebP quality (90)
@@ -446,6 +453,8 @@ impl Output {
 fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     let mut params = Params::default();
     let mut opts = Options::default();
+    let mut jsonl = false;
+    let mut jsonl_layout = false;
     let mut want_report = false;
     let mut strict = false;
     let mut handoff: Option<bool> = None;
@@ -502,6 +511,11 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
                 }
             }
             "--" => options_done = true,
+            "--jsonl" => jsonl = true,
+            "--jsonl-layout" => {
+                jsonl = true;
+                jsonl_layout = true;
+            }
             "--report" => want_report = true,
             "--html" => opts.tables = TableFormat::Html,
             "--join-page-tables" => join_page_tables = true,
@@ -644,6 +658,12 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
         Some(h) => h,
         None => !opts.math && RECORDS_BY_DEFAULT,
     };
+    if jsonl && furniture_out.is_some() {
+        return usage_error("--jsonl includes furniture and cannot be combined with --furniture-out");
+    }
+    if jsonl && (estimate || plan_in.is_some()) {
+        return usage_error("--jsonl needs a conversion: not with --estimate-body or --images-plan");
+    }
     if host.batch && input == "-" {
         return usage_error("a batch file's input must be a FILE, not standard input");
     }
@@ -698,6 +718,23 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     }
     if facts_path.is_some() && facts_fd.is_some() {
         return usage_error("--page-facts and --page-facts-fd are exclusive");
+    }
+    // An inherited descriptor can be a duplicate of stdout, including a pipe. Native
+    // page facts on that descriptor would silently corrupt the document record stream.
+    if jsonl && let Some(fd) = facts_fd {
+        use std::os::unix::fs::MetadataExt;
+        let identity = |n: u32| {
+            std::fs::metadata(format!("/dev/fd/{n}"))
+                .or_else(|_| std::fs::metadata(format!("/proc/self/fd/{n}")))
+                .map(|file| (file.dev(), file.ino()))
+        };
+        match (identity(fd), identity(1)) {
+            (Ok(facts), Ok(out)) if facts == out => {
+                return usage_error("--page-facts-fd must be separate from --jsonl stdout");
+            }
+            (Err(_), _) | (_, Err(_)) => return usage_error("cannot check --page-facts-fd against --jsonl stdout"),
+            _ => {}
+        }
     }
     let want_facts = facts_path.is_some() || facts_fd.is_some();
     if !facts_opts.is_empty() && !want_facts {
@@ -858,29 +895,33 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     let bound = (files_settings.as_str(), previous.as_ref());
     let code = match &plan_in {
         Some(plan) => extract_from_plan(plan, &file, pages, &settings, &images, &passwords, &mut out_dir, bound),
-        None => convert(
-            &params,
-            &opts,
-            window,
-            estimate,
-            (strict, records),
-            page_sizes,
-            join_page_tables,
-            &pass,
-            &file,
-            want_report,
-            &images,
-            &passwords,
-            &mut out_dir,
-            plan_file.map(|f| (f, pages, settings)),
-            &facts_opts,
-            facts_file,
-            furniture,
-            bound,
-            spill,
-            text_timeout.backstop(),
-            host,
-        ),
+        None => with_jsonl(host, jsonl, pages, &params, opts.math, |host, output| {
+            convert(
+                &params,
+                &opts,
+                window,
+                estimate,
+                (strict, records),
+                page_sizes,
+                join_page_tables,
+                jsonl_layout,
+                &pass,
+                &file,
+                want_report,
+                &images,
+                &passwords,
+                &mut out_dir,
+                plan_file.map(|f| (f, pages, settings)),
+                &facts_opts,
+                facts_file,
+                furniture,
+                bound,
+                spill,
+                text_timeout.backstop(),
+                host,
+                output,
+            )
+        }),
     };
     // a folder left over is a failed or skipped extraction
     if let Some(d) = out_dir {
@@ -897,6 +938,69 @@ const RECORDS_BY_DEFAULT: bool = true;
 /// `--images-plan-out`: the file, the page range and the image settings.
 type PlanOut = (NewFile, (Option<u32>, Option<u32>), String);
 
+struct RecordOutput {
+    stream: jsonl::Stream<std::io::BufWriter<Box<dyn std::io::Write>>>,
+    report: serde_json::Value,
+}
+
+#[derive(Clone)]
+struct SharedRecords(std::rc::Rc<std::cell::RefCell<RecordOutput>>);
+
+impl cli::PageSink for SharedRecords {
+    fn page(&mut self, page: usize, separated: bool, markdown: &str) -> std::io::Result<()> {
+        let mut records = self.0.borrow_mut();
+        records.stream.markdown(page, separated, markdown)?;
+        records.stream.page(page)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.borrow_mut().stream.flush()
+    }
+}
+
+/// Frame one conversion, including error returns from the child process or side outputs.
+fn with_jsonl(
+    host: &mut Host<'_>,
+    enabled: bool,
+    pages: (Option<u32>, Option<u32>),
+    params: &Params,
+    math: bool,
+    convert: impl FnOnce(&mut Host<'_>, Option<SharedRecords>) -> u8,
+) -> u8 {
+    if !enabled {
+        return convert(host, None);
+    }
+    let stream = host.out.writer().and_then(|out| {
+        let mut effective = params.to_json_value();
+        effective["display_math_paragraphs"] = (math || params.display_math_paragraphs).into();
+        jsonl::Stream::new(std::io::BufWriter::new(out), serde_json::json!([pages.0.unwrap_or(1), pages.1]), effective)
+    });
+    let stream = match stream {
+        Ok(stream) => stream,
+        Err(e) => {
+            eprintln!("pdftomarkdown: writing JSONL header: {e}");
+            return 1;
+        }
+    };
+    let records = SharedRecords(std::rc::Rc::new(std::cell::RefCell::new(RecordOutput {
+        stream,
+        report: serde_json::Value::Null,
+    })));
+    let code = convert(host, Some(records.clone()));
+    let status = match code {
+        0 => "ok",
+        5 | 6 => "partial",
+        _ => "error",
+    };
+    let mut records = records.0.borrow_mut();
+    let report = records.report.take();
+    if let Err(e) = records.stream.end(status, code, report) {
+        eprintln!("pdftomarkdown: writing JSONL end record: {e}");
+        return 1;
+    }
+    code
+}
+
 /// Runs pdftotext, converts, and extracts the images when asked (`out_dir` is taken once
 /// extraction succeeds).
 #[allow(clippy::too_many_arguments)]
@@ -908,6 +1012,7 @@ fn convert(
     (strict, records): (bool, bool),
     page_sizes: bool,
     join_page_tables: bool,
+    jsonl_layout: bool,
     pass: &[OsString],
     file: &OsString,
     want_report: bool,
@@ -922,6 +1027,7 @@ fn convert(
     spill: Option<cli::Spill>,
     deadline: u32,
     host: &mut Host<'_>,
+    output: Option<SharedRecords>,
 ) -> u8 {
     // the plan names the bytes converted: hash them first
     let plan_out = match plan_out.map(|(f, pages, settings)| binding(file, pages, settings).map(|b| (f, b))) {
@@ -948,15 +1054,13 @@ fn convert(
     }
     let mut args: Vec<OsString> =
         ["-q", "-bbox-layout", "-wordmeta", "-rules", "-annots"].iter().map(OsString::from).collect();
-    for (on, flag) in
-        [
-            (!strict, "-compact-layout"),
-            (records, "-records"),
-            (opts.math, "-glyphs"),
-            (opts.markers, "-images"),
-            (page_sizes, "-crop-sizes"),
-        ]
-    {
+    for (on, flag) in [
+        (!strict, "-compact-layout"),
+        (records, "-records"),
+        (opts.math, "-glyphs"),
+        (opts.markers, "-images"),
+        (page_sizes, "-crop-sizes"),
+    ] {
         if on {
             args.push(flag.into());
         }
@@ -966,7 +1070,11 @@ fn convert(
     args.push(file.clone());
     args.push("-".into());
     let facts = facts_file.as_ref().and_then(|f| Some((f.fd()?, f.raw_fd())));
-    let writer = host.out.writer();
+    let window = if estimate { doppler_md::Window { emit: Some(0), ..window } } else { window };
+    let run = match &output {
+        Some(records) => Ok(cli::Run::with_page_sink(params, opts, window, Box::new(records.clone()))),
+        None => host.out.writer().map(|out| cli::Run::with_output(params, opts, window, out)),
+    };
     let child = host.text.spawn(&exe, &args, facts, deadline);
     if let Some(f) = &facts_file
         && let Err(e) = f.set_inheritable(false)
@@ -985,8 +1093,8 @@ fn convert(
             return 1;
         }
     };
-    let writer = match writer {
-        Ok(w) => w,
+    let mut run = match run {
+        Ok(run) => run,
         Err(e) => {
             eprintln!("pdftomarkdown: {e}");
             child.kill();
@@ -999,8 +1107,9 @@ fn convert(
          -bbox-layout -wordmeta -rules -annots)",
         exe.display()
     );
-    let window = if estimate { doppler_md::Window { emit: Some(0), ..window } } else { window };
-    let mut run = cli::Run::with_output(params, opts, window, writer);
+    if output.is_some() {
+        run.collect_record_metadata(jsonl_layout);
+    }
     if records {
         run.read_records();
     }
@@ -1014,7 +1123,7 @@ fn convert(
         run.stop_at_body();
     }
     run.set_link_style(images.link_style());
-    if furniture.is_some() {
+    if furniture.is_some() || output.is_some() {
         run.collect_furniture();
     }
     let read = match child.take_stdout() {
@@ -1157,14 +1266,21 @@ fn convert(
     // a resume range past the converted pages: nothing extracted, the folder unchanged
     let range = if extract { resume_range(images, previous, opts.first_page, report.parse.pages) } else { Ok(()) };
     if let Err(e) = range {
-        host.out.close();
+        if output.is_none() {
+            host.out.close();
+        }
         eprintln!("pdftomarkdown: {e}");
         *out_dir = None;
         code = Some(2);
     } else if let Some(dir) = out_dir.as_mut().filter(|_| extract) {
         // the Markdown is complete and its links final: EOF on stdout says so, before the
         // images are extracted (the report and exit status still come after)
-        host.out.close();
+        if output.is_none() {
+            host.out.close();
+        }
+        if output.is_some() {
+            report.image_assets = Some(Default::default());
+        }
         let r = source_sha256(file).and_then(|sha| {
             doppler_md::extract::extract(
                 &mut report,
@@ -1192,6 +1308,18 @@ fn convert(
                 report.images_written = Some(0);
                 report.images_error = Some(e);
                 code = Some(6);
+            }
+        }
+    }
+    if let Some(output) = output
+        && written.is_ok()
+    {
+        let mut records = output.0.borrow_mut();
+        match records.stream.annotations(&report) {
+            Ok(value) => records.report = value,
+            Err(e) => {
+                eprintln!("pdftomarkdown: writing JSONL annotations: {e}");
+                return 1;
             }
         }
     }
@@ -1269,9 +1397,9 @@ fn reserve_furniture(
             }
         }
         let stdout = match out {
-            Output::Stdout => rustix::fs::fstat(rustix::stdio::stdout()).ok().filter(|st| {
-                rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::RegularFile
-            }),
+            Output::Stdout => rustix::fs::fstat(rustix::stdio::stdout())
+                .ok()
+                .filter(|st| rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::RegularFile),
             Output::File(file) => rustix::fs::fstat(file).ok(),
         };
         if stdout.is_some_and(|st| dev_ino(&st) == existing) {

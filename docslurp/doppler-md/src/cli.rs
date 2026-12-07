@@ -8,6 +8,27 @@ use doppler_md::model::{self, ParseReport, Parser};
 use doppler_md::records;
 use doppler_md::{BodySample, Converter, DocStatsPass, HeadingLevels, Options, Params, Report, Window};
 
+/// Receives complete page boundaries directly from the converter, including empty pages.
+pub trait PageSink {
+    fn page(&mut self, number: usize, separated: bool, md: &str) -> std::io::Result<()>;
+    fn flush(&mut self) -> std::io::Result<()>;
+}
+
+struct MarkdownOutput(BufWriter<Box<dyn Write>>);
+
+impl PageSink for MarkdownOutput {
+    fn page(&mut self, _index: usize, separated: bool, md: &str) -> std::io::Result<()> {
+        if separated {
+            self.0.write_all(b"\x0c")?;
+        }
+        self.0.write_all(md.as_bytes())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
 /// Read size. Pages are written as soon as the converter's window allows, so this bounds the
 /// input buffered ahead of the parser, not the latency.
 const CHUNK: usize = 64 * 1024;
@@ -151,7 +172,7 @@ pub struct Run<'p> {
     win: Window,
     input: Input,
     conv: Converter<'p>,
-    out: BufWriter<Box<dyn Write>>,
+    out: Box<dyn PageSink>,
     written: usize,
     /// flush after every page (a streaming window), not only at the end
     flush_pages: bool,
@@ -161,6 +182,7 @@ pub struct Run<'p> {
     link_style: Option<doppler_md::extract::layout::LinkStyle>,
     join_tables: bool,
     furniture: bool,
+    record_metadata: Option<bool>,
     spill: Option<Spill>,
     phase: Phase<'p>,
 }
@@ -174,6 +196,10 @@ impl<'p> Run<'p> {
 
     /// [`Run::new`], writing the pages to `out`.
     pub fn with_output(p: &'p Params, o: &Options, win: Window, out: Box<dyn Write>) -> Self {
+        Self::with_page_sink(p, o, win, Box::new(MarkdownOutput(BufWriter::new(out))))
+    }
+
+    pub fn with_page_sink(p: &'p Params, o: &Options, win: Window, out: Box<dyn PageSink>) -> Self {
         let flush_pages = win.furniture.is_some();
         Run {
             p,
@@ -181,7 +207,7 @@ impl<'p> Run<'p> {
             input: Input::xhtml(o.math),
             conv: Converter::with(p, *o, win.clone()),
             win,
-            out: BufWriter::new(out),
+            out,
             written: 0,
             flush_pages,
             write_error: None,
@@ -189,6 +215,7 @@ impl<'p> Run<'p> {
             link_style: None,
             join_tables: false,
             furniture: false,
+            record_metadata: None,
             spill: None,
             phase: Phase::Memory { tee: None },
         }
@@ -336,9 +363,19 @@ impl<'p> Run<'p> {
         if self.join_tables {
             c.enable_page_table_joining();
         }
+        if let Some(layout) = self.record_metadata {
+            c.collect_record_metadata(layout);
+        }
         if self.furniture {
             c.collect_furniture();
         }
+    }
+
+    /// Use source page numbers and collect independent table notes.
+    #[allow(dead_code)] // pdftomarkdown only
+    pub fn collect_record_metadata(&mut self, layout: bool) {
+        self.record_metadata = Some(layout);
+        self.conv.collect_record_metadata(layout);
     }
 
     /// Keep the removed running headers and footers in the report (see
@@ -392,9 +429,12 @@ impl<'p> Run<'p> {
         }
         let Run { input, mut conv, mut out, mut written, flush_pages, mut write_error, .. } = self;
         let parse = input.finish(&mut |page| {
-            conv.push(page, &mut |_, md| write_page(&mut out, &mut written, flush_pages, &mut write_error, &md))
+            conv.push(page, &mut |number, md| {
+                write_page(&mut out, &mut written, flush_pages, &mut write_error, number, &md)
+            })
         });
-        let report = conv.finish(parse, &mut |_, md| write_page(&mut out, &mut written, false, &mut write_error, &md));
+        let report = conv
+            .finish(parse, &mut |number, md| write_page(&mut out, &mut written, false, &mut write_error, number, &md));
         if write_error.is_none()
             && let Err(e) = out.flush()
         {
@@ -436,18 +476,21 @@ impl<'p> Run<'p> {
             };
             // the first pass read these bytes without an error, so the second does too
             if let Err(e) = input.push(&buf[..n], false, &mut |page| {
-                conv.push(page, &mut |_, md| write_page(&mut out, &mut written, false, &mut write_error, &md))
+                conv.push(page, &mut |number, md| {
+                    write_page(&mut out, &mut written, false, &mut write_error, number, &md)
+                })
             }) {
                 read_error = Some(e);
             }
         }
         let _ = input.push(&[], true, &mut |page| {
-            conv.push(page, &mut |_, md| write_page(&mut out, &mut written, false, &mut write_error, &md))
+            conv.push(page, &mut |number, md| write_page(&mut out, &mut written, false, &mut write_error, number, &md))
         });
         let parse = input.finish(&mut |page| {
-            conv.push(page, &mut |_, md| write_page(&mut out, &mut written, false, &mut write_error, &md))
+            conv.push(page, &mut |number, md| write_page(&mut out, &mut written, false, &mut write_error, number, &md))
         });
-        let report = conv.finish(parse, &mut |_, md| write_page(&mut out, &mut written, false, &mut write_error, &md));
+        let report = conv
+            .finish(parse, &mut |number, md| write_page(&mut out, &mut written, false, &mut write_error, number, &md));
         if write_error.is_none()
             && let Err(e) = out.flush()
         {
@@ -469,7 +512,9 @@ impl<'p> Run<'p> {
     /// the output.
     fn feed(&mut self, bytes: &[u8], eof: bool) -> std::io::Result<()> {
         let Run { input, conv, out, written, flush_pages, write_error, .. } = self;
-        input.push(bytes, eof, &mut |page| conv.push(page, &mut |_, md| write_page(out, written, *flush_pages, write_error, &md)))
+        input.push(bytes, eof, &mut |page| {
+            conv.push(page, &mut |number, md| write_page(out, written, *flush_pages, write_error, number, &md))
+        })
     }
 }
 
@@ -501,18 +546,19 @@ pub fn conclude(prog: &str, report: &Report, written: std::io::Result<()>, want_
 /// Writes one page (after a form feed, unless it is the first). After a write error, drops
 /// the rest.
 fn write_page(
-    out: &mut BufWriter<Box<dyn Write>>,
+    out: &mut Box<dyn PageSink>,
     written: &mut usize,
     flush: bool,
     error: &mut Option<std::io::Error>,
+    number: usize,
     md: &str,
 ) {
     if error.is_some() {
         return;
     }
-    let sep: &[u8] = if *written > 0 { b"\x0c" } else { b"" };
+    let separated = *written > 0;
     *written += 1;
-    let r = out.write_all(sep).and_then(|_| out.write_all(md.as_bytes()));
+    let r = out.page(number, separated, md);
     let r = if flush { r.and_then(|_| out.flush()) } else { r };
     if let Err(e) = r {
         *error = Some(e);

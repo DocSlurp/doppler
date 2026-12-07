@@ -72,6 +72,52 @@ pub(crate) struct PageLayout {
     pub(crate) blocks: Vec<Block>,
 }
 
+/// A reading-order block before serialization or cross-page table joining.
+#[derive(Clone, Debug)]
+pub struct LayoutBlock {
+    pub page: u32,
+    pub order: usize,
+    pub kind: &'static str,
+    pub bbox: Option<[f64; 4]>,
+}
+
+/// The optional bounded geometry record set. No document text is duplicated here.
+#[derive(Clone, Debug, Default)]
+pub struct LayoutRecords {
+    pub blocks: Vec<LayoutBlock>,
+    pub dropped: usize,
+}
+
+impl LayoutRecords {
+    pub(crate) fn add_page(&mut self, page: u32, layout: &PageLayout) {
+        let count = layout.blocks.len().min(4096).min(100_000 - self.blocks.len());
+        self.dropped += layout.blocks.len() - count;
+        for (order, block) in layout.blocks[..count].iter().enumerate() {
+            let (kind, bbox) = match block {
+                Block::Text { heading, list, caption, src, .. } => {
+                    let kind = if *heading > 0 {
+                        "heading"
+                    } else if *list {
+                        "list"
+                    } else if *caption {
+                        "caption"
+                    } else {
+                        "paragraph"
+                    };
+                    let bbox = src
+                        .iter()
+                        .map(|l| [l.x0, l.y0, l.x1, l.y1])
+                        .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+                    (kind, bbox)
+                }
+                Block::Table(t) => ("table", Some([t.x0, t.y0, t.x1, t.y1])),
+                Block::Rendered(_) => ("rendered", None),
+            };
+            self.blocks.push(LayoutBlock { page, order, kind, bbox });
+        }
+    }
+}
+
 impl PageLayout {
     /// Return no partial layout if the shared work budget is exhausted.
     #[allow(clippy::too_many_arguments)]
@@ -235,18 +281,19 @@ impl PageLayout {
         page: &Page,
         drop: &[bool],
         number: u32,
-        seal: &str,
+        seal: Option<&str>,
         notes: &mut Vec<crate::table_quality::TableNote>,
         dropped: &mut usize,
     ) {
         use crate::table_quality::{LineIndex, Method, TableNote, assess, fixed2};
         // how sure the layout is of each table (bounded: see `table_quality`)
-        if self.blocks.iter().any(|b| matches!(b, Block::Table(_))) {
-            let mut index = LineIndex::new(page, drop);
-            for b in &mut self.blocks {
-                if let Block::Table(t) = b {
-                    t.quality = assess(page, &mut index, &t.table, t.ruled, (t.x0, t.y0, t.x1, t.y1));
-                }
+        if !self.blocks.iter().any(|b| matches!(b, Block::Table(_))) {
+            return;
+        }
+        let mut index = LineIndex::new(page, drop);
+        for b in &mut self.blocks {
+            if let Block::Table(t) = b {
+                t.quality = assess(page, &mut index, &t.table, t.ruled, (t.x0, t.y0, t.x1, t.y1));
             }
         }
         let page = number;
@@ -255,19 +302,21 @@ impl PageLayout {
         for b in self.blocks.drain(..) {
             if let Block::Table(t) = &b {
                 let method = if t.ruled { Method::Ruled } else { Method::Whitespace };
-                let confidence = t.quality.map(|q| fixed2(q.confidence())).unwrap_or_default();
-                let marker = Block::Rendered(Rc::new(vec![format!(
-                    "<!-- doppler{seal}:table method={} confidence={confidence} -->",
-                    method.as_str()
-                )]));
-                // before a `table-continued` marker, which stays right above its table
-                let own = format!("<!-- doppler{seal}:table-continued ");
-                let continued = matches!(out.last(), Some(Block::Rendered(parts))
-                    if parts.len() == 1 && parts[0].starts_with(&own));
-                if continued {
-                    out.insert(out.len() - 1, marker);
-                } else {
-                    out.push(marker);
+                if let Some(seal) = seal {
+                    let confidence = t.quality.map(|q| fixed2(q.confidence())).unwrap_or_default();
+                    let marker = Block::Rendered(Rc::new(vec![format!(
+                        "<!-- doppler{seal}:table method={} confidence={confidence} -->",
+                        method.as_str()
+                    )]));
+                    // before a `table-continued` marker, which stays right above its table
+                    let own = format!("<!-- doppler{seal}:table-continued ");
+                    let continued = matches!(out.last(), Some(Block::Rendered(parts))
+                        if parts.len() == 1 && parts[0].starts_with(&own));
+                    if continued {
+                        out.insert(out.len() - 1, marker);
+                    } else {
+                        out.push(marker);
+                    }
                 }
                 if notes.len() >= crate::MAX_DOC_TABLES {
                     *dropped += 1;
