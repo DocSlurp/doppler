@@ -14,6 +14,7 @@ mod annots;
 mod box_cells;
 mod entities;
 pub mod extract;
+pub mod furniture_lines;
 pub mod heading_levels;
 mod hyphens;
 pub mod images;
@@ -405,6 +406,9 @@ pub struct Report {
     pub tables: Vec<table_quality::TableNote>,
     /// tables past [`MAX_DOC_TABLES`] that have no entry in `tables` (their markers stand)
     pub tables_dropped: usize,
+    /// the lines removed as running headers, footers and page numbers on the pages written
+    /// (only after [`Converter::collect_furniture`]); not in the JSON
+    pub furniture: Option<furniture_lines::FurnitureLines>,
 }
 
 /// The most uncertain math regions a report lists for a document.
@@ -1271,6 +1275,15 @@ impl<'p> Converter<'p> {
         self.linker = extract::layout::Linker::new(style);
     }
 
+    /// Keep the lines removed as running headers, footers and page numbers of the pages
+    /// written, in the report's `furniture` (`pdftomarkdown --furniture-out`). Context pages
+    /// add none. Call before reading input; the Markdown does not change.
+    pub fn collect_furniture(&mut self) {
+        if self.report.furniture.is_none() {
+            self.report.furniture = Some(furniture_lines::FurnitureLines::default());
+        }
+    }
+
     /// Join compatible tables across adjoining pages without removing page slots.
     /// Call before reading input. Image/continuation marker mode keeps tables page-local.
     pub fn enable_page_table_joining(&mut self) -> bool {
@@ -1585,6 +1598,10 @@ impl<'p> Converter<'p> {
         let number = page.number.unwrap_or(pi as u32 + 1);
         // the page marker's number: the producer's, else counted from -f
         let marked = page.number.unwrap_or(self.o.first_page.unwrap_or(1).saturating_add(pi as u32));
+        // (a leading context page is laid out with another report: it adds nothing here)
+        if let Some(f) = &mut self.report.furniture {
+            f.add_page(&page, &drop, marked);
+        }
         if let Some(why) = early {
             self.report.degraded.push((pi, why));
             self.carry = stitch::Carry::default();

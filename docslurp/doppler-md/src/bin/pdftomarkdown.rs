@@ -62,7 +62,7 @@ const USAGE: &str = "\
 usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --window N] [--body-pages N]
                      [--body-size PT] [--body-color C] [--report] [--params JSON] [-f N] [-l N] [--context N]
                      [--heading-levels size|rank] [--estimate-body] [--opw PW] [--upw PW]
-                     [--images-dir DIR [image options]] [--spill-pages N] [--] FILE.pdf
+                     [--images-dir DIR [image options]] [--spill-pages N] [--furniture-out FILE] [--] FILE.pdf
        pdftomarkdown [options for every file] --batch MANIFEST.jsonl|-
 
   --html         write tables as HTML <table> blocks (prose stays Markdown)
@@ -105,6 +105,17 @@ usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --wind
                  when the sample is longer); no Markdown. Give the values back exactly
   --opw, --upw   owner and user password (also -opw, -upw); as with pdftotext they are
                  visible in the process list
+  --furniture-out FILE  also write the lines removed as running headers, footers and page
+                 numbers to FILE, as JSON Lines (doppler-furniture/1, ASCII only): a header line
+                 {\"type\":\"header\",\"schema\":\"doppler-furniture/1\"}, one line per removed line
+                 {\"type\":\"line\",\"page\":N,\"edge\":\"top\"|\"bottom\",\"text\":\"...\"} (N as
+                 --page-markers prints it; edge: the line's baseline in the upper or lower half
+                 of the page), and {\"type\":\"end\",\"lines\":N,\"truncated\":B}. Only pages
+                 written (not context pages); at most 8 lines a page, 512 characters a line and
+                 20000 lines (truncated: true when a cap was hit). Written to a temporary file
+                 beside FILE and renamed over it once the Markdown is complete; a failed
+                 conversion leaves none. The Markdown and report are unchanged; exit status 6
+                 when FILE could not be written. The text is the document's (untrusted)
 
   --spill-pages N  without --window or --stream every page waits for the last one: past N
                  pages read (default 256; or 64 MiB of pdftotext output), convert in two passes
@@ -405,6 +416,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     let (mut plan_out, mut plan_in): (Option<OsString>, Option<OsString>) = (None, None);
     let (mut facts_path, mut facts_fd): (Option<OsString>, Option<u32>) = (None, None);
     let mut facts_opts: Vec<OsString> = Vec::new();
+    let mut furniture_out: Option<PathBuf> = None;
     let mut scan = ScanThresholds::default();
     let mut text_timeout = TextTimeout::default();
     let mut text_limits_set = false;
@@ -523,6 +535,10 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
                 }
             }
             "--page-facts-timing" => facts_opts.push("-page-facts-timing".into()),
+            "--furniture-out" => match args.next() {
+                Some(path) if !path.is_empty() => furniture_out = Some(PathBuf::from(path)),
+                _ => return usage_error("--furniture-out needs a FILE"),
+            },
             "--scan-min-coverage" | "--scan-max-words" | "--scan-layer-overlap" => {
                 let value = args.next().and_then(|v| v.into_string().ok());
                 if let Err(e) = scan.apply(s, value.as_deref()) {
@@ -650,6 +666,15 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     }
     if (plan_out.is_some() || plan_in.is_some()) && input == "-" {
         return usage_error("an images plan needs a FILE, not standard input");
+    }
+    if let Some(f) = &furniture_out {
+        if estimate || plan_in.is_some() {
+            return usage_error("--furniture-out needs a conversion: not with --estimate-body or --images-plan");
+        }
+        if let Err(e) = check_furniture_out(f, Path::new(&input)) {
+            eprintln!("pdftomarkdown: --furniture-out: {e}");
+            return 2;
+        }
     }
     // what an images plan is bound to, besides the PDF's bytes and the page range
     let settings = plan::settings_digest(&format!(
@@ -783,6 +808,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
             plan_file.map(|f| (f, pages, settings)),
             &facts_opts,
             facts_file,
+            furniture_out.as_deref(),
             bound,
             spill,
             text_timeout.backstop(),
@@ -823,6 +849,7 @@ fn convert(
     plan_out: Option<PlanOut>,
     facts_opts: &[OsString],
     mut facts_file: Option<FactsFile>,
+    furniture_out: Option<&Path>,
     (files_settings, previous): (&str, Option<&resume::Previous>),
     spill: Option<cli::Spill>,
     deadline: u32,
@@ -919,6 +946,9 @@ fn convert(
         run.stop_at_body();
     }
     run.set_link_style(images.link_style());
+    if furniture_out.is_some() {
+        run.collect_furniture();
+    }
     let read = match child.take_stdout() {
         Some(mut out) => run.read_from(&mut out),
         None => Ok(()),
@@ -1031,6 +1061,16 @@ fn convert(
     host.pages = Some(report.parse.pages);
     // a page facts file that could not be written: the Markdown stands, exit status 6
     let mut code = if facts_failed { Some(6) } else { None };
+    // the removed running headers and footers, once the Markdown is complete
+    if let (Some(path), Some(lines)) = (furniture_out, report.furniture.as_ref())
+        && written.is_ok()
+        && report.page_found()
+        && let Err(e) = write_furniture(path, lines)
+    {
+        // the Markdown and report stand; the file asked for is missing: exit status 6
+        eprintln!("pdftomarkdown: --furniture-out: {e}");
+        code = Some(6);
+    }
     if let Some((f, b)) = plan_out
         && written.is_ok()
         && report.page_found()
@@ -1087,6 +1127,51 @@ fn convert(
         Some(c) if conclusion == 0 => c,
         _ => conclusion,
     }
+}
+
+/// `--furniture-out FILE` before anything runs: it names a file, and not the input.
+fn check_furniture_out(path: &Path, input: &Path) -> std::io::Result<()> {
+    if path.file_name().is_none() {
+        return Err(std::io::Error::other("must name a file"));
+    }
+    if let (Ok(a), Ok(b)) = (std::fs::metadata(input), std::fs::metadata(path))
+        && same_file(&a, &b)
+    {
+        return Err(std::io::Error::other("is the input"));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// `--furniture-out`: the file is written under a temporary name beside it
+/// (`.NAME.PID.furniture.part`) and renamed over it; on any error nothing is left.
+fn write_furniture(path: &Path, lines: &doppler_md::furniture_lines::FurnitureLines) -> std::io::Result<()> {
+    let name = path.file_name().ok_or_else(|| std::io::Error::other("must name a file"))?;
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut tmp_name = OsString::from(".");
+    tmp_name.push(name);
+    tmp_name.push(format!(".{}.furniture.part", std::process::id()));
+    let tmp = dir.join(tmp_name);
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| {
+        f.write_all(lines.to_jsonl().as_bytes())?;
+        f.flush()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// `--estimate-body`'s line, where the Markdown would go.

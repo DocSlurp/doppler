@@ -23,13 +23,14 @@ use crate::{Host, convert_args, diag, worker};
 pub const SCHEMA: &str = "pdftomarkdown-batch/1";
 /// Options a batch refuses on its command line: each names one file's output (a new folder or
 /// file), or is not a batch option at all.
-const PER_FILE_ONLY: [&str; 8] = [
+const PER_FILE_ONLY: [&str; 9] = [
     "--images-dir",
     "--images-resume",
     "--images-plan",
     "--images-plan-out",
     "--page-facts",
     "--page-facts-fd",
+    "--furniture-out",
     "-h",
     "--help",
 ];
@@ -119,6 +120,7 @@ fn option_takes_value(s: &str) -> bool {
             | "--spill-pages"
             | "--images-plan-out"
             | "--images-plan"
+            | "--furniture-out"
     ) || Settings::takes(s) == Some(true)
 }
 
@@ -250,6 +252,10 @@ fn file_args(obj: &Map<String, Value>) -> Result<(PathBuf, PathBuf, Vec<OsString
         _ => Err(format!("\"{k}\" must be a path (a non-empty string)")),
     };
     let (input, output) = (path("input")?, path("output")?);
+    // the Markdown would be renamed over it
+    if obj.get("furniture_out").and_then(Value::as_str).is_some_and(|f| Path::new(f) == output) {
+        return Err("\"furniture_out\" is the output".into());
+    }
     let mut args: Vec<OsString> = Vec::new();
     for (k, v) in obj {
         match k.as_str() {
