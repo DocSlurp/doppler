@@ -944,9 +944,19 @@ pub(crate) fn finish_region(items: Vec<FlowItem>, p: &Params) -> Vec<Block> {
 }
 
 pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool) -> Vec<String> {
+    let mut linked: Vec<Vec<(Rc<str>, Option<Rc<str>>)>> = blocks
+        .iter()
+        .map(|b| match b {
+            Block::Text { src, .. } => crate::annots::linked_words(src),
+            _ => Vec::new(),
+        })
+        .collect();
+    crate::annots::unlink_split_links(&mut linked);
+    let mut linked = linked.into_iter();
     blocks
         .into_iter()
         .flat_map(|block| -> Vec<String> {
+            let words = linked.next().unwrap_or_default();
             let one = match block {
                 Block::Rendered(parts) => return parts.to_vec(),
                 Block::Table(t) => match (tables, t.header) {
@@ -974,9 +984,9 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool)
                         grid_markdown_with(&rows, math)
                     }
                 },
-                Block::Text { text, src, caption, heading, list, .. } => {
+                Block::Text { text, caption, heading, list, .. } => {
                     // links last: every decision above was made on the plain text
-                    let text = crate::annots::link_text(&text, &crate::annots::linked_words(&src));
+                    let text = crate::annots::link_text(&text, &words);
                     if caption {
                         format!("*{text}*")
                     } else if heading != 0 {

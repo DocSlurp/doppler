@@ -376,3 +376,34 @@ fn end_to_end() {
     assert!(!md.contains("hunter2"), "a password field's value is never written: {md}");
     assert!(!md.contains('✓') && !md.contains('✔'), "{md}");
 }
+
+#[test]
+fn a_link_cut_by_a_paragraph_break_stays_plain_text() {
+    // one link over the end of a line and the start of the next, then another link
+    let lines = |second: f64| {
+        let a = format!(
+            r#"<link xMin="116" yMin="88" xMax="172" yMax="103" uri="https://a.example/ref"/><link xMin="70" yMin="{}" xMax="133" yMax="{}" uri="https://a.example/ref"/>"#,
+            second - 12.0,
+            second + 3.0
+        );
+        let b = format!(
+            r#"<link xMin="178" yMin="{}" xMax="242" yMax="{}" uri="https://b.example/"/>"#,
+            second - 12.0,
+            second + 3.0
+        );
+        let body = format!(
+            "{}</block><block>{}",
+            line(&text_line("Ends with a reference", 100.0)),
+            line(&text_line("that goes on here. See example.org.", second))
+        );
+        convert(&page(&body, &(a + &b)))
+    };
+    // the two lines are separate paragraphs: `](uri)` cannot sit between them
+    let md = lines(160.0);
+    assert!(md.contains("\n\n"), "{md}");
+    assert!(!md.contains("a.example"), "{md}");
+    assert!(md.contains("[example.org.](https://b.example/)"), "{md}");
+    // lines of one paragraph keep the link over both
+    let md = lines(112.0);
+    assert!(md.contains("[a reference that goes on](https://a.example/ref)"), "{md}");
+}
