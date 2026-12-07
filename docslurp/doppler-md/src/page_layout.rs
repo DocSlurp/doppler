@@ -213,7 +213,7 @@ impl PageLayout {
         if p.ruled_header_spans {
             join_band_headers(&mut blocks, body);
         }
-        if p.table_header_block {
+        if p.table_header_block && p.table_titles {
             adopt_header_blocks(&mut blocks, p);
         }
         join_hyphen_breaks(&mut blocks, p);
@@ -1009,7 +1009,9 @@ fn header_label(t: &str) -> bool {
         if digits == 0 {
             continue;
         }
-        if core.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.') && (core.contains(',') || core.contains('.') || digits >= 5) {
+        if core.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.')
+            && (core.contains(',') || core.contains('.') || digits >= 5)
+        {
             return false;
         }
     }
@@ -1066,13 +1068,25 @@ fn header_block(lines: &[Rc<Line>], tab: &PlacedTable, top: f64, p: &Params) -> 
             if !header_label(&label) {
                 return None;
             }
-            let covered: Vec<usize> =
-                (0..n).filter(|&k| { let m = (t.cols[k].0 + t.cols[k].1) / 2.0; x0 - 1.0 <= m && m <= x1 + 1.0 }).collect();
+            let covered: Vec<usize> = (0..n)
+                .filter(|&k| {
+                    let m = (t.cols[k].0 + t.cols[k].1) / 2.0;
+                    x0 - 1.0 <= m && m <= x1 + 1.0
+                })
+                .collect();
             let (a, b) = match (covered.first(), covered.last()) {
                 (Some(&a), Some(&b)) => (a, b),
                 _ => {
                     let mid = (x0 + x1) / 2.0;
-                    let dist = |k: usize| if mid < t.cols[k].0 { t.cols[k].0 - mid } else if mid > t.cols[k].1 { mid - t.cols[k].1 } else { 0.0 };
+                    let dist = |k: usize| {
+                        if mid < t.cols[k].0 {
+                            t.cols[k].0 - mid
+                        } else if mid > t.cols[k].1 {
+                            mid - t.cols[k].1
+                        } else {
+                            0.0
+                        }
+                    };
                     let k = (0..n).min_by(|&i, &j| fcmp(dist(i), dist(j)))?;
                     (k, k)
                 }
@@ -1158,7 +1172,13 @@ fn adopt_header(tab: &mut PlacedTable, levels: Vec<HeadLevel>) {
     let mut rows = table.rows;
     if table.header_row || tab.header.is_some() {
         let first = tab.header.take().unwrap_or_else(|| rows.remove(0));
-        head.push(first.into_iter().enumerate().map(|(k, text)| crate::tables::HeadCell { text, col: k, colspan: 1, rowspan: 1 }).collect());
+        head.push(
+            first
+                .into_iter()
+                .enumerate()
+                .map(|(k, text)| crate::tables::HeadCell { text, col: k, colspan: 1, rowspan: 1 })
+                .collect(),
+        );
     }
     let compound = crate::tables::compound_header(&head, n);
     rows.insert(0, compound);

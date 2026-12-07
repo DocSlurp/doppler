@@ -128,7 +128,7 @@ params! {
     /// max gap between title and table / title font size
     title_gap: num = 1.6,
     /// up to five lines of column labels stacked over a borderless table become its
-    /// multi-level header
+    /// multi-level header (with `table_titles`)
     table_header_block: flag = true,
     /// borderless tables: also look for the column gutters with currency signs left out
     currency_gutters: flag = true,
