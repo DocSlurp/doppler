@@ -110,7 +110,10 @@ after them. A key `k` is the option `--k` (`-k` for a single letter, `_` reads a
 the flag, `false` and `null` leave it out, a number or a string is its value; `"args"` is a list
 of arguments taken as they are; `"id"` (any JSON value) is echoed in the result. Every option of
 a single run is accepted except `--batch`, `--page-facts-fd` and `--help`, and the input must be
-a file (not `-`).
+a file (not `-`). Options that name one file's own output (`--images-dir`, `--images-plan-out`,
+`--page-facts`, `--furniture-out`) go on its line, not the command line:
+`{"input": "a.pdf", "output": "a.md", "furniture_out": "a.furniture.jsonl"}` (a
+`furniture_out` that is the line's `output` is invalid).
 
 pdftotext runs as a worker (`pdftotext -worker 0`, a fork server: `utils/TextWorker.cc`). It
 starts and initialises once; each file is a fresh pdftotext process forked from that state, which
@@ -556,6 +559,44 @@ pages gets no marker (`placed: watermark`). Small watermarks of one page that ar
 horizontal, and one-page picture watermarks, cannot be told from content and stay. The report
 gains `watermark_words` when any were removed.
 
+## Removed running headers and footers (`--furniture-out`)
+
+    pdftomarkdown --furniture-out report.furniture.jsonl report.pdf > report.md
+
+Running headers, footers and page numbers are removed from the Markdown, and some documents print
+a field only there (a form number, a reporting period, a party's name). `--furniture-out FILE`
+writes the removed lines to FILE for a caller that wants them as context, as JSON Lines (schema
+`doppler-furniture/1`):
+
+```json
+{"type":"header","schema":"doppler-furniture/1"}
+{"type":"line","page":3,"edge":"top","text":"Acme Corp. Form 10-K 2025"}
+{"type":"line","page":3,"edge":"bottom","text":"3"}
+{"type":"end","lines":2,"truncated":false}
+```
+
+- **Which lines:** every line of a written page that the running header and footer rule removes
+  (a margin line repeated within the furniture window, see [Streaming](#streaming)), and the
+  page numbers it drops, in the order the pages are written. Context pages of a `-f`/`-l`
+  range (also those laid out for `--markers`) and the first pass of a two-pass run add none, so
+  no line appears twice; `--stream`, `--window`, ranges and two passes give each written page's
+  lines as the Markdown's furniture decision for that page. Watermark words are not lines and are
+  not included.
+- **`page`:** the PDF page number, the number `--page-markers` prints. **`edge`:** `top` when the
+  line's baseline is in the upper half of the page, else `bottom`.
+- **Caps:** at most 8 lines a page, 512 characters a line (cut on a character boundary) and 20,000
+  lines a document; `truncated` on the end line is `true` when any was reached.
+- **Encoding:** ASCII only, as the page facts: printable ASCII except `"`, `\`, `<`, `>` and `&`
+  as itself, every other character as `\uXXXX` (lower-case hex, a surrogate pair above U+FFFF).
+  The text is the document's and untrusted.
+- **Writing:** to a temporary file beside FILE (`.NAME.PID.furniture.part`), renamed over FILE
+  once the Markdown is complete; a failed conversion leaves no file (an existing one is
+  untouched). FILE may not be the input. A FILE that cannot be written keeps the Markdown: exit
+  status 6. Not with `--estimate-body` or `--images-plan` (exit status 2).
+- **Unchanged:** the Markdown, the `--report` line and the exit status are the same bytes with
+  and without it. The library API is `Converter::collect_furniture` and `Report::furniture`
+  (`furniture_lines::FurnitureLines::to_jsonl`).
+
 ## Columns and headers
 
 Four parameters change the default output (`--params '{"name":0}'` restores the old one):
@@ -801,6 +842,8 @@ whole document was the body size taken from front matter (the old sample was the
 window + 1 pages), not furniture. `--window 0` sees one page at a time and removes no repeated
 content at all (only page numbers and pale or diagonal watermarks, which a page shows by
 itself). Cross-page continuation markers (`--markers`) need only the previous page.
+`--furniture-out FILE` writes the lines a window removed, page by page as they are written
+(see [Removed running headers and footers](#removed-running-headers-and-footers---furniture-out)).
 
 The library API is `model::Parser`, `model::decode_lossy` and `Converter` (`Converter::with`
 takes a `Window`: furniture window, `BodySample`, a given body, and context pages;

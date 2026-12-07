@@ -136,6 +136,7 @@ treat it as an internal backend and do not depend on its flags or output format.
 | (restitching pictures, tables and paragraphs across pages) | `pdftomarkdown --markers FILE.pdf`, see [doppler-md](docslurp/doppler-md/README.md#restitching-markers---markers) |
 | `pdfimages` / cropping figures yourself | `pdftomarkdown --images-dir DIR FILE.pdf` (WebP/SVG per marked picture and figure, the original JPEG (metadata stripped) or a 1-bit PNG per scanned page, at the path its Markdown link names, `manifest.json`), see [doppler-md](docslurp/doppler-md/README.md#extracting-images-and-figures---images-dir) |
 | `... \| doppler-md --html` | `pdftomarkdown --html FILE.pdf` |
+| (recovering running headers and footers the Markdown drops) | `pdftomarkdown --furniture-out FILE.jsonl FILE.pdf` (`doppler-furniture/1` JSON Lines, ASCII only: a header line, one `{"type":"line","page":N,"edge":"top"\|"bottom","text":...}` per removed line of the pages written, an end line with `lines` and `truncated`; at most 8 lines a page, 512 characters a line, 20,000 lines; the Markdown unchanged), see [doppler-md](docslurp/doppler-md/README.md#removed-running-headers-and-footers---furniture-out) |
 
 
 Many files: `pdftomarkdown --batch MANIFEST.jsonl` (one JSON object per line: `input`,
