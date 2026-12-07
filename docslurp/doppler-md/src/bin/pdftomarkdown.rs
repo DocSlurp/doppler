@@ -29,7 +29,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use doppler_md::extract::outdir::{NewFile, OutDir};
+use doppler_md::extract::outdir::{NewFile, OutDir, ReplaceFile, dest_key, dev_ino};
 use doppler_md::extract::regions::{self, Renderer};
 use doppler_md::extract::settings::Settings;
 use doppler_md::extract::{manifest, plan, resume};
@@ -112,10 +112,13 @@ usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --wind
                  --page-markers prints it; edge: the line's baseline in the upper or lower half
                  of the page), and {\"type\":\"end\",\"lines\":N,\"truncated\":B}. Only pages
                  written (not context pages); at most 8 lines a page, 512 characters a line and
-                 20000 lines (truncated: true when a cap was hit). Written to a temporary file
-                 beside FILE and renamed over it once the Markdown is complete; a failed
-                 conversion leaves none. The Markdown and report are unchanged; exit status 6
-                 when FILE could not be written. The text is the document's (untrusted)
+                 20000 lines (truncated: true when a cap was hit). FILE's folder is reached
+                 without symbolic links and held; the lines are staged there (mode 0600) and
+                 renamed over FILE once the run ends with status 0, 5 or 6 (a batch: after its
+                 Markdown); a failed conversion leaves none. FILE must be absent or a regular
+                 file and not the input, stdout, the batch output or another output (exit
+                 status 2). The Markdown and report are unchanged; exit status 6 when FILE
+                 could not be written. The text is the document's (untrusted)
 
   --spill-pages N  without --window or --stream every page waits for the last one: past N
                  pages read (default 256; or 64 MiB of pdftotext output), convert in two passes
@@ -352,6 +355,11 @@ pub struct Host<'a> {
     usage: Option<worker::Usage>,
     /// the input went through a temporary file (two passes)
     spilled: bool,
+    /// a batch file's Markdown destination (no other output may name it)
+    output: Option<PathBuf>,
+    /// `--furniture-out`, staged once the Markdown was complete; published after the run's
+    /// status is known (a batch: after its Markdown is renamed into place)
+    furniture: Option<ReplaceFile>,
 }
 
 /// The Markdown's destination.
@@ -362,11 +370,50 @@ pub enum Output {
 
 impl<'a> Host<'a> {
     pub fn single(text: &'a mut dyn worker::Spawner) -> Self {
-        Host { out: Output::Stdout, text, batch: false, pages: None, usage: None, spilled: false }
+        Host {
+            out: Output::Stdout,
+            text,
+            batch: false,
+            pages: None,
+            usage: None,
+            spilled: false,
+            output: None,
+            furniture: None,
+        }
     }
 
-    pub fn batch(text: &'a mut dyn worker::Spawner, out: std::fs::File) -> Self {
-        Host { out: Output::File(out), text, batch: true, pages: None, usage: None, spilled: false }
+    pub fn batch(text: &'a mut dyn worker::Spawner, out: std::fs::File, output: &Path) -> Self {
+        Host {
+            out: Output::File(out),
+            text,
+            batch: true,
+            pages: None,
+            usage: None,
+            spilled: false,
+            output: Some(output.to_path_buf()),
+            furniture: None,
+        }
+    }
+
+    /// The staged `--furniture-out` file, to publish once the Markdown is in place.
+    pub fn take_furniture(&mut self) -> Option<ReplaceFile> {
+        self.furniture.take()
+    }
+}
+
+/// Publishes a staged `--furniture-out` file when the run's status says the Markdown was
+/// written (0, 5 or 6); the status after it (6 when only the publish failed). Otherwise the
+/// staged file is removed.
+pub fn publish_furniture(staged: Option<ReplaceFile>, code: u8) -> u8 {
+    match staged {
+        Some(f) if matches!(code, 0 | 5 | 6) => match f.commit() {
+            Ok(()) => code,
+            Err(e) => {
+                eprintln!("pdftomarkdown: --furniture-out: {e}");
+                6
+            }
+        },
+        _ => code,
     }
 }
 
@@ -667,15 +714,33 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     if (plan_out.is_some() || plan_in.is_some()) && input == "-" {
         return usage_error("an images plan needs a FILE, not standard input");
     }
-    if let Some(f) = &furniture_out {
-        if estimate || plan_in.is_some() {
+    // its folder is held from here to the rename, reached without symbolic links; no other
+    // output (or the input, or stdout) may be the same file
+    let furniture = match &furniture_out {
+        Some(_) if estimate || plan_in.is_some() => {
             return usage_error("--furniture-out needs a conversion: not with --estimate-body or --images-plan");
         }
-        if let Err(e) = check_furniture_out(f, Path::new(&input)) {
-            eprintln!("pdftomarkdown: --furniture-out: {e}");
-            return 2;
+        Some(f) => {
+            let others: Vec<(&str, &Path)> = [
+                ("the input", (input != "-").then(|| Path::new(&input))),
+                ("the batch output", host.output.as_deref()),
+                ("--page-facts", facts_path.as_deref().map(Path::new)),
+                ("--images-plan-out", plan_out.as_deref().map(Path::new)),
+                ("--images-dir", images.dir.as_deref().map(Path::new)),
+            ]
+            .into_iter()
+            .filter_map(|(what, p)| Some((what, p?)))
+            .collect();
+            match reserve_furniture(f, &others, Path::new(&input), &host.out) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    eprintln!("pdftomarkdown: --furniture-out: {e}");
+                    return 2;
+                }
+            }
         }
-    }
+        None => None,
+    };
     // what an images plan is bound to, besides the PDF's bytes and the page range
     let settings = plan::settings_digest(&format!(
         "params {params:?}\nstrict {strict}\nwindow {window:?}\ncontext {context}\nmath {}\ntables {:?}\nmarkers {}\n{}{}",
@@ -808,7 +873,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
             plan_file.map(|f| (f, pages, settings)),
             &facts_opts,
             facts_file,
-            furniture_out.as_deref(),
+            furniture,
             bound,
             spill,
             text_timeout.backstop(),
@@ -819,7 +884,8 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     if let Some(d) = out_dir {
         let _ = d.remove();
     }
-    code
+    // a batch publishes it once the Markdown is renamed into place
+    if host.batch { code } else { publish_furniture(host.take_furniture(), code) }
 }
 
 /// Whether pdftotext hands the layout over as records (`-records`) unless `--handoff` says
@@ -849,7 +915,7 @@ fn convert(
     plan_out: Option<PlanOut>,
     facts_opts: &[OsString],
     mut facts_file: Option<FactsFile>,
-    furniture_out: Option<&Path>,
+    furniture: Option<ReplaceFile>,
     (files_settings, previous): (&str, Option<&resume::Previous>),
     spill: Option<cli::Spill>,
     deadline: u32,
@@ -946,7 +1012,7 @@ fn convert(
         run.stop_at_body();
     }
     run.set_link_style(images.link_style());
-    if furniture_out.is_some() {
+    if furniture.is_some() {
         run.collect_furniture();
     }
     let read = match child.take_stdout() {
@@ -1061,15 +1127,20 @@ fn convert(
     host.pages = Some(report.parse.pages);
     // a page facts file that could not be written: the Markdown stands, exit status 6
     let mut code = if facts_failed { Some(6) } else { None };
-    // the removed running headers and footers, once the Markdown is complete
-    if let (Some(path), Some(lines)) = (furniture_out, report.furniture.as_ref())
+    // the removed running headers and footers, staged once the Markdown is complete; published
+    // only after the run's status is known (see publish_furniture)
+    if let (Some(mut f), Some(lines)) = (furniture, report.furniture.as_ref())
         && written.is_ok()
         && report.page_found()
-        && let Err(e) = write_furniture(path, lines)
     {
-        // the Markdown and report stand; the file asked for is missing: exit status 6
-        eprintln!("pdftomarkdown: --furniture-out: {e}");
-        code = Some(6);
+        match f.stage(lines.to_jsonl().as_bytes()) {
+            Ok(()) => host.furniture = Some(f),
+            Err(e) => {
+                // the Markdown and report stand; the file asked for is missing: exit status 6
+                eprintln!("pdftomarkdown: --furniture-out: {e}");
+                code = Some(6);
+            }
+        }
     }
     if let Some((f, b)) = plan_out
         && written.is_ok()
@@ -1129,49 +1200,41 @@ fn convert(
     }
 }
 
-/// `--furniture-out FILE` before anything runs: it names a file, and not the input.
-fn check_furniture_out(path: &Path, input: &Path) -> std::io::Result<()> {
-    if path.file_name().is_none() {
-        return Err(std::io::Error::other("must name a file"));
+/// `--furniture-out FILE` before anything runs: its folder opened without following symbolic
+/// links, and FILE checked against every other path this run writes or reads (`others`) by
+/// folder and name, however spelled, and, when it exists, against the input and a regular-file
+/// stdout by device and inode.
+fn reserve_furniture(
+    path: &Path,
+    others: &[(&str, &Path)],
+    input: &Path,
+    out: &Output,
+) -> Result<ReplaceFile, String> {
+    let f = ReplaceFile::reserve(path)?;
+    let key = f.key()?;
+    for (what, other) in others {
+        // a path whose folder cannot be reached is not this one (its own check reports it)
+        if dest_key(other).is_ok_and(|k| k == key) {
+            return Err(format!("is {what}"));
+        }
     }
-    if let (Ok(a), Ok(b)) = (std::fs::metadata(input), std::fs::metadata(path))
-        && same_file(&a, &b)
-    {
-        return Err(std::io::Error::other("is the input"));
+    if let Some(existing) = f.existing() {
+        use std::os::unix::fs::MetadataExt;
+        let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+        if std::fs::metadata(input).ok().map(id) == Some(existing) {
+            return Err("is the input".into());
+        }
+        let stdout = match out {
+            Output::Stdout => rustix::fs::fstat(rustix::stdio::stdout()).ok().filter(|st| {
+                rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::RegularFile
+            }),
+            Output::File(file) => rustix::fs::fstat(file).ok(),
+        };
+        if stdout.is_some_and(|st| dev_ino(&st) == existing) {
+            return Err("is where the Markdown goes (standard output)".into());
+        }
     }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    a.dev() == b.dev() && a.ino() == b.ino()
-}
-
-#[cfg(not(unix))]
-fn same_file(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
-    false
-}
-
-/// `--furniture-out`: the file is written under a temporary name beside it
-/// (`.NAME.PID.furniture.part`) and renamed over it; on any error nothing is left.
-fn write_furniture(path: &Path, lines: &doppler_md::furniture_lines::FurnitureLines) -> std::io::Result<()> {
-    let name = path.file_name().ok_or_else(|| std::io::Error::other("must name a file"))?;
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut tmp_name = OsString::from(".");
-    tmp_name.push(name);
-    tmp_name.push(format!(".{}.furniture.part", std::process::id()));
-    let tmp = dir.join(tmp_name);
-    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| {
-        f.write_all(lines.to_jsonl().as_bytes())?;
-        f.flush()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    });
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
+    Ok(f)
 }
 
 /// `--estimate-body`'s line, where the Markdown would go.

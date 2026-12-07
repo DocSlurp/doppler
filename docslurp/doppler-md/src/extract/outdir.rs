@@ -372,6 +372,125 @@ impl NewFile {
     }
 }
 
+/// Where a named output lands: its folder's device and inode (the folder reached without
+/// following symbolic links, `..` resolved by the walk) and its name in it. Two paths with the
+/// same key name the same entry, however they are spelled (`a/b.md`, `./a/../a/b.md`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DestKey {
+    dev: u64,
+    ino: u64,
+    name: std::ffi::OsString,
+}
+
+/// The [`DestKey`] of `path` (its folder must exist and be reached without symbolic links).
+pub fn dest_key(path: &Path) -> Result<DestKey, String> {
+    let (parent, name) = open_parent(path, "must end in a file name")?;
+    key_of(&parent, name)
+}
+
+fn key_of(parent: &OwnedFd, name: std::ffi::OsString) -> Result<DestKey, String> {
+    let st = rustix::fs::fstat(parent).map_err(|e| err("checking the parent", e))?;
+    let (dev, ino) = dev_ino(&st);
+    Ok(DestKey { dev, ino, name })
+}
+
+/// (device, inode) of `st`, whatever their integer types on this platform.
+#[allow(clippy::unnecessary_cast)] // u64 on Linux, other types elsewhere
+pub fn dev_ino(st: &rustix::fs::Stat) -> (u64, u64) {
+    (st.st_dev as u64, st.st_ino as u64)
+}
+
+/// A file written whole and renamed over whatever regular file has its name
+/// (`pdftomarkdown --furniture-out`). Its folder is opened by [`ReplaceFile::reserve`], without
+/// following a symbolic link, and that descriptor is held until the rename: the temporary file
+/// is created in it (`.NAME.PID.furniture.part`, `O_CREAT | O_EXCL | O_NOFOLLOW`, mode 0600), synced and
+/// renamed over the name in it (`renameat`), so a folder moved or swapped meanwhile is never
+/// written through. Only a temporary file this created is ever removed: a name already taken
+/// fails the create and is left alone. A name that is a symbolic link, a folder or any other
+/// non-regular file is refused.
+pub struct ReplaceFile {
+    parent: OwnedFd,
+    name: std::ffi::OsString,
+    shown: String,
+    /// the staged temporary file, once created by this process (removed unless committed)
+    staged: Option<std::ffi::OsString>,
+}
+
+impl ReplaceFile {
+    /// Opens the folder of `path` (no symbolic link on the way) and checks the name: absent, or
+    /// a regular file.
+    pub fn reserve(path: &Path) -> Result<ReplaceFile, String> {
+        let (parent, name) = open_parent(path, "must end in a file name")?;
+        let shown = path.display().to_string();
+        match rustix::fs::statat(&parent, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::RegularFile => {}
+            Ok(_) => return Err(format!("{shown} is not a regular file")),
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(err(&format!("checking {shown}"), e)),
+        }
+        Ok(ReplaceFile { parent, name, shown, staged: None })
+    }
+
+    /// Where the file lands (see [`DestKey`]).
+    pub fn key(&self) -> Result<DestKey, String> {
+        key_of(&self.parent, self.name.clone())
+    }
+
+    /// (device, inode) of what has the name now, if anything.
+    pub fn existing(&self) -> Option<(u64, u64)> {
+        rustix::fs::statat(&self.parent, &self.name, AtFlags::SYMLINK_NOFOLLOW).ok().map(|st| dev_ino(&st))
+    }
+
+    /// The temporary name this process stages under.
+    pub fn staging_name(&self) -> std::ffi::OsString {
+        let mut tmp = std::ffi::OsString::from(".");
+        tmp.push(&self.name);
+        tmp.push(format!(".{}.furniture.part", std::process::id()));
+        tmp
+    }
+
+    /// Writes `data` to the temporary file and syncs it; the name is unchanged until
+    /// [`ReplaceFile::commit`]. Nothing of this call is left behind when it fails.
+    pub fn stage(&mut self, data: &[u8]) -> Result<(), String> {
+        if self.staged.is_some() {
+            return Err(format!("{} is already staged", self.shown));
+        }
+        let tmp = self.staging_name();
+        let fd = rustix::fs::openat(
+            &self.parent,
+            &tmp,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )
+        .map_err(|e| err(&format!("creating {}", self.shown), e))?;
+        // created by this call: from here on it is ours to remove
+        self.staged = Some(tmp);
+        let mut f = std::fs::File::from(fd);
+        f.write_all(data).and_then(|()| f.sync_all()).map_err(|e| format!("writing {}: {e}", self.shown))
+    }
+
+    /// Renames the staged file over the name, in the folder opened by `reserve`.
+    pub fn commit(mut self) -> Result<(), String> {
+        let Some(tmp) = self.staged.take() else { return Err(format!("{} was not staged", self.shown)) };
+        let renamed = rustix::fs::renameat(&self.parent, &tmp, &self.parent, &self.name)
+            .map_err(|e| err(&format!("renaming to {}", self.shown), e));
+        if renamed.is_err() {
+            let _ = rustix::fs::unlinkat(&self.parent, &tmp, AtFlags::empty());
+            return renamed;
+        }
+        rustix::fs::fsync(&self.parent).map_err(|e| err(&format!("syncing {}", self.shown), e))
+    }
+}
+
+impl Drop for ReplaceFile {
+    /// A staged, uncommitted file is removed (only one this process created).
+    fn drop(&mut self) {
+        if let Some(tmp) = self.staged.take() {
+            let _ = rustix::fs::unlinkat(&self.parent, &tmp, AtFlags::empty());
+        }
+    }
+}
+
 /// `manifest.jsonl`, or an image path of the layout (`page-0012/image-003.webp`; see
 /// [`super::layout::valid_rel`]).
 pub fn valid_name(name: &str) -> bool {
@@ -487,6 +606,70 @@ mod tests {
         names.sort();
         assert_eq!(names, ["leaf", "p.plan", "q.plan"]);
         assert_eq!(std::fs::read_dir(base.join("outside")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn replace_file_is_confined_and_replaces_only_a_regular_file() {
+        let base = std::env::temp_dir().join(format!("doppler-replace-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("real/sub")).unwrap();
+        std::fs::create_dir_all(base.join("outside")).unwrap();
+        std::os::unix::fs::symlink(base.join("outside"), base.join("link")).unwrap();
+        // a symbolic link in the parent path, a link, a folder or a missing folder as the file
+        assert!(ReplaceFile::reserve(&base.join("link/f.jsonl")).is_err());
+        assert!(ReplaceFile::reserve(&base.join("link/../real/f.jsonl")).is_err());
+        std::os::unix::fs::symlink(base.join("outside/x"), base.join("real/leaf")).unwrap();
+        assert!(ReplaceFile::reserve(&base.join("real/leaf")).is_err());
+        assert!(ReplaceFile::reserve(&base.join("real/sub")).is_err());
+        assert!(ReplaceFile::reserve(&base.join("absent/f.jsonl")).is_err());
+        assert!(ReplaceFile::reserve(&base.join("real/..")).is_err());
+        // an existing regular file is replaced; the result is private
+        std::fs::write(base.join("real/f.jsonl"), b"old").unwrap();
+        let mut f = ReplaceFile::reserve(&base.join("real/sub/../f.jsonl")).unwrap();
+        assert_eq!(f.key().unwrap(), dest_key(&base.join("real/f.jsonl")).unwrap());
+        assert_ne!(f.key().unwrap(), dest_key(&base.join("real/sub/f.jsonl")).unwrap());
+        f.stage(b"new").unwrap();
+        assert_eq!(std::fs::read(base.join("real/f.jsonl")).unwrap(), b"old");
+        f.commit().unwrap();
+        assert_eq!(std::fs::read(base.join("real/f.jsonl")).unwrap(), b"new");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(base.join("real/f.jsonl")).unwrap().permissions().mode() & 0o777, 0o600);
+        // staged but not committed: nothing is left, the old file stands
+        let mut g = ReplaceFile::reserve(&base.join("real/f.jsonl")).unwrap();
+        g.stage(b"dropped").unwrap();
+        drop(g);
+        assert_eq!(std::fs::read(base.join("real/f.jsonl")).unwrap(), b"new");
+        assert_eq!(names(&base.join("real")), ["f.jsonl", "leaf", "sub"]);
+        assert_eq!(std::fs::read_dir(base.join("outside")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_taken_staging_name_is_never_removed() {
+        let base = std::env::temp_dir().join(format!("doppler-replace-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut f = ReplaceFile::reserve(&base.join("f.jsonl")).unwrap();
+        // something else holds the staging name (the input, say): the create fails and the file
+        // stays, whether the stage fails, the file is dropped or a commit is tried
+        let taken = base.join(f.staging_name());
+        std::fs::write(&taken, b"%PDF someone else's").unwrap();
+        assert!(f.stage(b"data").is_err());
+        assert_eq!(std::fs::read(&taken).unwrap(), b"%PDF someone else's");
+        assert!(f.commit().is_err());
+        assert_eq!(std::fs::read(&taken).unwrap(), b"%PDF someone else's");
+        let g = ReplaceFile::reserve(&base.join("f.jsonl")).unwrap();
+        drop(g);
+        assert_eq!(std::fs::read(&taken).unwrap(), b"%PDF someone else's");
+        assert!(!base.join("f.jsonl").exists());
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

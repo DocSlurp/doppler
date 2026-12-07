@@ -252,10 +252,6 @@ fn file_args(obj: &Map<String, Value>) -> Result<(PathBuf, PathBuf, Vec<OsString
         _ => Err(format!("\"{k}\" must be a path (a non-empty string)")),
     };
     let (input, output) = (path("input")?, path("output")?);
-    // the Markdown would be renamed over it
-    if obj.get("furniture_out").and_then(Value::as_str).is_some_and(|f| Path::new(f) == output) {
-        return Err("\"furniture_out\" is the output".into());
-    }
     let mut args: Vec<OsString> = Vec::new();
     for (k, v) in obj {
         match k.as_str() {
@@ -326,7 +322,7 @@ fn convert_line(line: usize, bytes: &[u8], common: &[OsString], _exe: &Path, poo
     let (code, pages, usage, spilled) = match Pending::create(&input, &output) {
         Ok(pending) => match pending.file.try_clone() {
             Ok(file) => {
-                let mut host = Host::batch(pool, file);
+                let mut host = Host::batch(pool, file, &output);
                 // a panic in one file's conversion fails that file, not the batch (its pdftotext
                 // run is collected as the stack unwinds)
                 let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert_args(args, &mut host)));
@@ -335,11 +331,13 @@ fn convert_line(line: usize, bytes: &[u8], common: &[OsString], _exe: &Path, poo
                     101
                 });
                 let (pages, usage, spilled) = (host.pages, host.usage, host.spilled);
+                let furniture = host.take_furniture();
                 drop(host);
                 // the Markdown is complete with 0, and with 5 and 6 (images or facts in part)
+                // --furniture-out is published only after the Markdown (else it is removed)
                 let code = if matches!(code, 0 | 5 | 6) {
                     match pending.commit() {
-                        Ok(()) => code,
+                        Ok(()) => crate::publish_furniture(furniture, code),
                         Err(e) => {
                             diag::message(format!("pdftomarkdown: {}: {e}", output.display()));
                             1

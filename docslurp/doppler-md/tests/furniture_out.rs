@@ -133,9 +133,20 @@ fn caps_lines_per_page_and_characters_per_line() {
     for n in 1..=3 {
         assert_eq!(f.lines.iter().filter(|l| l.page == n).count(), MAX_PAGE_LINES);
     }
-    // within the cap: no truncation
-    let (_, report) = converted(&pages[..2], Window::default(), Options::default(), true);
-    assert_eq!(lines(&report).lines.len(), 2 * MAX_PAGE_LINES);
+    // exactly the cap: 8 removed lines a page (4 top, 4 bottom), nothing truncated
+    let margin: Vec<(f64, String)> = (0..4)
+        .map(|k| (12.0 + 10.0 * k as f64, format!("Top line {k}")))
+        .chain((0..4).map(|k| (740.0 + 10.0 * k as f64, format!("Bottom line {k}"))))
+        .collect();
+    let margin: Vec<(f64, &str)> = margin.iter().map(|(y, t)| (*y, t.as_str())).collect();
+    let pages: Vec<String> = (0..3).map(|i| page(i, &margin)).collect();
+    let (_, report) = converted(&pages, Window::default(), Options::default(), true);
+    let f = lines(&report);
+    assert!(!f.truncated);
+    for n in 1..=3 {
+        assert_eq!(f.lines.iter().filter(|l| l.page == n).count(), MAX_PAGE_LINES);
+    }
+    assert!(f.to_jsonl().ends_with("{\"type\":\"end\",\"lines\":24,\"truncated\":false}\n"));
 
     // a line cut at 512 characters, on a character boundary (two-byte characters)
     let long = "\u{e9}".repeat(MAX_LINE_CHARS + 40);
@@ -155,11 +166,17 @@ fn caps_lines_per_page_and_characters_per_line() {
 
 #[test]
 fn caps_lines_per_document() {
-    // 2,501 pages of 8 removed lines: 20,008, past the 20,000 cap
     let margin: Vec<String> = (0..8).map(|k| format!("H{k}")).collect();
     let margin: Vec<(f64, &str)> =
         margin.iter().enumerate().map(|(k, t)| (12.0 + 7.0 * k as f64, t.as_str())).collect();
     let pages: Vec<String> = (0..2501).map(|i| page(i, &margin)).collect();
+    // 2,500 pages of 8 removed lines: exactly 20,000, nothing truncated
+    let (_, report) = converted(&pages[..2500], Window::furniture(Some(2)), Options::default(), true);
+    let f = lines(&report);
+    assert_eq!(f.lines.len(), doppler_md::furniture_lines::MAX_DOC_LINES);
+    assert!(!f.truncated);
+    assert!(f.to_jsonl().ends_with("{\"type\":\"end\",\"lines\":20000,\"truncated\":false}\n"));
+    // 2,501 pages: 20,008, past the 20,000 cap
     let (_, report) = converted(&pages, Window::furniture(Some(2)), Options::default(), true);
     let f = lines(&report);
     assert_eq!(f.lines.len(), doppler_md::furniture_lines::MAX_DOC_LINES);
@@ -464,27 +481,45 @@ fn pdftomarkdown_leaves_no_file_when_the_conversion_fails() {
     assert_eq!(std::fs::read(&good).unwrap(), pdf("Head", 2));
 }
 
+fn batch_results(exe: &Path, manifest: &Path, lines: &[Value]) -> Vec<Value> {
+    std::fs::write(manifest, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    let r = run(exe, &[], &["--batch", manifest.to_str().unwrap()]);
+    String::from_utf8(r.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
 #[test]
 fn a_batch_takes_furniture_out_per_file() {
     let Some(exe) = need_pdftotext() else { return };
     let dir = Scratch::new("batch");
     let input = dir.path("a.pdf");
     std::fs::write(&input, pdf("Batch head", 3)).unwrap();
+    std::fs::create_dir(dir.path("sub")).unwrap();
     let (md, single) = both(&exe, &dir, &input, &[], "single.jsonl");
     let manifest = dir.path("manifest.jsonl");
-    let line = |out: &str, furniture: &str| {
-        serde_json::json!({"input": input, "output": dir.path(out), "furniture_out": dir.path(furniture)}).to_string()
-    };
-    std::fs::write(&manifest, format!("{}\n{}\n", line("a.md", "a.jsonl"), line("b.md", "b.md"))).unwrap();
-    let r = run(&exe, &[], &["--batch", manifest.to_str().unwrap()]);
-    let results: Vec<Value> =
-        String::from_utf8(r.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let p = |n: &str| dir.path(n).to_str().unwrap().to_string();
+    let results = batch_results(
+        &exe,
+        &manifest,
+        &[
+            serde_json::json!({"input": input, "output": p("a.md"), "furniture_out": p("a.jsonl")}),
+            // the Markdown's own output, however the option or the path is spelled
+            serde_json::json!({"input": input, "output": p("b.md"), "furniture_out": p("b.md")}),
+            serde_json::json!({"input": input, "output": p("c.md"), "args": ["--furniture-out", p("c.md")]}),
+            serde_json::json!({"input": input, "output": p("d.md"), "furniture-out": p("d.md")}),
+            serde_json::json!({"input": input, "output": p("e.md"), "furniture_out": p("sub/../e.md")}),
+            serde_json::json!({"input": input, "output": p("sub/../f.md"), "furniture_out": p("f.md")}),
+        ],
+    );
     assert_eq!(results[1]["status"], "ok", "{results:?}");
     assert_eq!(std::fs::read(dir.path("a.md")).unwrap(), md);
     assert_eq!(std::fs::read_to_string(dir.path("a.jsonl")).unwrap(), single);
-    // the file may not be the Markdown output
-    assert_eq!(results[2]["status"], "invalid", "{results:?}");
-    assert!(!dir.path("b.md").exists());
+    for (k, name) in ["b.md", "c.md", "d.md", "e.md", "f.md"].iter().enumerate() {
+        let r = &results[k + 2];
+        assert_eq!((&r["status"], &r["exit_code"]), (&Value::from("failed"), &Value::from(2)), "{name}: {r}");
+        assert!(r["messages"].to_string().contains("--furniture-out"), "{r}");
+        assert!(!dir.path(name).exists(), "{name}");
+    }
+    assert_eq!(dir.names(), ["a.jsonl", "a.md", "a.pdf", "manifest.jsonl", "single.jsonl", "sub"]);
     // not on the batch's command line: it names one file's output
     let r = run(
         &exe,
@@ -492,4 +527,102 @@ fn a_batch_takes_furniture_out_per_file() {
         &["--furniture-out", dir.path("x.jsonl").to_str().unwrap(), "--batch", manifest.to_str().unwrap()],
     );
     assert_eq!(r.status.code(), Some(2));
+}
+
+#[test]
+fn a_batch_publishes_furniture_only_with_its_markdown() {
+    let Some(exe) = need_pdftotext() else { return };
+    let dir = Scratch::new("batch-order");
+    let input = dir.path("a.pdf");
+    std::fs::write(&input, pdf("Batch head", 2)).unwrap();
+    // the Markdown cannot be renamed over a folder: the conversion fails, and no furniture
+    // file is published
+    std::fs::create_dir(dir.path("out.md")).unwrap();
+    let p = |n: &str| dir.path(n).to_str().unwrap().to_string();
+    let results = batch_results(
+        &exe,
+        &dir.path("manifest.jsonl"),
+        &[serde_json::json!({"input": input, "output": p("out.md"), "furniture_out": p("out.jsonl")})],
+    );
+    assert_eq!(results[1]["status"], "failed", "{results:?}");
+    assert_eq!(dir.names(), ["a.pdf", "manifest.jsonl", "out.md"]);
+}
+
+#[test]
+fn other_outputs_stdout_and_links_are_refused() {
+    let Some(exe) = need_pdftotext() else { return };
+    let dir = Scratch::new("alias");
+    let input = dir.path("a.pdf");
+    std::fs::write(&input, pdf("Alias head", 2)).unwrap();
+    let out = dir.path("out.jsonl");
+    // stdout redirected to FILE: refused, FILE keeps what the shell left (empty)
+    let r = Command::new(PDFTOMARKDOWN)
+        .args(["--furniture-out", out.to_str().unwrap()])
+        .arg(&input)
+        .env("PDFTOTEXT", &exe)
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&out).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2), "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("standard output"));
+    assert_eq!(std::fs::read(&out).unwrap(), b"");
+    std::fs::remove_file(&out).unwrap();
+    // the page facts file, spelled differently
+    let facts = dir.path("facts.jsonl");
+    let alias = format!("{}/./facts.jsonl", dir.0.display());
+    let r = run(&exe, &[&input], &["--page-facts", facts.to_str().unwrap(), "--furniture-out", &alias]);
+    assert_eq!(r.status.code(), Some(2));
+    // the input through a hard link
+    std::fs::hard_link(&input, dir.path("link.pdf")).unwrap();
+    let r = run(&exe, &[&input], &["--furniture-out", dir.path("link.pdf").to_str().unwrap()]);
+    assert_eq!(r.status.code(), Some(2));
+    assert_eq!(std::fs::read(&input).unwrap(), pdf("Alias head", 2));
+    // a symbolic link in the folder path, or as FILE: refused, nothing written through it
+    std::fs::create_dir(dir.path("target")).unwrap();
+    std::os::unix::fs::symlink(dir.path("target"), dir.path("via")).unwrap();
+    std::os::unix::fs::symlink(dir.path("target/x.jsonl"), dir.path("leaf.jsonl")).unwrap();
+    for f in [dir.path("via/f.jsonl"), dir.path("leaf.jsonl")] {
+        let r = run(&exe, &[&input], &["--furniture-out", f.to_str().unwrap()]);
+        assert_eq!(r.status.code(), Some(2), "{f:?}");
+    }
+    assert_eq!(std::fs::read_dir(dir.path("target")).unwrap().count(), 0);
+    assert_eq!(dir.names(), ["a.pdf", "leaf.jsonl", "link.pdf", "target", "via"]);
+}
+
+#[test]
+fn a_fatal_image_resume_error_publishes_no_furniture() {
+    let Some(exe) = need_pdftotext() else { return };
+    let regions = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/utils/pdfregions");
+    let regions = std::env::var_os("PDFREGIONS_REAL").map(PathBuf::from).unwrap_or(regions);
+    if !regions.exists() {
+        toolchain::skip("furniture_out", "the real pdfregions (PDFREGIONS_REAL, else ../../build/utils/pdfregions)");
+        return;
+    }
+    let dir = Scratch::new("resume");
+    let input = dir.path("a.pdf");
+    std::fs::write(&input, pdf("Resume head", 2)).unwrap();
+    let images = dir.path("images");
+    let first = Command::new(PDFTOMARKDOWN)
+        .args(["--images-dir", images.to_str().unwrap()])
+        .arg(&input)
+        .env("PDFTOTEXT", &exe)
+        .env("PDFREGIONS", &regions)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(first.status.code(), Some(0), "{}", String::from_utf8_lossy(&first.stderr));
+    // a resume range past the converted pages: exit 2 after the Markdown was written
+    let out = dir.path("out.jsonl");
+    let r = Command::new(PDFTOMARKDOWN)
+        .args(["--images-resume", images.to_str().unwrap(), "--images-resume-pages", "50-60"])
+        .args(["--furniture-out", out.to_str().unwrap()])
+        .arg(&input)
+        .env("PDFTOTEXT", &exe)
+        .env("PDFREGIONS", &regions)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2), "{}", String::from_utf8_lossy(&r.stderr));
+    assert_eq!(dir.names(), ["a.pdf", "images"]);
 }
