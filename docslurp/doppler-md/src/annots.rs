@@ -137,6 +137,28 @@ pub(crate) fn linked_words(lines: &[Rc<Line>]) -> Vec<(Rc<str>, Option<Rc<str>>)
     lines.iter().flat_map(|l| l.words.iter().map(|w| (w.text.clone(), w.link.clone()))).collect()
 }
 
+/// A link that a paragraph break cuts in two (one paragraph ends inside it and the next begins
+/// inside it, as when every line of a reference list is its own paragraph) cannot be one
+/// Markdown link, and links on both sides would put `](uri) [` inside the text: its words stay
+/// plain text in both paragraphs. `paragraphs` holds [`linked_words`] per block, in order
+/// (empty for a block without links or that is no paragraph).
+pub(crate) fn unlink_split_links(paragraphs: &mut [Vec<(Rc<str>, Option<Rc<str>>)>]) {
+    for i in 1..paragraphs.len() {
+        let (before, after) = paragraphs.split_at_mut(i);
+        let (prev, next) = (&mut before[i - 1], &mut after[0]);
+        let (Some((_, Some(a))), Some((_, Some(b)))) = (prev.last(), next.first()) else { continue };
+        if a != b {
+            continue;
+        }
+        let uri = a.clone();
+        for (_, l) in prev.iter_mut().chain(next.iter_mut()) {
+            if l.as_deref() == Some(&*uri) {
+                *l = None;
+            }
+        }
+    }
+}
+
 /// `text` (a paragraph as written) with Markdown links over the runs of linked `words`. The
 /// words are found in the text in order; when one is not found (the text was rewritten past
 /// recognition), the text is returned unchanged.

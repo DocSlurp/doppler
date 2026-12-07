@@ -53,6 +53,7 @@ fn main() -> ExitCode {
             "--html" => opts.tables = TableFormat::Html,
             "--math" => opts.math = true,
             "--markers" => opts.markers = true,
+            "--table-markers" => opts.table_markers = true,
             "--spill-pages" => match args.next().and_then(|n| n.parse::<usize>().ok()) {
                 Some(n) => spill_pages = n,
                 None => {

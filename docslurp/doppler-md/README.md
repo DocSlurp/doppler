@@ -709,6 +709,31 @@ five off and without `--markers` the output is byte-identical to 0.1.2):
   times the rows' median pitch, or where an indented line follows an end of sentence. Key/value tables, numbered and bulleted lists and tables of short
   cells are unaffected.
 
+**Borderless financial tables** (three parameters, on by default; `--params '{"name":0}'` turns
+one off):
+
+- `table_header_block` (with `table_titles`): up to five lines stacked right above a borderless
+  table (within `header_block_gap` font sizes, 2.5) whose word groups sit over its columns
+  (`December 31,` over two amount columns, `2025   2024` one over each, `(in millions)`) are its
+  multi-level header: a `<thead>` with `colspan` under `--html`, the compound row in a pipe table.
+  Each line must reach past the label column, hold labels only (no amount: no currency sign, no
+  number with a decimal point or a thousands separator, none of five digits) and end in neither
+  `.` nor `:`. Lines read as paragraphs of their own (often a layout region over the value
+  columns) are taken from the table upwards.
+  Ruled tables too (`header_block_ruled`), when their rules gave no header or cell spans of their own.
+- `currency_gutters`: a `$`, `€`, `£` or `¥` set flush left in its cell, a gutter before its
+  right-aligned amount, narrows the gutters between amount columns until header words cross
+  them. The gutters are also searched without the signs, each sign then going to the column
+  after it. Whatever the columns, a column holding nothing but signs is folded into the amounts
+  after it (`$591`).
+- `sparse_vertical_rules`: a ruled table whose few inner vertical rules (a border down one
+  column) give fewer columns than its gutters takes the gutters' columns, when no rule runs
+  through one of them.
+
+**Table markers only** (`--table-markers`, `Options::table_markers`): the table markers and
+report entries below, without image, figure or continuation markers, for a caller that routes
+tables on their confidence.
+
 **Table method and confidence** (`--markers`). Each table written gets
 `<!-- doppler:table method=M confidence=C -->` before it (before its `table-continued`
 marker, if any, which stays right above the table), and the report's `tables` lists it:

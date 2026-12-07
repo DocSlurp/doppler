@@ -127,6 +127,18 @@ params! {
     title_max_words: num = 8.0,
     /// max gap between title and table / title font size
     title_gap: num = 1.6,
+    /// up to five lines of column labels stacked over a borderless table become its
+    /// multi-level header (with `table_titles`)
+    table_header_block: flag = true,
+    /// borderless tables: also look for the column gutters with currency signs left out
+    currency_gutters: flag = true,
+    /// ruled tables: columns from the gutters when they show more than the few inner vertical
+    /// rules and no rule crosses one
+    sparse_vertical_rules: flag = true,
+    /// max gap between a header block and its table / the block's font size
+    header_block_gap: num = 2.5,
+    /// header blocks over ruled tables too (those whose rules gave no header or cell spans)
+    header_block_ruled: flag = true,
     /// vertical gap / median line pitch that starts a paragraph
     para_gap: num = 1.45,
     /// line ending before this share of block width ends a paragraph
