@@ -1251,8 +1251,8 @@ fn reserve_furniture(
                 return Err("is the file of --page-facts-fd".into());
             }
         }
-        // the batch manifest as read, and this process's own stdout (a batch's result lines)
-        // and stdin, when they are files
+        // the batch manifest as read, and this process's own stdout (a batch's result lines),
+        // stdin and stderr (the report and diagnostics), when they are files
         if batch::MANIFEST.get().is_some_and(|(_, m)| *m == existing) {
             return Err("is the batch manifest".into());
         }
@@ -1262,6 +1262,7 @@ fn reserve_furniture(
         for (what, st) in [
             ("standard output", rustix::fs::fstat(rustix::stdio::stdout()).ok().and_then(regular)),
             ("standard input", rustix::fs::fstat(rustix::stdio::stdin()).ok().and_then(regular)),
+            ("standard error", rustix::fs::fstat(rustix::stdio::stderr()).ok().and_then(regular)),
         ] {
             if st.is_some_and(|st| dev_ino(&st) == existing) {
                 return Err(format!("is {what}"));

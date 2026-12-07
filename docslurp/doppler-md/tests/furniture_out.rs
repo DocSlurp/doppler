@@ -575,6 +575,19 @@ fn other_outputs_stdout_and_links_are_refused() {
     assert!(String::from_utf8_lossy(&r.stderr).contains("standard output"));
     assert_eq!(std::fs::read(&out).unwrap(), b"");
     std::fs::remove_file(&out).unwrap();
+    // stderr redirected to FILE: refused, and the refusal itself is what lands there
+    let r = Command::new(PDFTOMARKDOWN)
+        .args(["--report", "--furniture-out", out.to_str().unwrap()])
+        .arg(&input)
+        .env("PDFTOTEXT", &exe)
+        .stdin(Stdio::null())
+        .stderr(std::fs::File::create(&out).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2));
+    let logged = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).to_string();
+    assert!(logged.contains("standard error") && !logged.contains("doppler-furniture"), "{logged}");
+    std::fs::remove_file(&out).unwrap();
     // the page facts file, spelled differently
     let facts = dir.path("facts.jsonl");
     let alias = format!("{}/./facts.jsonl", dir.0.display());
