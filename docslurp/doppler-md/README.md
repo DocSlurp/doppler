@@ -112,8 +112,8 @@ of arguments taken as they are; `"id"` (any JSON value) is echoed in the result.
 a single run is accepted except `--batch`, `--page-facts-fd` and `--help`, and the input must be
 a file (not `-`). Options that name one file's own output (`--images-dir`, `--images-plan-out`,
 `--page-facts`, `--furniture-out`) go on its line, not the command line:
-`{"input": "a.pdf", "output": "a.md", "furniture_out": "a.furniture.jsonl"}` (a
-`furniture_out` that is the line's `output` is invalid).
+`{"input": "a.pdf", "output": "a.md", "furniture_out": "a.furniture.jsonl"}` (one that is the
+line's `output`, however given, fails that file with exit code 2).
 
 pdftotext runs as a worker (`pdftotext -worker 0`, a fork server: `utils/TextWorker.cc`). It
 starts and initialises once; each file is a fresh pdftotext process forked from that state, which
@@ -589,10 +589,19 @@ writes the removed lines to FILE for a caller that wants them as context, as JSO
 - **Encoding:** ASCII only, as the page facts: printable ASCII except `"`, `\`, `<`, `>` and `&`
   as itself, every other character as `\uXXXX` (lower-case hex, a surrogate pair above U+FFFF).
   The text is the document's and untrusted.
-- **Writing:** to a temporary file beside FILE (`.NAME.PID.furniture.part`), renamed over FILE
-  once the Markdown is complete; a failed conversion leaves no file (an existing one is
-  untouched). FILE may not be the input. A FILE that cannot be written keeps the Markdown: exit
-  status 6. Not with `--estimate-body` or `--images-plan` (exit status 2).
+- **Writing:** FILE's folder is opened before anything runs, one path component at a time
+  without following a symbolic link (as for `--page-facts`), and that descriptor is held to
+  the end: the lines are staged in it once the Markdown is complete, in a new private
+  temporary file (`.NAME.PID.furniture.part`, `O_EXCL | O_NOFOLLOW`, mode 0600, synced), and
+  renamed over FILE in the same folder only when the run's status is known: exit status 0, 5
+  or 6 (a batch: once its Markdown is renamed into place). A failed conversion leaves no file
+  and an existing FILE untouched; only a temporary file this run created is ever removed. FILE
+  must be absent or a regular file (not a symbolic link or a folder), and may not be the input,
+  standard output when it is a file, the batch line's `output`, `--page-facts`,
+  `--images-plan-out` or `--images-dir`, compared by folder and name however spelled
+  (`sub/../a.md`) and, for an existing FILE, by device and inode (exit status 2). A FILE that
+  cannot be written keeps the Markdown: exit status 6. Not with `--estimate-body` or
+  `--images-plan` (exit status 2).
 - **Unchanged:** the Markdown, the `--report` line and the exit status are the same bytes with
   and without it. The library API is `Converter::collect_furniture` and `Report::furniture`
   (`furniture_lines::FurnitureLines::to_jsonl`).
