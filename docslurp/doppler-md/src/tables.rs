@@ -1280,6 +1280,19 @@ pub(crate) fn prose_columns(grid: &Grid) -> bool {
         && (hyphen * 6 >= cells || (open * 10 >= cells * 7 && lower * 10 >= cells * 3))
 }
 
+/// Whether every column is wide enough to hold running text: at least [`MIN_PROSE_COLUMN`]
+/// times the rows' median font size. A gutter found between the words of full-width lines
+/// (a display equation's pieces, justified spaces lining up) bounds a column a few points
+/// wide; reading such "columns" one after the other interleaves the lines of one paragraph.
+fn wide_columns(cols: &[(f64, f64)], run: &[Row]) -> bool {
+    let size = pmax(median(run.iter().map(|r| r.size).collect()), 1.0);
+    cols.iter().all(|&(x0, x1)| x1 - x0 >= MIN_PROSE_COLUMN * size)
+}
+
+/// The narrowest column of running text, in font sizes (a newspaper column holds about 25
+/// characters, some 12 font sizes).
+const MIN_PROSE_COLUMN: f64 = 6.0;
+
 /// The text of a run of rows read as columns of running text ([`prose_columns`]): each column
 /// top to bottom, its lines joined as a paragraph's are (a word broken by a hyphen made
 /// whole). A column's paragraph ends at a row where the column is empty, after a gap between
@@ -1726,6 +1739,7 @@ fn find_tables_pass(
                     rejected.push(run.iter().flat_map(|r| r.ids.iter().copied()).collect());
                 } else if p.prose_column_guard
                     && !leaders
+                    && wide_columns(&grid.cols, run)
                     && prose_columns(&grid.rows)
                     && !numbered_list(&grid.rows, p)
                     && !not_table_content(&grid.rows)
