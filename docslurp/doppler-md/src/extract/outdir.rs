@@ -596,7 +596,8 @@ mod tests {
     #[test]
     fn page_folders_are_private_and_removed() {
         use std::os::unix::fs::PermissionsExt;
-        let base = std::env::temp_dir().join(format!("doppler-outdir-sub-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().canonicalize().unwrap().join(format!("doppler-outdir-sub-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let dir = base.join("out");
@@ -630,7 +631,8 @@ mod tests {
 
     #[test]
     fn new_file_is_confined_and_never_replaces() {
-        let base = std::env::temp_dir().join(format!("doppler-outdir-test-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().canonicalize().unwrap().join(format!("doppler-outdir-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("real")).unwrap();
         std::fs::create_dir_all(base.join("outside")).unwrap();
@@ -669,7 +671,8 @@ mod tests {
 
     #[test]
     fn replace_file_is_confined_and_replaces_only_a_regular_file() {
-        let base = std::env::temp_dir().join(format!("doppler-replace-test-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().canonicalize().unwrap().join(format!("doppler-replace-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("real/sub")).unwrap();
         std::fs::create_dir_all(base.join("outside")).unwrap();
@@ -705,7 +708,8 @@ mod tests {
 
     #[test]
     fn a_taken_staging_name_is_never_removed() {
-        let base = std::env::temp_dir().join(format!("doppler-replace-taken-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().canonicalize().unwrap().join(format!("doppler-replace-taken-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let mut f = ReplaceFile::reserve(&base.join("f.jsonl")).unwrap();

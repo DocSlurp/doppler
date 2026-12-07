@@ -34,7 +34,7 @@ Releases are on <https://github.com/DocSlurp/doppler/releases>. A release `vX.Y.
 | File | What it is |
 | --- | --- |
 | `doppler-X.Y.Z-linux-x86_64.tar.gz`, `doppler-X.Y.Z-linux-aarch64.tar.gz` | the utilities for Linux |
-| `doppler-X.Y.Z-macos-arm64.tar.gz` | the utilities for macOS on Apple silicon |
+| `doppler-X.Y.Z-macos-arm64.tar.gz` | the utilities for macOS on Apple silicon, when the build and smoke test run |
 | `doppler-X.Y.Z-src.tar.gz` | the source those binaries were built from |
 | `doppler-X.Y.Z-third-party-src.tar.gz` | the sources of the libraries linked into the Linux binaries |
 | `SHA256SUMS` | checksums of all of the above |

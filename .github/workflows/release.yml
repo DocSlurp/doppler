@@ -33,6 +33,10 @@ on:
         description: "Build and test only; publish nothing"
         type: boolean
         default: true
+      skip_macos:
+        description: "Omit the Apple silicon archive when a Mac runner is unavailable"
+        type: boolean
+        default: false
 
 concurrency:
   group: release-${{ github.ref }}
@@ -186,6 +190,7 @@ jobs:
 
   macos:
     name: build macos-arm64
+    if: ${{ !inputs.skip_macos }}
     needs: plan
     # macOS 26: the source uses floating-point std::from_chars, which Apple's libc++ provides from macOS 26 on
     runs-on: macos-26
@@ -368,6 +373,13 @@ jobs:
   assemble:
     name: release files and checksums
     needs: [plan, source, linux, macos, smoke-linux, smoke-macos, image-test, crate-check]
+    # Hosted Mac capacity cancellations can omit this platform. Actual failures block packaging.
+    if: >-
+      ${{ always() && needs.plan.result == 'success' && needs.source.result == 'success'
+      && needs.linux.result == 'success' && needs.smoke-linux.result == 'success'
+      && needs.image-test.result == 'success' && needs.crate-check.result == 'success'
+      && ((needs.macos.result == 'success' && (needs.smoke-macos.result == 'success' || needs.smoke-macos.result == 'cancelled'))
+      || ((needs.macos.result == 'cancelled' || (inputs.skip_macos && needs.macos.result == 'skipped')) && needs.smoke-macos.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -379,6 +391,7 @@ jobs:
           merge-multiple: true
       - name: SHA256SUMS
         env:
+          MACOS_SMOKE: ${{ needs.smoke-macos.result }}
           VERSION: ${{ needs.plan.outputs.version }}
           SHA7: ${{ needs.plan.outputs.sha7 }}
         run: |
@@ -386,9 +399,15 @@ jobs:
           mkdir pin
           mv "dist/doppler-$SHA7-src.tar.gz" pin/
           cd dist
-          for name in src third-party-src linux-x86_64 linux-aarch64 macos-arm64; do
+          for name in src third-party-src linux-x86_64 linux-aarch64; do
             test -s "doppler-$VERSION-$name.tar.gz"
           done
+          if [[ "$MACOS_SMOKE" == success ]]; then
+            test -s "doppler-$VERSION-macos-arm64.tar.gz"
+          else
+            rm -f "doppler-$VERSION-macos-arm64.tar.gz"
+            echo "::notice::Omitting the macOS archive because its runner was unavailable or skipped"
+          fi
           sha256sum doppler-* > SHA256SUMS
           cat SHA256SUMS
           {
@@ -453,7 +472,7 @@ jobs:
           | --- | --- |
           | \`doppler-$VERSION-linux-x86_64.tar.gz\` | Linux x86-64, glibc 2.28 or newer |
           | \`doppler-$VERSION-linux-aarch64.tar.gz\` | Linux arm64, glibc 2.28 or newer |
-          | \`doppler-$VERSION-macos-arm64.tar.gz\` | macOS 26 or newer, Apple silicon |
+          | \`doppler-$VERSION-macos-arm64.tar.gz\` (when available) | macOS 26 or newer, Apple silicon |
           | \`doppler-$VERSION-src.tar.gz\` | the source of these binaries (GPL-2.0-or-later) |
           | \`doppler-$VERSION-third-party-src.tar.gz\` | sources of the libraries linked into the Linux binaries |
 
