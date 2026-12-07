@@ -667,9 +667,10 @@ fn jsonl_layout_keeps_source_page_order_and_geometry() {
     std::fs::create_dir_all(&dir.0).unwrap();
     let pdf = dir.0.join("parts.pdf");
     std::fs::write(&pdf, tiny_pdf()).unwrap();
-    let output = run(&exe, &["--jsonl-layout", pdf.to_str().unwrap()]);
+    let output = run(&exe, &["--jsonl-layout", "--math", pdf.to_str().unwrap()]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let rows = json_records(&output.stdout);
+    assert_eq!(rows[0]["params"]["display_math_paragraphs"], true);
     let blocks: Vec<_> = rows.iter().filter(|r| r["type"] == "layout").collect();
     assert!(blocks.iter().any(|r| r["data"]["kind"] == "paragraph"));
     assert!(blocks.iter().any(|r| r["data"]["kind"] == "table"));
@@ -756,4 +757,34 @@ fn jsonl_refuses_incompatible_output_modes_before_conversion() {
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains("--jsonl"));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn jsonl_rejects_a_facts_descriptor_duplicating_stdout() {
+    let dir = Scratch(std::env::temp_dir().join(format!("jsonl-facts-fd-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let file = dir.0.join("out");
+    for stdout in [Stdio::piped(), Stdio::from(std::fs::File::create(&file).unwrap())] {
+        let result = Command::new("sh")
+            .args(["-c", "exec \"$1\" --jsonl --page-facts-fd 3 input.pdf 3>&1", "sh", PDFTOMARKDOWN])
+            .stdout(stdout)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty() && std::fs::metadata(&file).unwrap().len() == 0);
+        assert!(String::from_utf8_lossy(&result.stderr).contains("must be separate"));
+    }
+
+    let Some(exe) = pdftotext() else { return };
+    std::fs::write(dir.0.join("input.pdf"), tiny_pdf()).unwrap();
+    let result = Command::new("sh")
+        .args(["-c", "exec \"$1\" --jsonl --page-facts-fd 3 input.pdf 3>facts", "sh", PDFTOMARKDOWN])
+        .env("PDFTOTEXT", exe)
+        .current_dir(&dir.0)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(json_records(&result.stdout).last().unwrap()["pages"], 1);
+    assert!(std::fs::metadata(dir.0.join("facts")).unwrap().len() > 0);
 }

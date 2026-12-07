@@ -719,6 +719,23 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     if facts_path.is_some() && facts_fd.is_some() {
         return usage_error("--page-facts and --page-facts-fd are exclusive");
     }
+    // An inherited descriptor can be a duplicate of stdout, including a pipe. Native
+    // page facts on that descriptor would silently corrupt the document record stream.
+    if jsonl && let Some(fd) = facts_fd {
+        use std::os::unix::fs::MetadataExt;
+        let identity = |n: u32| {
+            std::fs::metadata(format!("/dev/fd/{n}"))
+                .or_else(|_| std::fs::metadata(format!("/proc/self/fd/{n}")))
+                .map(|file| (file.dev(), file.ino()))
+        };
+        match (identity(fd), identity(1)) {
+            (Ok(facts), Ok(out)) if facts == out => {
+                return usage_error("--page-facts-fd must be separate from --jsonl stdout");
+            }
+            (Err(_), _) | (_, Err(_)) => return usage_error("cannot check --page-facts-fd against --jsonl stdout"),
+            _ => {}
+        }
+    }
     let want_facts = facts_path.is_some() || facts_fd.is_some();
     if !facts_opts.is_empty() && !want_facts {
         return usage_error(
@@ -878,7 +895,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     let bound = (files_settings.as_str(), previous.as_ref());
     let code = match &plan_in {
         Some(plan) => extract_from_plan(plan, &file, pages, &settings, &images, &passwords, &mut out_dir, bound),
-        None => with_jsonl(host, jsonl, pages, &params, |host, output| {
+        None => with_jsonl(host, jsonl, pages, &params, opts.math, |host, output| {
             convert(
                 &params,
                 &opts,
@@ -947,17 +964,16 @@ fn with_jsonl(
     enabled: bool,
     pages: (Option<u32>, Option<u32>),
     params: &Params,
+    math: bool,
     convert: impl FnOnce(&mut Host<'_>, Option<SharedRecords>) -> u8,
 ) -> u8 {
     if !enabled {
         return convert(host, None);
     }
     let stream = host.out.writer().and_then(|out| {
-        jsonl::Stream::new(
-            std::io::BufWriter::new(out),
-            serde_json::json!([pages.0.unwrap_or(1), pages.1]),
-            params.to_json_value(),
-        )
+        let mut effective = params.to_json_value();
+        effective["display_math_paragraphs"] = (math || params.display_math_paragraphs).into();
+        jsonl::Stream::new(std::io::BufWriter::new(out), serde_json::json!([pages.0.unwrap_or(1), pages.1]), effective)
     });
     let stream = match stream {
         Ok(stream) => stream,

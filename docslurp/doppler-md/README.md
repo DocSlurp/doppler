@@ -94,11 +94,17 @@ Only `md` records contribute Markdown bytes. Concatenate `data.text` in
 stream order, including form feeds and whitespace. Each chunk's `data.at`
 equals the number of UTF-8 bytes before it. A `page` record commits the page's
 text, including an empty page. A separator belongs to the following page's
-byte range. For example, to reconstruct a completed stream with jq:
+byte range. Stream major 1 requires version 1 of `md` and `page` for
+reconstruction. The [Python example](examples/read_jsonl.py) checks the
+header, offsets, page boundaries and successful end before the shell
+publishes the result:
 
 ```sh
-jq -j 'select(.type == "md" and .v == 1) | .data.text' output.jsonl > output.md
+python3 examples/read_jsonl.py < output.jsonl > output.md.part && mv output.md.part output.md
 ```
+
+The 64 KiB Markdown chunk limit applies to decoded text. Encoded lines can be
+larger, particularly the closing record with the full conversion report.
 
 Annotations can follow the page they describe. Read through the `end` record
 for tables, removed running furniture, image references (with image options),

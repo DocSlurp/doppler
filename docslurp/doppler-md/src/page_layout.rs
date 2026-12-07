@@ -287,12 +287,13 @@ impl PageLayout {
     ) {
         use crate::table_quality::{LineIndex, Method, TableNote, assess, fixed2};
         // how sure the layout is of each table (bounded: see `table_quality`)
-        if self.blocks.iter().any(|b| matches!(b, Block::Table(_))) {
-            let mut index = LineIndex::new(page, drop);
-            for b in &mut self.blocks {
-                if let Block::Table(t) = b {
-                    t.quality = assess(page, &mut index, &t.table, t.ruled, (t.x0, t.y0, t.x1, t.y1));
-                }
+        if !self.blocks.iter().any(|b| matches!(b, Block::Table(_))) {
+            return;
+        }
+        let mut index = LineIndex::new(page, drop);
+        for b in &mut self.blocks {
+            if let Block::Table(t) = b {
+                t.quality = assess(page, &mut index, &t.table, t.ruled, (t.x0, t.y0, t.x1, t.y1));
             }
         }
         let page = number;
