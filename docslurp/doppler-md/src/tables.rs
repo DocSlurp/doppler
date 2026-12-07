@@ -939,8 +939,45 @@ pub fn head_html(head: &[Vec<HeadCell>], rows: &Grid) -> String {
 /// (member line ids, table, bbox x0 y0 x1 y1)
 pub type RuledTable = (Vec<usize>, Table, (f64, f64, f64, f64));
 
+/// A currency sign standing alone in its cell, before an amount in the next column.
+fn sign_cell(t: &str) -> bool {
+    matches!(strip(t), "$" | "\u{20ac}" | "\u{a3}" | "\u{a5}" | "US$" | "C$" | "A$")
+}
+
+/// A column of nothing but currency signs (`$` set flush left in its cell, a gutter before the
+/// amount it belongs to) goes into the amounts of the column after it, `$591`; the column is
+/// left empty (and dropped with the other empty columns). Rows whose sign has no amount after it
+/// keep the sign.
+fn fold_sign_columns(grid: &mut Grid) {
+    let n = grid.first().map_or(0, Vec::len);
+    if grid.iter().any(|r| r.len() != n) {
+        return;
+    }
+    for k in 0..n.saturating_sub(1) {
+        let mut any = false;
+        let only_signs = grid.iter().all(|r| {
+            let t = strip(&r[k]);
+            if t.is_empty() {
+                return true;
+            }
+            any = true;
+            sign_cell(t)
+        });
+        if !any || !only_signs || grid.iter().any(|r| !r[k].is_empty() && r[k + 1].is_empty()) {
+            continue;
+        }
+        for r in grid.iter_mut() {
+            if !r[k].is_empty() {
+                let sign = std::mem::take(&mut r[k]);
+                r[k + 1] = format!("{}{}", strip(&sign), strip(&r[k + 1]));
+            }
+        }
+    }
+}
+
 /// Drop the columns no row fills, keeping the intervals of the others.
-pub(crate) fn keep_filled(grid: Grid, cols: &[(f64, f64)], header_row: bool) -> Table {
+pub(crate) fn keep_filled(mut grid: Grid, cols: &[(f64, f64)], header_row: bool) -> Table {
+    fold_sign_columns(&mut grid);
     let keep: Vec<usize> = (0..cols.len()).filter(|&i| grid.iter().any(|row| !row[i].is_empty())).collect();
     let rows = grid.into_iter().map(|row| keep.iter().map(|&i| row[i].clone()).collect()).collect();
     Table {
@@ -1488,6 +1525,60 @@ fn without_currency(run: &[Row]) -> Vec<Row> {
         .collect()
 }
 
+/// Columns from the rows' gutters, refined under a spanning header cell and split where a column
+/// holds two numbers. A `$` left in its column, a gutter before its right-aligned amount, leaves
+/// the gutters between amount columns narrower than the header words over them: when the signs
+/// give fewer columns than the rows without them, those columns win, each sign going to the
+/// column after it (`currency_gutters`).
+fn borderless_columns(rows: &[Row], p: &Params) -> Vec<(f64, f64)> {
+    let cols = split_numeric_columns(rows, under_spanning_header(rows, gutter_columns(rows, p), p), p);
+    if p.currency_gutters && rows.iter().any(has_currency) {
+        let bare = without_currency(rows);
+        let alt = split_numeric_columns(&bare, under_spanning_header(&bare, gutter_columns(&bare, p), p), p);
+        // columns of nothing but signs are not columns
+        let signs_only = cols
+            .iter()
+            .filter(|&&(a, b)| {
+                let mut words = rows.iter().flat_map(|r| r.all_words()).filter(|w| {
+                    let mid = (w.x0 + w.x1) / 2.0;
+                    a - 1.0 <= mid && mid <= b + 1.0
+                });
+                let mut any = false;
+                words.all(|w| {
+                    any = true;
+                    currency_sign(w)
+                }) && any
+            })
+            .count();
+        if alt.len() >= 2 && alt.len() + signs_only > cols.len() {
+            return with_currency_signs(rows, alt);
+        }
+    }
+    cols
+}
+
+fn currency_sign(w: &Word) -> bool {
+    matches!(&*w.text, "$" | "\u{20ac}" | "\u{a3}" | "\u{a5}")
+}
+
+fn has_currency(r: &Row) -> bool {
+    r.all_words().any(currency_sign)
+}
+
+/// Columns found without the currency signs, each widened left over the signs that stand
+/// before it (up to the column before), so a sign joins its amount's cell.
+fn with_currency_signs(run: &[Row], mut cols: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    for w in run.iter().flat_map(|r| r.all_words()).filter(|w| currency_sign(w)) {
+        let mid = (w.x0 + w.x1) / 2.0;
+        let Some(k) = cols.iter().position(|&(a, _)| a > mid) else { continue };
+        let floor = if k > 0 { cols[k - 1].1 } else { f64::NEG_INFINITY };
+        if w.x0 > floor {
+            cols[k].0 = cols[k].0.min(w.x0);
+        }
+    }
+    cols
+}
+
 /// Whether a row with amounts has words in a column after the first: columns found between the
 /// words of wrapped labels, not between amounts.
 fn words_in_amount_columns(grid: &Grid) -> bool {
@@ -1601,7 +1692,7 @@ fn find_tables_pass(
             if !budget.spend(2 * row_words(run)) {
                 return false;
             }
-            let cols = split_numeric_columns(run, under_spanning_header(run, gutter_columns(run, p), p), p);
+            let cols = borderless_columns(run, p);
             if cols.len() >= 2 && leader_gutter_crossed(run, &cols) {
                 rejected.push(run.iter().flat_map(|r| r.ids.iter().copied()).collect());
             } else if cols.len() >= 2 {
@@ -2321,6 +2412,25 @@ fn table_columns(
             merged.push(x);
         }
     }
+    if !merged.is_empty() && p.sparse_vertical_rules {
+        // a few inner rules (a border down one column) among more columns the gutters show:
+        // the gutters' columns, when no rule runs through one of them
+        let cells: Vec<usize> = rows.iter().map(|r| r.cells.len()).collect();
+        for r in rows.iter_mut() {
+            r.multi = r.cells.len() >= 2;
+        }
+        if rows.iter().filter(|r| r.multi).count() >= 2 {
+            let gutters = borderless_columns(rows, p);
+            if gutters.len() > merged.len() + 1
+                && merged.iter().all(|&x| gutters.iter().all(|&(a, b)| !(a + 1.0 < x && x < b - 1.0)))
+            {
+                return Some(Some(gutters));
+            }
+        }
+        for (r, n) in rows.iter_mut().zip(cells) {
+            r.multi = r.multi && n >= 2;
+        }
+    }
     if !merged.is_empty() {
         let mut edges = vec![x0];
         edges.extend(merged);
@@ -2334,7 +2444,7 @@ fn table_columns(
         return Some(None);
     }
     // horizontal rules only (booktabs): the gutters, refined under a spanning header cell
-    Some(Some(split_numeric_columns(rows, under_spanning_header(rows, gutter_columns(rows, p), p), p)))
+    Some(Some(borderless_columns(rows, p)))
 }
 
 struct Group {
@@ -3712,7 +3822,7 @@ pub fn ruled_tables(
                     if !budget.spend(rows.len() + row_words(&rows)) {
                         return None;
                     }
-                    split_numeric_columns(&rows, under_spanning_header(&rows, gutter_columns(&rows, p), p), p)
+                    borderless_columns(&rows, p)
                 } else {
                     cols
                 }

@@ -130,6 +130,11 @@ params! {
     /// up to five lines of column labels stacked over a borderless table become its
     /// multi-level header
     table_header_block: flag = true,
+    /// borderless tables: also look for the column gutters with currency signs left out
+    currency_gutters: flag = true,
+    /// ruled tables: columns from the gutters when they show more than the few inner vertical
+    /// rules and no rule crosses one
+    sparse_vertical_rules: flag = true,
     /// max gap between a header block and its table / the block's font size
     header_block_gap: num = 2.5,
     /// vertical gap / median line pitch that starts a paragraph
