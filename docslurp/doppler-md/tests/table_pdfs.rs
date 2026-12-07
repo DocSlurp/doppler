@@ -414,7 +414,8 @@ fn table_structure_pdfs_through_pdftotext() {
         "| No. | Region | Year | Visitors / Count | Visitors / Rate | Overnight stays / Count | Overnight stays / Rate |",
         "{md}"
     );
-    let md = convert(&exe, "data/scicols.pdf", &[]);
+    // the exponents read as superscripts: the pass is off by default (DocSlurp/doppler#107)
+    let md = convert(&exe, "data/scicols.pdf", &["--params", r#"{"scripts":true}"#]);
     assert!(table(&md).contains(&"| Delta model [38] | 24.6 | 39.92 | 2.3·10¹⁹ | 14.2·10²⁰ |"), "{md}");
     let md = convert(&exe, "data/bookhead.pdf", &[]);
     assert_eq!(table(&md).iter().filter(|l| l.starts_with("| ---")).count(), 1, "one table:\n{md}");

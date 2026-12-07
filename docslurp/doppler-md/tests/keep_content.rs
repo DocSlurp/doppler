@@ -378,8 +378,16 @@ fn end_to_end() {
     pdf.extend_from_slice(tail.as_bytes());
     let path = std::env::temp_dir().join(format!("keep-content-{}.pdf", std::process::id()));
     std::fs::write(&path, pdf).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_pdftomarkdown")).arg(&path).env("PDFTOTEXT", &exe).output().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pdftomarkdown")).args(args).arg(&path).env("PDFTOTEXT", &exe).output().unwrap()
+    };
+    // the superscript pass is off by default (DocSlurp/doppler#107): on here, and the default checked below
+    let out = run(&["--params", r#"{"scripts":true}"#]);
+    let default = run(&[]);
     let _ = std::fs::remove_file(&path);
+    assert_eq!(default.status.code(), Some(0), "{}", String::from_utf8_lossy(&default.stderr));
+    let plain = String::from_utf8_lossy(&default.stdout);
+    assert!(plain.contains("1020 FLOPs") && !plain.contains('²'), "{plain}");
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let md = String::from_utf8_lossy(&out.stdout);
     assert!(md.contains("Full name: Ada Lovelace"), "{md}");
