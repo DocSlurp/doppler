@@ -2421,7 +2421,21 @@ fn table_columns(
         }
         if rows.iter().filter(|r| r.multi).count() >= 2 {
             let gutters = borderless_columns(rows, p);
+            if !budget.spend(gutters.len() * row_words(rows)) {
+                return None;
+            }
+            // a gutter that is the space between two words of one line (`Sensor 1` in a grid
+            // cell, the words' gap under 0.35 of the font size) is no column boundary
+            let wide = gutters.windows(2).all(|g| {
+                rows.iter().filter(|r| r.multi).flat_map(|r| &r.cells).all(|l| {
+                    let size = pmax(l.size(), 1.0);
+                    l.words.windows(2).all(|w| {
+                        !(w[0].x1 <= g[0].1 + 1.0 && w[1].x0 >= g[1].0 - 1.0) || w[1].x0 - w[0].x1 >= 0.35 * size
+                    })
+                })
+            });
             if gutters.len() > merged.len() + 1
+                && wide
                 && merged.iter().all(|&x| gutters.iter().all(|&(a, b)| !(a + 1.0 < x && x < b - 1.0)))
             {
                 return Some(Some(gutters));

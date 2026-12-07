@@ -1100,8 +1100,11 @@ fn header_block(lines: &[Rc<Line>], tab: &PlacedTable, top: f64, p: &Params) -> 
                 _ => level.push((a, b, label)),
             }
         }
-        // a level labels value columns: a cell starting past the label column
-        if !level.iter().any(|c| c.0 >= 1) {
+        // a level labels value columns: a cell starting past the label column. Over a ruled
+        // table, text over the label column with value columns left bare is its title line
+        // (`Cash flow highlights  (in millions)`), not a header row
+        let bare = (1..n).any(|k| !level.iter().any(|c| c.0 <= k && k <= c.1));
+        if !level.iter().any(|c| c.0 >= 1) || tab.ruled && level[0].0 == 0 && bare {
             return None;
         }
         levels.push(level);

@@ -197,3 +197,22 @@ fn stacked_column_labels_above_a_horizontally_ruled_table_are_its_header() {
     let md = convert(&xhtml, &p, html());
     assert!(!md.contains("<th>2031</th>"), "{md}");
 }
+
+#[test]
+fn a_title_line_above_a_ruled_table_is_not_its_header() {
+    // `Cash flow highlights` over the label column and `(in millions)` over the last amount
+    // column only, then the table between a top and a bottom rule
+    let mut body = words(72.0, 124.0, "Cash flow highlights");
+    body += &words(366.0, 124.0, "(in millions)");
+    for (i, (label, a, b)) in BODY.iter().enumerate() {
+        let y = 142.0 + 12.0 * i as f64;
+        body += &words(72.0, y, label);
+        body += &cells(y, &[(348.0 - 4.5 * a.len() as f64, a), (425.0 - 4.5 * b.len() as f64, b)]);
+    }
+    body += &rule(70.0, 430.0, 138.0, 138.5);
+    body += &rule(70.0, 430.0, 202.0, 202.5);
+    let md = convert(&page(&body), &Params::default(), html());
+    assert!(!md.contains("<th>Cash flow highlights</th>"), "{md}");
+    assert!(!md.contains("<td>Cash flow highlights</td>"), "{md}");
+    assert!(md.contains("<tr><td>Opening balance</td><td>310</td><td>285</td></tr>"), "{md}");
+}
