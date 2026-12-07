@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use doppler_md::layout::{Elem, bands, regions};
+use doppler_md::layout::{Budget, Elem, bands, regions, regions_within};
 use doppler_md::model::{Line, Word};
 use doppler_md::pyc::{self, html_unescape, median, round0, round1};
 use doppler_md::tables::{Row, build_grid, gutter_columns, segments};
@@ -195,6 +195,55 @@ fn gutter_follows_columns_and_narrows() {
     let got: Vec<Vec<usize>> =
         regions(&es2, &lines2, 10.0, &p, 0).iter().map(|r| r.iter().map(|e| e.line.unwrap()).collect()).collect();
     assert_eq!(got, vec![vec![0, 2], vec![1, 3], vec![4, 5, 6]]);
+}
+
+#[test]
+fn staggered_columns_read_down_each_column() {
+    // a definition list in two columns whose lines never share a band: the right column starts
+    // most of a line lower, so every band holds one line and none has a gutter of its own. A
+    // full-width heading above, and a footer with a page number far below the columns.
+    let mut lines = vec![prose_line(72.0, 560.0, 80.0)];
+    for k in 0..6 {
+        lines.push(prose_line(72.0, 250.0, 100.0 + 16.0 * k as f64));
+    }
+    for k in 0..6 {
+        lines.push(prose_line(320.0, 500.0, 108.0 + 16.0 * k as f64));
+    }
+    lines.push(prose_line(72.0, 240.0, 700.0));
+    lines.push(prose_line(530.0, 550.0, 700.0));
+    let es: Vec<Elem> = lines.iter().enumerate().map(|(i, l)| elem(l.x0, l.x1, l.y0, l.y1, i)).collect();
+    let ids = |p: &Params| -> Vec<Vec<usize>> {
+        regions(&es, &lines, 10.0, p, 0).iter().map(|r| r.iter().map(|e| e.line.unwrap()).collect()).collect()
+    };
+    let p = Params::default();
+    assert_eq!(ids(&p), vec![vec![0], vec![1, 2, 3, 4, 5, 6], vec![7, 8, 9, 10, 11, 12], vec![13, 14]]);
+    // with the search off the lines interleave by height, as before
+    let mut off = Params::default();
+    off.column_stagger_window = 0.0;
+    let flat: Vec<usize> = ids(&off).into_iter().flatten().collect();
+    assert_eq!(&flat[1..5], &[1, 7, 2, 8]);
+    // two lines a side are too few to call columns (a letter's address beside its date)
+    let few: Vec<Elem> = [0usize, 1, 2, 7, 8].iter().map(|&i| es[i]).collect();
+    let got: Vec<Vec<usize>> =
+        regions(&few, &lines, 10.0, &p, 0).iter().map(|r| r.iter().map(|e| e.line.unwrap()).collect()).collect();
+    assert_eq!(got, vec![vec![0, 1, 7, 2, 8]]);
+    // staggered lines that run into rows across the gutter are a table's header (a label
+    // column beside column heads): no split
+    let mut rows = es[..13].to_vec();
+    let mut row_lines = lines[..13].to_vec();
+    for k in 0..3 {
+        let y = 210.0 + 16.0 * k as f64;
+        for (x0, x1) in [(72.0, 250.0), (320.0, 500.0)] {
+            let l = prose_line(x0, x1, y);
+            rows.push(elem(l.x0, l.x1, l.y0, l.y1, row_lines.len()));
+            row_lines.push(l);
+        }
+    }
+    let got = regions(&rows, &row_lines, 10.0, &p, 0);
+    assert!(
+        got.iter().all(|r| !(r.len() == 6 && r.iter().all(|e| e.line.unwrap() >= 1 && e.line.unwrap() <= 6))),
+        "{got:?}"
+    );
 }
 
 #[test]
@@ -392,4 +441,64 @@ fn py_lower_matches_python() {
     for (s, want) in cases {
         assert_eq!(doppler_md::pyc::py_lower(s), want, "{s:?}");
     }
+}
+
+/// Line ids of each region `regions_within` reads, with the work it charged.
+fn staggered_regions(lines: &[Rc<Line>], p: &Params) -> (Vec<Vec<usize>>, u64) {
+    let es: Vec<Elem> = lines.iter().enumerate().map(|(i, l)| elem(l.x0, l.x1, l.y0, l.y1, i)).collect();
+    let mut budget = Budget::new(1e7);
+    let got = regions_within(&es, lines, 10.0, p, 0, &mut budget).expect("within budget");
+    (got.iter().map(|r| r.iter().map(|e| e.line.unwrap()).collect()).collect(), budget.used)
+}
+
+#[test]
+fn alternating_rows_that_never_overlap_stay_in_order() {
+    let mut off = Params::default();
+    off.column_stagger_window = 0.0;
+    let same_as_off = |lines: &[Rc<Line>]| {
+        assert_eq!(staggered_regions(lines, &Params::default()).0, staggered_regions(lines, &off).0);
+    };
+    // a form: each label, then its value a line lower on the right
+    let mut form = Vec::new();
+    for k in 0..8 {
+        let y = 100.0 + 24.0 * k as f64;
+        form.push(prose_line(72.0, 180.0, y));
+        form.push(prose_line(300.0, 450.0, y + 12.0));
+    }
+    same_as_off(&form);
+    // a chat: messages alternating sides
+    let chat: Vec<Rc<Line>> = (0..14)
+        .map(|k| {
+            let x = if k % 2 == 0 { (72.0, 250.0) } else { (330.0, 520.0) };
+            prose_line(x.0, x.1, 100.0 + 20.0 * k as f64)
+        })
+        .collect();
+    same_as_off(&chat);
+    // a timeline: a year on the left, its two-line event starting a line lower on the right
+    let mut timeline = Vec::new();
+    for k in 0..8 {
+        let y = 100.0 + 40.0 * k as f64;
+        timeline.push(prose_line(72.0, 130.0, y));
+        timeline.push(prose_line(300.0, 500.0, y + 14.0));
+        timeline.push(prose_line(300.0, 500.0, y + 27.0));
+    }
+    same_as_off(&timeline);
+}
+
+#[test]
+fn a_rejected_staggered_run_is_walked_once() {
+    // thousands of short lines alternating sides: no columns, and the search must not restart at
+    // every band of the run (quadratic work)
+    let lines: Vec<Rc<Line>> = (0..3000)
+        .map(|k| {
+            let x = if k % 2 == 0 { (72.0, 200.0) } else { (300.0, 500.0) };
+            prose_line(x.0, x.1, 100.0 + 12.0 * k as f64)
+        })
+        .collect();
+    let mut off = Params::default();
+    off.column_stagger_window = 0.0;
+    let (on_regions, on_work) = staggered_regions(&lines, &Params::default());
+    let (off_regions, off_work) = staggered_regions(&lines, &off);
+    assert_eq!(on_regions, off_regions);
+    assert!(on_work < 4 * off_work + 100_000, "on {on_work} off {off_work}");
 }
