@@ -1059,7 +1059,8 @@ rendered by `pdfregions` (`$PDFREGIONS`, else beside the executable, else on `PA
 `docslurp/extraction/PROTOCOL.md`). The Markdown is byte-identical to `--markers` without it and
 is written first; then stdout is closed (pointed at `/dev/null`) and the folder is filled.
 **EOF on stdout means the Markdown is complete and its links final**; the report (stderr) and
-the exit status come after extraction. `--images-plan-out` / `--images-plan` (below) remain the
+the exit status come after extraction. In `--jsonl` mode stdout stays open through extraction
+so image records can identify the files that were written. `--images-plan-out` / `--images-plan` (below) remain the
 two-process alternative.
 
 **Modes.** DIR and its page folders are created 0700 and files 0600, whatever the umask:

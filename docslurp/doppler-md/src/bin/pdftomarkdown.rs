@@ -12,8 +12,8 @@
 //! `pdftotext -bbox-layout -wordmeta -rules -annots` into `doppler-md`.
 //!
 //! `--images-dir DIR` also writes the marked pictures and figures (rendered by `pdfregions`)
-//! to DIR where the Markdown's links point; stdout is closed once the Markdown is complete,
-//! before extraction. Exit status 5 when the Markdown was written and the images only in part
+//! to DIR where the Markdown's links point. Plain Markdown stdout closes before extraction.
+//! With `--jsonl`, image records and the closing record follow extraction. Exit status 5 when the Markdown was written and the images only in part
 //! (DIR and its manifest kept), 6 when extraction failed (DIR removed).
 //!
 //! pdftotext is `$PDFTOTEXT` if set, else the `pdftotext` next to this executable; never one from
@@ -189,7 +189,7 @@ DIR/page-0012/figure-001.svg, and DIR/manifest.jsonl, written last, listing ever
 file (JSON Lines, doppler-images/3: a header line, one line per image, one per batch, and an
 end line with the line counts and the SHA-256 of the lines before it; a file without a valid
 end line is incomplete); DIR and its page folders are created 0700 and files 0600 whatever the umask; stdout is
-closed once the Markdown is complete, before extraction):
+closed once plain Markdown is complete, or after the end record with --jsonl):
   --images-dir DIR            write the marked pictures and figures to DIR, which must not exist
   --images-min-side N[px|pt]  no file under this smallest side (24px: pixels at the dpi)
   --raster-quality N          lossy WebP quality (90)
@@ -932,10 +932,7 @@ struct SharedRecords(std::rc::Rc<std::cell::RefCell<RecordOutput>>);
 impl cli::PageSink for SharedRecords {
     fn page(&mut self, page: usize, separated: bool, markdown: &str) -> std::io::Result<()> {
         let mut records = self.0.borrow_mut();
-        if separated {
-            records.stream.markdown(page, "\x0c")?;
-        }
-        records.stream.markdown(page, markdown)?;
+        records.stream.markdown(page, separated, markdown)?;
         records.stream.page(page)
     }
 

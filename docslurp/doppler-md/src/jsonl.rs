@@ -56,19 +56,22 @@ impl<W: Write> Stream<W> {
         Ok(())
     }
 
-    pub fn markdown(&mut self, page: usize, mut text: &str) -> io::Result<()> {
-        while !text.is_empty() {
-            let mut size = CHUNK_BYTES.min(text.len());
+    pub fn markdown(&mut self, page: usize, separated: bool, mut text: &str) -> io::Result<()> {
+        let mut prefix = if separated { "\x0c" } else { "" };
+        while !text.is_empty() || !prefix.is_empty() {
+            let mut size = (CHUNK_BYTES - prefix.len()).min(text.len());
             while !text.is_char_boundary(size) {
                 size -= 1;
             }
             let (chunk, rest) = text.split_at(size);
-            let end = self.bytes + size as u64;
-            self.annotation(
-                "md",
-                json!({"pages":[page], "md":[self.bytes,end]}),
-                json!({"at":self.bytes,"text":chunk}),
-            )?;
+            let mut content = String::with_capacity(prefix.len() + size);
+            content.push_str(prefix);
+            content.push_str(chunk);
+            prefix = "";
+            let end = self.bytes + content.len() as u64;
+            let mut data = json!({"at":self.bytes});
+            data["text"] = Value::String(content);
+            self.annotation("md", json!({"pages":[page], "md":[self.bytes,end]}), data)?;
             self.bytes = end;
             text = rest;
         }
@@ -238,9 +241,9 @@ mod tests {
         let mut output = Vec::new();
         let mut stream = Stream::new(&mut output, json!([3, 4]), json!({})).unwrap();
         let first = format!("{}🦊\n\"\\", "x".repeat(CHUNK_BYTES - 1));
-        stream.markdown(3, &first).unwrap();
+        stream.markdown(3, false, &first).unwrap();
         stream.page(3).unwrap();
-        stream.markdown(4, "\x0c").unwrap();
+        stream.markdown(4, true, "").unwrap();
         stream.page(4).unwrap();
         stream.end("ok", 0, json!({})).unwrap();
         let rows: Vec<Value> =
