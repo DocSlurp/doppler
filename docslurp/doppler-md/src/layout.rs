@@ -341,7 +341,11 @@ pub fn regions_within<T: Clone>(
     // bands up to here belong to a table whose rows wrap (`wrapped_table_like`)
     let mut held = 0usize;
     let mut i = 0;
-    let window = p.column_stagger_window.max(0.0) as usize;
+    // NaN and negative windows turn the search off; a huge one is clamped (no overflow below)
+    let window = p.column_stagger_window.clamp(0.0, 1e6) as usize;
+    // bands up to here were followed by a staggered search that found no columns: no new
+    // search starts inside them (each rejected run is walked once, not once per band)
+    let mut stagger_until = 0usize;
     while i < bs.len() {
         let mut split = None;
         let mut gs = band_gutters[i].clone();
@@ -351,11 +355,12 @@ pub fn regions_within<T: Clone>(
         // one and the two sit side by side (a gutter apart), so ordinary pages pay nothing for it.
         let staggered = gs.is_empty()
             && window >= 2
+            && i >= stagger_until
             && i + 1 < bs.len()
             && band_gutters[i + 1].is_empty()
             && side_by_side(&bs[i], &bs[i + 1], p.column_gutter * body);
         if staggered {
-            let run: Vec<Elem<T>> = bs[i..(i + window).min(bs.len())].iter().flatten().cloned().collect();
+            let run: Vec<Elem<T>> = bs[i..i.saturating_add(window).min(bs.len())].iter().flatten().cloned().collect();
             if !budget.spend(run.len()) {
                 return None;
             }
@@ -370,17 +375,24 @@ pub fn regions_within<T: Clone>(
             // the run ran into a band with text on both sides (rows across the gutter)
             let (mut lefts, mut rights) = (0usize, 0usize);
             let mut into_rows = false;
+            // side switches between consecutive bands, and those whose lines overlap in height:
+            // columns on their own line grids overlap at most switches, while rows alternating
+            // sides (a form's label then value, a chat, a timeline) sit apart
+            let (mut switches, mut overlapping) = (0usize, 0usize);
+            let mut last_left = None;
             while j < bs.len() {
                 let band = &bs[j];
                 if !budget.spend(band.len()) {
                     return None;
                 }
+                let mut overlaps = false;
                 if staggered && j > i {
                     let top = band.iter().map(|e| e.y0).fold(f64::INFINITY, pmin);
                     let bottom = bs[j - 1].iter().map(|e| e.y1).fold(f64::NEG_INFINITY, pmax);
                     if top - bottom > p.column_stagger_gap * body {
                         break;
                     }
+                    overlaps = top < bottom;
                 }
                 let (mut na, mut nb) = (a, b);
                 for e in band {
@@ -409,6 +421,14 @@ pub fn regions_within<T: Clone>(
                     }
                     lefts += (left > 0) as usize;
                     rights += (right > 0) as usize;
+                    if left > 0 || right > 0 {
+                        let side = left > 0;
+                        if last_left.is_some_and(|l| l != side) {
+                            switches += 1;
+                            overlapping += overlaps as usize;
+                        }
+                        last_left = Some(side);
+                    }
                 }
                 a = na;
                 b = nb;
@@ -417,11 +437,15 @@ pub fn regions_within<T: Clone>(
             }
             // the members are bands i..j; nothing below depends on them unless enough bands
             // carry a gutter (each band start used to copy every member, O(n^2) on tall pages)
+            if staggered {
+                stagger_until = stagger_until.max(j);
+            }
             let enough = if staggered {
                 !into_rows
                     && p.column_stagger_min_bands > 0.0
                     && lefts as f64 >= p.column_stagger_min_bands
                     && rights as f64 >= p.column_stagger_min_bands
+                    && overlapping as f64 >= p.column_stagger_overlap * switches as f64
             } else {
                 multi as f64 >= p.column_min_bands
             };

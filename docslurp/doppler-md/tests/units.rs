@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use doppler_md::layout::{Elem, bands, regions};
+use doppler_md::layout::{Budget, Elem, bands, regions, regions_within};
 use doppler_md::model::{Line, Word};
 use doppler_md::pyc::{self, html_unescape, median, round0, round1};
 use doppler_md::tables::{Row, build_grid, gutter_columns, segments};
@@ -441,4 +441,64 @@ fn py_lower_matches_python() {
     for (s, want) in cases {
         assert_eq!(doppler_md::pyc::py_lower(s), want, "{s:?}");
     }
+}
+
+/// Line ids of each region `regions_within` reads, with the work it charged.
+fn staggered_regions(lines: &[Rc<Line>], p: &Params) -> (Vec<Vec<usize>>, u64) {
+    let es: Vec<Elem> = lines.iter().enumerate().map(|(i, l)| elem(l.x0, l.x1, l.y0, l.y1, i)).collect();
+    let mut budget = Budget::new(1e7);
+    let got = regions_within(&es, lines, 10.0, p, 0, &mut budget).expect("within budget");
+    (got.iter().map(|r| r.iter().map(|e| e.line.unwrap()).collect()).collect(), budget.used)
+}
+
+#[test]
+fn alternating_rows_that_never_overlap_stay_in_order() {
+    let mut off = Params::default();
+    off.column_stagger_window = 0.0;
+    let same_as_off = |lines: &[Rc<Line>]| {
+        assert_eq!(staggered_regions(lines, &Params::default()).0, staggered_regions(lines, &off).0);
+    };
+    // a form: each label, then its value a line lower on the right
+    let mut form = Vec::new();
+    for k in 0..8 {
+        let y = 100.0 + 24.0 * k as f64;
+        form.push(prose_line(72.0, 180.0, y));
+        form.push(prose_line(300.0, 450.0, y + 12.0));
+    }
+    same_as_off(&form);
+    // a chat: messages alternating sides
+    let chat: Vec<Rc<Line>> = (0..14)
+        .map(|k| {
+            let x = if k % 2 == 0 { (72.0, 250.0) } else { (330.0, 520.0) };
+            prose_line(x.0, x.1, 100.0 + 20.0 * k as f64)
+        })
+        .collect();
+    same_as_off(&chat);
+    // a timeline: a year on the left, its two-line event starting a line lower on the right
+    let mut timeline = Vec::new();
+    for k in 0..8 {
+        let y = 100.0 + 40.0 * k as f64;
+        timeline.push(prose_line(72.0, 130.0, y));
+        timeline.push(prose_line(300.0, 500.0, y + 14.0));
+        timeline.push(prose_line(300.0, 500.0, y + 27.0));
+    }
+    same_as_off(&timeline);
+}
+
+#[test]
+fn a_rejected_staggered_run_is_walked_once() {
+    // thousands of short lines alternating sides: no columns, and the search must not restart at
+    // every band of the run (quadratic work)
+    let lines: Vec<Rc<Line>> = (0..3000)
+        .map(|k| {
+            let x = if k % 2 == 0 { (72.0, 200.0) } else { (300.0, 500.0) };
+            prose_line(x.0, x.1, 100.0 + 12.0 * k as f64)
+        })
+        .collect();
+    let mut off = Params::default();
+    off.column_stagger_window = 0.0;
+    let (on_regions, on_work) = staggered_regions(&lines, &Params::default());
+    let (off_regions, off_work) = staggered_regions(&lines, &off);
+    assert_eq!(on_regions, off_regions);
+    assert!(on_work < 4 * off_work + 100_000, "on {on_work} off {off_work}");
 }

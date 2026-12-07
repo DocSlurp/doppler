@@ -177,6 +177,9 @@ params! {
     /// a staggered column ends at a vertical gap wider than this many body sizes (a page footer
     /// below the columns is not their last line)
     column_stagger_gap: num = 4.0,
+    /// share of a staggered run's side switches whose lines overlap in height (columns on their
+    /// own line grids); rows alternating sides without overlapping (a form, a chat) stay in order
+    column_stagger_overlap: num = 0.66,
     /// median words per line on both sides of a table gutter
     table_cell_words: num = 4.0,
     /// share of right-side lines sharing a baseline with the left side
