@@ -23,16 +23,21 @@ use crate::{Host, convert_args, diag, worker};
 pub const SCHEMA: &str = "pdftomarkdown-batch/1";
 /// Options a batch refuses on its command line: each names one file's output (a new folder or
 /// file), or is not a batch option at all.
-const PER_FILE_ONLY: [&str; 8] = [
+const PER_FILE_ONLY: [&str; 9] = [
     "--images-dir",
     "--images-resume",
     "--images-plan",
     "--images-plan-out",
     "--page-facts",
     "--page-facts-fd",
+    "--furniture-out",
     "-h",
     "--help",
 ];
+
+/// The batch's manifest file: its path and (device, inode), from the descriptor read (no
+/// `--furniture-out` may replace it). Unset for a manifest on stdin (stdin is checked itself).
+pub static MANIFEST: std::sync::OnceLock<(PathBuf, (u64, u64))> = std::sync::OnceLock::new();
 
 /// The longest manifest line (bytes); a longer one is reported as invalid and skipped.
 const MAX_LINE: usize = 1 << 20;
@@ -65,7 +70,19 @@ pub fn main(args: &[OsString]) -> Option<u8> {
         Box::new(std::io::stdin().lock())
     } else {
         match std::fs::File::open(manifest) {
-            Ok(f) => Box::new(std::io::BufReader::new(f)),
+            Ok(f) => {
+                use std::os::unix::fs::MetadataExt;
+                match f.metadata() {
+                    Ok(m) => {
+                        let _ = MANIFEST.set((PathBuf::from(manifest), (m.dev(), m.ino())));
+                    }
+                    Err(e) => {
+                        diag::message(format!("pdftomarkdown: --batch {}: {e}", Path::new(manifest).display()));
+                        return Some(2);
+                    }
+                }
+                Box::new(std::io::BufReader::new(f))
+            }
             Err(e) => {
                 diag::message(format!("pdftomarkdown: --batch {}: {e}", Path::new(manifest).display()));
                 return Some(2);
@@ -119,6 +136,7 @@ fn option_takes_value(s: &str) -> bool {
             | "--spill-pages"
             | "--images-plan-out"
             | "--images-plan"
+            | "--furniture-out"
     ) || Settings::takes(s) == Some(true)
 }
 
@@ -320,7 +338,7 @@ fn convert_line(line: usize, bytes: &[u8], common: &[OsString], _exe: &Path, poo
     let (code, pages, usage, spilled) = match Pending::create(&input, &output) {
         Ok(pending) => match pending.file.try_clone() {
             Ok(file) => {
-                let mut host = Host::batch(pool, file);
+                let mut host = Host::batch(pool, file, &output);
                 // a panic in one file's conversion fails that file, not the batch (its pdftotext
                 // run is collected as the stack unwinds)
                 let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert_args(args, &mut host)));
@@ -329,11 +347,13 @@ fn convert_line(line: usize, bytes: &[u8], common: &[OsString], _exe: &Path, poo
                     101
                 });
                 let (pages, usage, spilled) = (host.pages, host.usage, host.spilled);
+                let furniture = host.take_furniture();
                 drop(host);
                 // the Markdown is complete with 0, and with 5 and 6 (images or facts in part)
+                // --furniture-out is published only after the Markdown (else it is removed)
                 let code = if matches!(code, 0 | 5 | 6) {
                     match pending.commit() {
-                        Ok(()) => code,
+                        Ok(()) => crate::publish_furniture(furniture, code),
                         Err(e) => {
                             diag::message(format!("pdftomarkdown: {}: {e}", output.display()));
                             1
