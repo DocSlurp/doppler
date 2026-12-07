@@ -172,7 +172,11 @@ fn relation(w: &Word, at: Level, p: &Params) -> Option<Option<Kind>> {
 }
 
 fn scriptable(w: &Word) -> bool {
-    w.rot == 0 && !w.text.is_empty() && w.text.chars().count() <= MAX_SCRIPT_CHARS && !w.text.contains(' ') && !has_tall_piece(w)
+    w.rot == 0
+        && !w.text.is_empty()
+        && w.text.chars().count() <= MAX_SCRIPT_CHARS
+        && !w.text.contains(' ')
+        && !has_tall_piece(w)
 }
 
 /// A piece of a tall delimiter or operator drawn from stacked glyphs: the bracket, parenthesis
@@ -205,6 +209,8 @@ fn rewrite_line(line: &Line, p: &Params) -> Option<Line> {
     let mut out: Vec<Word> = Vec::with_capacity(words.len());
     // the base word's level, and the open runs above it (each with its level)
     let mut base: Option<Level> = None;
+    // the right edge of the last word written to `out`, before any script widened it
+    let mut word_x1 = f64::NEG_INFINITY;
     let mut open: Vec<(Run, Level)> = Vec::new();
     let mut changed = false;
 
@@ -235,17 +241,22 @@ fn rewrite_line(line: &Line, p: &Params) -> Option<Line> {
                 }
             }
             out.push(w.clone());
+            word_x1 = w.x1;
             base = None;
             continue;
         }
         let Some(at) = base else {
             base = Some(Level { size: w.size, base: w.base });
             out.push(w.clone());
+            word_x1 = w.x1;
             continue;
         };
         let prev_x1 = out.last().map_or(w.x0, |l: &Word| l.x1);
         let gap = w.x0 - prev_x1;
-        let attached = scriptable(w) && gap <= p.script_gap * at.size && gap >= -0.2 * at.size;
+        // a stacked script (the 0 under the 2 of v₀²) starts inside the open run, at or after
+        // the end of the base word
+        let stacked = !open.is_empty() && w.x0 >= word_x1 - 0.2 * at.size && w.x0 < prev_x1;
+        let attached = scriptable(w) && ((gap <= p.script_gap * at.size && gap >= -0.2 * at.size) || stacked);
         // the level this word belongs to: the innermost open level it continues or is a
         // script of
         let mut placed: Option<(usize, Option<Kind>)> = None;
@@ -309,9 +320,12 @@ fn rewrite_line(line: &Line, p: &Params) -> Option<Line> {
             other => {
                 if !open.is_empty() {
                     close(&mut out, &mut open);
-                    // the space after a run: the gap at the base word's size
+                    // the space after a run: the gap at the base word's size; before a word that
+                    // starts with a letter or digit, pdftotext's own space after the script is kept
+                    // too (`10²² atoms`), but never before punctuation (`d<sub>k</sub>,`)
                     if let Some(last) = out.last_mut() {
-                        last.space = gap > 0.15 * pmax(at.size, 1.0);
+                        let word_follows = w.text.chars().next().is_some_and(char::is_alphanumeric);
+                        last.space = gap > 0.15 * pmax(at.size, 1.0) || (last.space && word_follows && gap > 0.0);
                     }
                 }
                 // back on the base level, or a new base
@@ -319,6 +333,7 @@ fn rewrite_line(line: &Line, p: &Params) -> Option<Line> {
                     base = Some(Level { size: w.size, base: w.base });
                 }
                 out.push(w.clone());
+                word_x1 = w.x1;
             }
         }
     }
@@ -610,6 +625,36 @@ mod tests {
         // a line's first word
         let t = text(vec![word("4", 0.0, 4.0, 7.0, 96.0, true), word("To", 6.0, 15.0, 10.0, 100.0, true)]);
         assert_eq!(t, "4 To");
+    }
+
+    #[test]
+    fn space_after_a_script_before_a_word_is_kept() {
+        // 10²² atoms: a narrow gap at the base size, but pdftotext saw a space
+        let t = text(vec![
+            word("10", 0.0, 10.0, 10.0, 100.0, false),
+            word("22", 10.0, 17.0, 7.0, 96.0, true),
+            word("atoms", 18.0, 40.0, 10.0, 100.0, true),
+        ]);
+        assert_eq!(t, "10²² atoms");
+    }
+
+    #[test]
+    fn stacked_scripts_both_attach() {
+        // v₀²: the subscript starts under the superscript, inside the run already open
+        let t = text(vec![
+            word("v", 0.0, 6.0, 10.0, 100.0, false),
+            word("2", 6.0, 10.0, 7.0, 96.0, false),
+            word("0", 6.0, 10.0, 7.0, 103.0, true),
+            word("sin", 13.0, 25.0, 10.0, 100.0, true),
+        ]);
+        assert_eq!(t, "v²₀ sin");
+        // a word starting back inside the base word is not stacked on it
+        let t = text(vec![
+            word("ab", 0.0, 12.0, 10.0, 100.0, false),
+            word("2", 12.0, 16.0, 7.0, 96.0, false),
+            word("c", 4.0, 8.0, 7.0, 103.0, true),
+        ]);
+        assert!(!t.contains('₀') && t.starts_with("ab²"), "{t}");
     }
 
     #[test]
