@@ -282,9 +282,16 @@ fn ruled_frame() -> String {
 
 #[test]
 fn footnote_marks_and_touching_pieces_stay_one_value() {
-    // a value, then its footnote mark (smaller, raised, abutting: a superscript), or a grouped
-    // thousand
-    for (k, expect) in ["| 2014 | 1.5¹ | 7.0 |", "| 2014 | 1 234 | 7.0 |"].into_iter().enumerate() {
+    // a value, then its footnote mark (smaller, raised, abutting: a superscript, or plain text
+    // with the superscript pass off, its default: DocSlurp/doppler#107), or a grouped thousand
+    let mut scripts = Params::default();
+    scripts.apply_json(r#"{"scripts": true}"#).unwrap();
+    let cases = [
+        ("| 2014 | 1.5¹ | 7.0 |", 0, &scripts),
+        ("| 2014 | 1.5 1 | 7.0 |", 0, &Params::default()),
+        ("| 2014 | 1 234 | 7.0 |", 1, &Params::default()),
+    ];
+    for (expect, k, params) in cases {
         let mut s = ruled_frame();
         for i in 0..9 {
             let y = 151 + 14 * i;
@@ -299,7 +306,7 @@ fn footnote_marks_and_touching_pieces_stay_one_value() {
             s += &word(264, y, "7.0");
         }
         s += "</page>";
-        let md = markdown(&s);
+        let md = to_markdown_report_with(&s, params, &Options::default()).0.join("");
         assert_eq!(md.matches(expect).count(), 9, "case {k}: {md}");
         assert!(recovered(&md), "case {k}: {md}");
     }

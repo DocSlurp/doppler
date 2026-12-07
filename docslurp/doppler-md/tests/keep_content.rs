@@ -49,6 +49,21 @@ fn convert_with(xhtml: &str, o: &Options) -> String {
     to_markdown_report_with(xhtml, &Params::default(), o).0.join("\u{c}")
 }
 
+/// The superscript pass is off by default (DocSlurp/doppler#107); these tests turn it on.
+fn scripts_on() -> Params {
+    let mut p = Params::default();
+    p.apply_json(r#"{"scripts": true}"#).unwrap();
+    p
+}
+
+fn convert_scripts(xhtml: &str) -> String {
+    convert_scripts_with(xhtml, &Options::default())
+}
+
+fn convert_scripts_with(xhtml: &str, o: &Options) -> String {
+    to_markdown_report_with(xhtml, &scripts_on(), o).0.join("\u{c}")
+}
+
 #[test]
 fn superscripts_and_subscripts() {
     let body = line(&[
@@ -65,13 +80,14 @@ fn superscripts_and_subscripts() {
         ("k", 212.0, 216.0, 7.0, 101.5, true),
         ("(n))", 216.7, 234.0, 10.0, 100.0, true),
     ]);
-    let md = convert(&page(&body, ""));
+    let md = convert_scripts(&page(&body, ""));
     assert_eq!(md, "costs 1.0 · 10²⁰ and d<sub>model</sub>, O(log<sub>k</sub>(n))");
-    // off by parameter: the old text
+    // off by default (DocSlurp/doppler#107) and by parameter: the plain text
+    let old = convert(&page(&body, ""));
+    assert_eq!(old, "costs 1.0 · 1020 and dmodel , O(logk (n))");
     let mut p = Params::default();
     p.apply_json(r#"{"scripts": false}"#).unwrap();
-    let old = to_markdown_report_with(&page(&body, ""), &p, &Options::default()).0.join("");
-    assert_eq!(old, "costs 1.0 · 1020 and dmodel , O(logk (n))");
+    assert_eq!(to_markdown_report_with(&page(&body, ""), &p, &Options::default()).0.join(""), old);
 }
 
 #[test]
@@ -88,14 +104,14 @@ fn a_script_split_onto_its_own_line_rejoins_its_word() {
         ]),
         line(&[("21", 128.0, 136.0, 7.0, 96.4, true)]),
     );
-    assert_eq!(convert(&page(&body, "")), "total 1.1 · 10²¹ FLOPs");
+    assert_eq!(convert_scripts(&page(&body, "")), "total 1.1 · 10²¹ FLOPs");
     // a word of letters on its own line stays a line of its own
     let body = format!(
         "{}{}",
         line(&[("No.", 72.0, 90.0, 10.0, 100.0, true), ("None", 120.0, 145.0, 10.0, 100.0, true)]),
         line(&[("STOP", 90.0, 110.0, 7.0, 96.4, true)]),
     );
-    assert!(!convert(&page(&body, "")).contains("<sup>"));
+    assert!(!convert_scripts(&page(&body, "")).contains("<sup>"));
 }
 
 #[test]
@@ -110,7 +126,7 @@ fn html_tables_keep_script_tags() {
             ("42", 320.0, 330.0, 10.0, base, true),
         ]);
     }
-    let md = convert_with(&page(&body, ""), &Options { tables: TableFormat::Html, ..Options::default() });
+    let md = convert_scripts_with(&page(&body, ""), &Options { tables: TableFormat::Html, ..Options::default() });
     assert!(md.contains("<td>d<sub>model</sub></td>"), "{md}");
     assert!(!md.contains("&lt;sub&gt;"), "{md}");
 }

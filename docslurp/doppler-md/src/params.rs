@@ -146,8 +146,10 @@ params! {
     dehyphenate: flag = true,
     /// superscripts and subscripts outside `--math` (scripts.rs): a word at most `script_size`
     /// times the size of the word before it, its baseline at least `script_shift` of that size
-    /// above or below, starting within `script_gap` of that size after it
-    scripts: flag = true,
+    /// above or below, starting within `script_gap` of that size after it. Off by default: on,
+    /// it still moves the reading order of some lines (DocSlurp/doppler#107); pass
+    /// `--params '{"scripts":true}'` to turn it on
+    scripts: flag = false,
     script_size: num = 0.85,
     script_shift: num = 0.1,
     script_gap: num = 0.3,
