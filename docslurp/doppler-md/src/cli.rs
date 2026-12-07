@@ -160,6 +160,7 @@ pub struct Run<'p> {
     stop_at_body: bool,
     link_style: Option<doppler_md::extract::layout::LinkStyle>,
     join_tables: bool,
+    furniture: bool,
     spill: Option<Spill>,
     phase: Phase<'p>,
 }
@@ -187,6 +188,7 @@ impl<'p> Run<'p> {
             stop_at_body: false,
             link_style: None,
             join_tables: false,
+            furniture: false,
             spill: None,
             phase: Phase::Memory { tee: None },
         }
@@ -334,6 +336,17 @@ impl<'p> Run<'p> {
         if self.join_tables {
             c.enable_page_table_joining();
         }
+        if self.furniture {
+            c.collect_furniture();
+        }
+    }
+
+    /// Keep the removed running headers and footers in the report (see
+    /// [`Converter::collect_furniture`]); before any input.
+    #[allow(dead_code)] // pdftomarkdown only
+    pub fn collect_furniture(&mut self) {
+        self.furniture = true;
+        self.conv.collect_furniture();
     }
 
     /// Read `pdftotext -records` instead of XHTML (before any input; not with glyphs).
