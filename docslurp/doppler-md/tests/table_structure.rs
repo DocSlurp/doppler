@@ -79,7 +79,10 @@ fn a_ruled_header_block_is_not_split_from_its_borderless_body() {
 
 #[test]
 fn two_numbers_in_one_cell_are_split_and_citations_stay_with_names() {
-    let md = gfm("scicols.xhtml", &Params::default());
+    // the exponents read as superscripts: the pass is off by default (DocSlurp/doppler#107)
+    let mut scripts = Params::default();
+    scripts.apply_json(r#"{"scripts": true}"#).unwrap();
+    let md = gfm("scicols.xhtml", &scripts);
     let t = table(&md);
     assert_eq!(
         t[0], "| Model | Test score / A | Test score / B | Training cost (ops) / A | Training cost (ops) / B |",
@@ -89,7 +92,7 @@ fn two_numbers_in_one_cell_are_split_and_citations_stay_with_names() {
     assert!(t.contains(&"| Beta + Gamma Ensemble [39] |  | 40.4 |  | 8.0·10²⁰ |"), "{md}");
     // a value centred across both cost columns stays whole, in one of them
     assert!(t.contains(&"| Ours (base) | 27.3 | 38.1 |  | 3.3·10¹⁸ |"), "{md}");
-    let mut p = Params::default();
+    let mut p = scripts.clone();
     p.numeric_column_split = false;
     let old = gfm("scicols.xhtml", &p);
     assert!(old.contains("2.3·10¹⁹ 14.2·10²⁰"), "{old}");
