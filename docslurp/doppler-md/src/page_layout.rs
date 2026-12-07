@@ -213,6 +213,9 @@ impl PageLayout {
         if p.ruled_header_spans {
             join_band_headers(&mut blocks, body);
         }
+        if p.table_header_block {
+            adopt_header_blocks(&mut blocks, p);
+        }
         join_hyphen_breaks(&mut blocks, p);
         Some(Self { blocks })
     }
@@ -988,6 +991,180 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool)
             vec![one]
         })
         .collect()
+}
+
+/// A header level read from one line: (first column, last column, text) per cell.
+type HeadLevel = Vec<(usize, usize, String)>;
+
+/// Text that can label columns: no value (a number with a decimal point or a thousands
+/// separator, a currency sign, a number of five digits or more), no sentence.
+fn header_label(t: &str) -> bool {
+    let t = strip(t);
+    if t.is_empty() || char_len(t) > 60 || t.contains('$') || t.contains('€') || t.contains('£') {
+        return false;
+    }
+    for tok in t.split_whitespace() {
+        let core = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let digits = core.chars().filter(char::is_ascii_digit).count();
+        if digits == 0 {
+            continue;
+        }
+        if core.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.') && (core.contains(',') || core.contains('.') || digits >= 5) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Lines stacked right above a borderless table whose word groups each sit over its columns:
+/// the levels of its header, top first. At most five lines, each inside the table's width,
+/// reaching past its first (label) column, holding labels only (years and units, no values) and
+/// no sentence; the last ends within `title_gap` font sizes of `top`.
+fn header_block(lines: &[Rc<Line>], tab: &PlacedTable, top: f64, p: &Params) -> Option<Vec<HeadLevel>> {
+    let t = &tab.table;
+    let n = t.cols.len();
+    if lines.is_empty()
+        || lines.len() > 5
+        || n < 2
+        || tab.ruled
+        || t.rows.is_empty()
+        || !t.head.is_empty()
+        || t.spans.is_some()
+        || !t.prose.is_empty()
+        || t.rows.iter().any(|r| r.len() != n)
+    {
+        return None;
+    }
+    let last = lines.last()?;
+    let size = pmax(last.size(), 1.0);
+    if last.y1 > top + 1.0 || top - last.y1 > p.header_block_gap * size {
+        return None;
+    }
+    let mut levels = Vec::with_capacity(lines.len());
+    for l in lines {
+        let size = pmax(l.size(), 1.0);
+        if l.x0 < tab.x0 - 2.0 * size || l.x1 > tab.x1 + 2.0 * size {
+            return None;
+        }
+        let text = strip(l.text());
+        if text.ends_with('.') || text.ends_with(':') {
+            return None;
+        }
+        // word groups: words closer than most column gutters
+        let mut groups: Vec<Vec<&Word>> = Vec::new();
+        for w in &l.words {
+            match groups.last_mut() {
+                Some(g) if w.x0 - g.last().map_or(w.x0, |v| v.x1) < 0.9 * size => g.push(w),
+                _ => groups.push(vec![w]),
+            }
+        }
+        let mut level: HeadLevel = Vec::new();
+        for g in groups {
+            let (x0, x1) = (g[0].x0, g[g.len() - 1].x1);
+            let words: Vec<&str> = g.iter().map(|w| w.text.as_ref()).collect();
+            let label = words.join(" ");
+            if !header_label(&label) {
+                return None;
+            }
+            let covered: Vec<usize> =
+                (0..n).filter(|&k| { let m = (t.cols[k].0 + t.cols[k].1) / 2.0; x0 - 1.0 <= m && m <= x1 + 1.0 }).collect();
+            let (a, b) = match (covered.first(), covered.last()) {
+                (Some(&a), Some(&b)) => (a, b),
+                _ => {
+                    let mid = (x0 + x1) / 2.0;
+                    let dist = |k: usize| if mid < t.cols[k].0 { t.cols[k].0 - mid } else if mid > t.cols[k].1 { mid - t.cols[k].1 } else { 0.0 };
+                    let k = (0..n).min_by(|&i, &j| fcmp(dist(i), dist(j)))?;
+                    (k, k)
+                }
+            };
+            match level.last_mut() {
+                Some(prev) if a <= prev.1 => {
+                    prev.1 = prev.1.max(b);
+                    prev.2.push(' ');
+                    prev.2.push_str(&label);
+                }
+                _ => level.push((a, b, label)),
+            }
+        }
+        if !level.iter().any(|c| c.1 >= 1) {
+            return None;
+        }
+        levels.push(level);
+    }
+    Some(levels)
+}
+
+/// Header lines read as paragraphs right above a borderless table (`December 31,` / `2007   2006`
+/// / `(in millions)`, often a layout region of their own over the value columns): the table's
+/// multi-level header ([`header_block`]), paragraph by paragraph upwards.
+fn adopt_header_blocks(blocks: &mut Vec<Block>, p: &Params) {
+    let mut i = 1;
+    while i < blocks.len() {
+        let Block::Table(tab) = &blocks[i] else {
+            i += 1;
+            continue;
+        };
+        let mut levels: Vec<HeadLevel> = Vec::new();
+        let mut top = tab.y0;
+        let mut first = i;
+        while first > 0 {
+            let Block::Text { src, list: false, .. } = &blocks[first - 1] else { break };
+            let Some(upper) = header_block(src, tab, top, p) else { break };
+            top = src.first().map_or(top, |l| l.y0);
+            let mut joined = upper;
+            joined.extend(levels);
+            levels = joined;
+            first -= 1;
+        }
+        if levels.is_empty() {
+            i += 1;
+            continue;
+        }
+        let Block::Table(mut tab) = blocks.remove(i) else { unreachable!() };
+        adopt_header(&mut tab, levels);
+        blocks.splice(first..i, [Block::Table(tab)]);
+        i = first + 1;
+    }
+}
+
+/// Put header `levels` on top of a table: its multi-level `head` (every column covered, an
+/// empty cell where a level has no label), a header row the table already had as the last level,
+/// and the compound row first in its rows.
+fn adopt_header(tab: &mut PlacedTable, levels: Vec<HeadLevel>) {
+    let mut table = (*tab.table).clone();
+    let n = table.cols.len();
+    let mut head: Vec<Vec<crate::tables::HeadCell>> = Vec::with_capacity(levels.len() + 1);
+    let cells = |level: &HeadLevel| {
+        let mut out = Vec::new();
+        let mut k = 0;
+        for (a, b, text) in level {
+            while k < *a {
+                out.push(crate::tables::HeadCell { text: String::new(), col: k, colspan: 1, rowspan: 1 });
+                k += 1;
+            }
+            out.push(crate::tables::HeadCell { text: text.clone(), col: *a, colspan: b - a + 1, rowspan: 1 });
+            k = b + 1;
+        }
+        while k < n {
+            out.push(crate::tables::HeadCell { text: String::new(), col: k, colspan: 1, rowspan: 1 });
+            k += 1;
+        }
+        out
+    };
+    for level in &levels {
+        head.push(cells(level));
+    }
+    let mut rows = table.rows;
+    if table.header_row || tab.header.is_some() {
+        let first = tab.header.take().unwrap_or_else(|| rows.remove(0));
+        head.push(first.into_iter().enumerate().map(|(k, text)| crate::tables::HeadCell { text, col: k, colspan: 1, rowspan: 1 }).collect());
+    }
+    let compound = crate::tables::compound_header(&head, n);
+    rows.insert(0, compound);
+    table.rows = rows;
+    table.head = head;
+    table.header_row = false;
+    tab.table = Rc::new(table);
 }
 
 /// Header cells when a line's words fall into two or more of the table's columns.

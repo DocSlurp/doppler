@@ -127,6 +127,11 @@ params! {
     title_max_words: num = 8.0,
     /// max gap between title and table / title font size
     title_gap: num = 1.6,
+    /// up to five lines of column labels stacked over a borderless table become its
+    /// multi-level header
+    table_header_block: flag = true,
+    /// max gap between a header block and its table / the block's font size
+    header_block_gap: num = 2.5,
     /// vertical gap / median line pitch that starts a paragraph
     para_gap: num = 1.45,
     /// line ending before this share of block width ends a paragraph
