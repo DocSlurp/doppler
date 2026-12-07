@@ -388,6 +388,21 @@ pub fn dest_key(path: &Path) -> Result<DestKey, String> {
     key_of(&parent, name)
 }
 
+/// The [`DestKey`] of a path written by something that follows symbolic links (a batch's
+/// Markdown, written through `std::fs`): its folder reached by following them, its last
+/// component as the name. Fails when the folder cannot be reached or the path does not end in a
+/// name.
+pub fn dest_key_following(path: &Path) -> Result<DestKey, String> {
+    let name = match path.components().next_back() {
+        Some(Component::Normal(n)) => n.to_os_string(),
+        _ => return Err(format!("{} does not end in a file name", path.display())),
+    };
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let st = rustix::fs::stat(parent).map_err(|e| err(&format!("checking the folder of {}", path.display()), e))?;
+    let (dev, ino) = dev_ino(&st);
+    Ok(DestKey { dev, ino, name })
+}
+
 fn key_of(parent: &OwnedFd, name: std::ffi::OsString) -> Result<DestKey, String> {
     let st = rustix::fs::fstat(parent).map_err(|e| err("checking the parent", e))?;
     let (dev, ino) = dev_ino(&st);
@@ -434,6 +449,28 @@ impl ReplaceFile {
     /// Where the file lands (see [`DestKey`]).
     pub fn key(&self) -> Result<DestKey, String> {
         key_of(&self.parent, self.name.clone())
+    }
+
+    /// Whether the folder holding the file is `dir` (device, inode) or inside it: its folder
+    /// and each folder above it, walking `..` from the held descriptor up to the root.
+    pub fn within(&self, dir: (u64, u64)) -> Result<bool, String> {
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut fd =
+            rustix::fs::openat(&self.parent, ".", flags, Mode::empty()).map_err(|e| err("checking the parent", e))?;
+        let mut last = None;
+        // a path is far shorter than this many folders deep
+        for _ in 0..4096 {
+            let here = dev_ino(&rustix::fs::fstat(&fd).map_err(|e| err("checking the parent", e))?);
+            if here == dir {
+                return Ok(true);
+            }
+            if last == Some(here) {
+                return Ok(false);
+            }
+            last = Some(here);
+            fd = rustix::fs::openat(&fd, "..", flags, Mode::empty()).map_err(|e| err("checking the parent", e))?;
+        }
+        Err("the folder is too deep to check".into())
     }
 
     /// (device, inode) of what has the name now, if anything.

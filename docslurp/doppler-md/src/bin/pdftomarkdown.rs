@@ -29,7 +29,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use doppler_md::extract::outdir::{NewFile, OutDir, ReplaceFile, dest_key, dev_ino};
+use doppler_md::extract::outdir::{NewFile, OutDir, ReplaceFile, dest_key_following, dev_ino};
 use doppler_md::extract::regions::{self, Renderer};
 use doppler_md::extract::settings::Settings;
 use doppler_md::extract::{manifest, plan, resume};
@@ -731,7 +731,8 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
             .into_iter()
             .filter_map(|(what, p)| Some((what, p?)))
             .collect();
-            match reserve_furniture(f, &others, Path::new(&input), &host.out) {
+            let images_dir = images.dir.as_deref().map(Path::new);
+            match reserve_furniture(f, &others, images_dir, Path::new(&input), &host.out, facts_fd) {
                 Ok(r) => Some(r),
                 Err(e) => {
                     eprintln!("pdftomarkdown: --furniture-out: {e}");
@@ -1207,22 +1208,40 @@ fn convert(
 fn reserve_furniture(
     path: &Path,
     others: &[(&str, &Path)],
+    images_dir: Option<&Path>,
     input: &Path,
     out: &Output,
+    facts_fd: Option<u32>,
 ) -> Result<ReplaceFile, String> {
+    use std::os::unix::fs::MetadataExt;
+    let id = |m: std::fs::Metadata| (m.dev(), m.ino());
     let f = ReplaceFile::reserve(path)?;
     let key = f.key()?;
     for (what, other) in others {
-        // a path whose folder cannot be reached is not this one (its own check reports it)
-        if dest_key(other).is_ok_and(|k| k == key) {
-            return Err(format!("is {what}"));
+        // the others are reached as their writers reach them, following symbolic links (FILE's
+        // own folder has none); one that cannot be checked is refused, not assumed different
+        match dest_key_following(other) {
+            Ok(k) if k == key => return Err(format!("is {what}")),
+            Ok(_) => {}
+            Err(e) => return Err(format!("cannot be checked against {what}: {e}")),
         }
     }
+    // nothing inside the images folder (its manifest, a page folder's files)
+    if let Some(dir) = images_dir
+        && let Ok(m) = std::fs::metadata(dir)
+        && f.within(id(m))?
+    {
+        return Err("is inside the --images-dir or --images-resume folder".into());
+    }
     if let Some(existing) = f.existing() {
-        use std::os::unix::fs::MetadataExt;
-        let id = |m: std::fs::Metadata| (m.dev(), m.ino());
         if std::fs::metadata(input).ok().map(id) == Some(existing) {
             return Err("is the input".into());
+        }
+        // the facts descriptor's file (/dev/fd/N reaches the open file itself)
+        if let Some(n) = facts_fd
+            && std::fs::metadata(format!("/dev/fd/{n}")).ok().map(id) == Some(existing)
+        {
+            return Err("is the file of --page-facts-fd".into());
         }
         let stdout = match out {
             Output::Stdout => rustix::fs::fstat(rustix::stdio::stdout()).ok().filter(|st| {

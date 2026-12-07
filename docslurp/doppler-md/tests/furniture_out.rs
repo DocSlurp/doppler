@@ -494,6 +494,8 @@ fn a_batch_takes_furniture_out_per_file() {
     let input = dir.path("a.pdf");
     std::fs::write(&input, pdf("Batch head", 3)).unwrap();
     std::fs::create_dir(dir.path("sub")).unwrap();
+    std::fs::create_dir(dir.path("real")).unwrap();
+    std::os::unix::fs::symlink(dir.path("real"), dir.path("link")).unwrap();
     let (md, single) = both(&exe, &dir, &input, &[], "single.jsonl");
     let manifest = dir.path("manifest.jsonl");
     let p = |n: &str| dir.path(n).to_str().unwrap().to_string();
@@ -508,18 +510,23 @@ fn a_batch_takes_furniture_out_per_file() {
             serde_json::json!({"input": input, "output": p("d.md"), "furniture-out": p("d.md")}),
             serde_json::json!({"input": input, "output": p("e.md"), "furniture_out": p("sub/../e.md")}),
             serde_json::json!({"input": input, "output": p("sub/../f.md"), "furniture_out": p("f.md")}),
+            // the output reached through a symbolic link to FILE's folder (the Markdown is
+            // written following it), and FILE through one (refused as a link)
+            serde_json::json!({"input": input, "output": p("link/g.md"), "furniture_out": p("real/g.md")}),
+            serde_json::json!({"input": input, "output": p("real/h.md"), "furniture_out": p("link/h.md")}),
         ],
     );
     assert_eq!(results[1]["status"], "ok", "{results:?}");
     assert_eq!(std::fs::read(dir.path("a.md")).unwrap(), md);
     assert_eq!(std::fs::read_to_string(dir.path("a.jsonl")).unwrap(), single);
-    for (k, name) in ["b.md", "c.md", "d.md", "e.md", "f.md"].iter().enumerate() {
+    for (k, name) in ["b.md", "c.md", "d.md", "e.md", "f.md", "real/g.md", "real/h.md"].iter().enumerate() {
         let r = &results[k + 2];
         assert_eq!((&r["status"], &r["exit_code"]), (&Value::from("failed"), &Value::from(2)), "{name}: {r}");
         assert!(r["messages"].to_string().contains("--furniture-out"), "{r}");
         assert!(!dir.path(name).exists(), "{name}");
     }
-    assert_eq!(dir.names(), ["a.jsonl", "a.md", "a.pdf", "manifest.jsonl", "single.jsonl", "sub"]);
+    assert_eq!(dir.names(), ["a.jsonl", "a.md", "a.pdf", "link", "manifest.jsonl", "real", "single.jsonl", "sub"]);
+    assert_eq!(std::fs::read_dir(dir.path("real")).unwrap().count(), 0);
     // not on the batch's command line: it names one file's output
     let r = run(
         &exe,
@@ -625,4 +632,68 @@ fn a_fatal_image_resume_error_publishes_no_furniture() {
         .unwrap();
     assert_eq!(r.status.code(), Some(2), "{}", String::from_utf8_lossy(&r.stderr));
     assert_eq!(dir.names(), ["a.pdf", "images"]);
+
+    // FILE inside the images folder: its manifest, a page folder, a folder reached through a
+    // link to it (refused as a link); for --images-resume and --images-dir alike
+    let manifest = images.join("manifest.jsonl");
+    let before = std::fs::read(&manifest).unwrap();
+    std::fs::create_dir(images.join("page-0001")).unwrap();
+    for (flag, file) in [
+        ("--images-resume", manifest.clone()),
+        ("--images-resume", images.join("page-0001/f.jsonl")),
+        ("--images-dir", manifest.clone()),
+        ("--images-dir", images.join("page-0001/f.jsonl")),
+    ] {
+        let r = Command::new(PDFTOMARKDOWN)
+            .args([flag, images.to_str().unwrap(), "--furniture-out", file.to_str().unwrap()])
+            .arg(&input)
+            .env("PDFTOTEXT", &exe)
+            .env("PDFREGIONS", &regions)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(r.status.code(), Some(2), "{flag} {file:?}: {}", String::from_utf8_lossy(&r.stderr));
+        assert!(String::from_utf8_lossy(&r.stderr).contains("--furniture-out"), "{flag} {file:?}");
+    }
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    assert_eq!(std::fs::read_dir(images.join("page-0001")).unwrap().count(), 0);
+}
+
+#[test]
+fn the_page_facts_descriptor_file_is_refused() {
+    let Some(exe) = need_pdftotext() else { return };
+    let dir = Scratch::new("facts-fd");
+    let input = dir.path("a.pdf");
+    std::fs::write(&input, pdf("Facts head", 2)).unwrap();
+    let out = dir.path("facts.jsonl");
+    std::fs::write(&out, b"kept\n").unwrap();
+    // a shell opens descriptor 5 on FILE (std::process cannot without unsafe)
+    let r = Command::new("sh")
+        .arg("-c")
+        .arg(r#"exec "$0" --page-facts-fd 5 --furniture-out "$2" "$1" 5>>"$2""#)
+        .arg(PDFTOMARKDOWN)
+        .arg(&input)
+        .arg(&out)
+        .env("PDFTOTEXT", &exe)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2), "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("--page-facts-fd"));
+    assert_eq!(std::fs::read(&out).unwrap(), b"kept\n");
+    // another file on the descriptor: converted
+    let other = dir.path("other.jsonl");
+    let r = Command::new("sh")
+        .arg("-c")
+        .arg(r#"exec "$0" --page-facts-fd 5 --furniture-out "$2" "$1" 5>"$3""#)
+        .arg(PDFTOMARKDOWN)
+        .arg(&input)
+        .arg(&out)
+        .arg(&other)
+        .env("PDFTOTEXT", &exe)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(0), "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(std::fs::read_to_string(&out).unwrap().starts_with("{\"type\":\"header\""));
 }
