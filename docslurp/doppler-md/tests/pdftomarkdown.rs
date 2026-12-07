@@ -655,3 +655,105 @@ fn pdftotext_memory_limit_and_content_budget() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(std::fs::read_to_string(&argv).unwrap().lines().count(), runs);
 }
+
+fn json_records(stdout: &[u8]) -> Vec<serde_json::Value> {
+    std::str::from_utf8(stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+#[test]
+fn jsonl_layout_keeps_source_page_order_and_geometry() {
+    let Some(exe) = pdftotext() else { return };
+    let dir = Scratch(std::env::temp_dir().join(format!("pdftomarkdown-jsonl-layout-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let pdf = dir.0.join("parts.pdf");
+    std::fs::write(&pdf, tiny_pdf()).unwrap();
+    let output = run(&exe, &["--jsonl-layout", pdf.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let rows = json_records(&output.stdout);
+    let blocks: Vec<_> = rows.iter().filter(|r| r["type"] == "layout").collect();
+    assert!(blocks.iter().any(|r| r["data"]["kind"] == "paragraph"));
+    assert!(blocks.iter().any(|r| r["data"]["kind"] == "table"));
+    for (i, block) in blocks.iter().enumerate() {
+        assert_eq!(block["data"]["order"], i);
+        assert_eq!(block["target"]["pages"], serde_json::json!([1]));
+        let bounds = &block["target"]["boxes"][0]["bbox"];
+        assert!(bounds[2].as_f64().unwrap() > bounds[0].as_f64().unwrap());
+        assert!(bounds[3].as_f64().unwrap() > bounds[1].as_f64().unwrap());
+    }
+    assert_eq!(rows.last().unwrap()["layout_dropped"], 0);
+}
+
+#[test]
+fn jsonl_reassembles_markdown_with_page_boundaries_and_ranges() {
+    let Some(exe) = pdftotext() else { return };
+    let dir = Scratch(std::env::temp_dir().join(format!("pdftomarkdown-jsonl-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let pdf = dir.0.join("book.pdf");
+    std::fs::write(&pdf, book_pdf(12)).unwrap();
+    let input = pdf.to_str().unwrap();
+    for mode in [vec![], vec!["--stream"], vec!["--spill-pages", "1"]] {
+        let flags = [&["-f", "4", "-l", "9", "--page-markers", "--page-info", "--report"][..], &mode].concat();
+        let plain = run(&exe, &[&flags[..], &[input]].concat());
+        let out = run(&exe, &[&flags[..], &["--jsonl", input]].concat());
+        assert!(plain.status.success() && out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let records = json_records(&out.stdout);
+        assert_eq!(records[0]["format"], "doppler-pages/1");
+        let mut markdown = Vec::new();
+        let mut pages = 0;
+        let mut facts = 0;
+        for record in &records {
+            match record["type"].as_str().unwrap() {
+                "md" => {
+                    let at = markdown.len();
+                    markdown.extend_from_slice(record["data"]["text"].as_str().unwrap().as_bytes());
+                    assert_eq!(record["data"]["at"], at);
+                    assert_eq!(record["target"]["md"], serde_json::json!([at, markdown.len()]));
+                }
+                "page" => {
+                    pages += 1;
+                    assert_eq!(record["target"]["pages"], serde_json::json!([pages + 3]));
+                }
+                "facts" => facts += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(pages, 6);
+        assert_eq!(facts, 6);
+        assert!(
+            records.iter().any(|r| r["type"] == "furniture" && r["data"]["text"] == "Generated Press Confidential")
+        );
+        assert_eq!(markdown, plain.stdout);
+        let end = records.last().unwrap();
+        assert_eq!(end["type"], "end");
+        assert_eq!(end["status"], "ok");
+        assert_eq!(end["pages"], pages);
+        assert_eq!(end["bytes"], markdown.len());
+        assert_eq!(end["report"], serde_json::from_slice::<serde_json::Value>(&out.stderr).unwrap());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn jsonl_closes_a_partially_written_stream_on_extractor_failure() {
+    let dir = Scratch(std::env::temp_dir().join(format!("pdftomarkdown-jsonl-fail-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let exe = failing_pdftotext(&dir.0);
+    let out = run(&exe, &["--jsonl", "--handoff", "xhtml", "--window", "0", "--body-pages", "1", "x.pdf"]);
+    assert_eq!(out.status.code(), Some(1));
+    let records = json_records(&out.stdout);
+    let end = records.last().unwrap();
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["status"], "error");
+    assert_eq!(end["pages"], 2);
+    assert_eq!(end["bytes"], "first\x0csecond".len());
+}
+
+#[test]
+fn jsonl_refuses_incompatible_output_modes_before_conversion() {
+    for flags in [&["--estimate-body"][..], &["--images-plan", "unused"], &["--furniture-out", "unused"]] {
+        let out = run(Path::new("/nonexistent/pdftotext"), &[&["--jsonl"], flags, &["x.pdf"]].concat());
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--jsonl"));
+    }
+}

@@ -149,6 +149,10 @@ fn cases(dir: &Scratch) -> Vec<(Value, Vec<String>)> {
             serde_json::json!({"input": p("delta.pdf"), "output": o("delta-ok"), "report": true}),
             vec!["--report".into()],
         ),
+        (
+            serde_json::json!({"input": p("beta.pdf"), "output": o("beta-records"), "jsonl": true}),
+            vec!["--jsonl".into()],
+        ),
     ];
     for (obj, args) in &mut v {
         args.push("--".into());

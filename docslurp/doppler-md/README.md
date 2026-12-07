@@ -73,6 +73,56 @@ a layout threshold can change the output, so `--strict` drops it: `pdftomarkdown
 FILE.pdf` writes the same bytes as `pdftotext -bbox-layout -wordmeta -rules -annots FILE.pdf - |
 doppler-md`, the form the golden set and `parity.sh` use.
 
+### Structured output (`--jsonl`)
+
+`pdftomarkdown --jsonl FILE.pdf` writes one UTF-8 JSON object per line. The
+first line is a `header`. Check its `format` (`doppler-pages/1`) before
+reading content. It also carries the converter version, requested PDF page
+range (an open upper bound is `null`), effective layout parameters and the
+coordinate convention for bounding boxes.
+
+Each content record has a `type`, a per-type version `v`, a run-local logical
+`id`, a `target` and a `data` object. `target.pages` contains one-based PDF
+page numbers. When present, `target.md` is a half-open byte range in the
+reconstructed UTF-8 Markdown and `target.boxes` associates each bounding box
+with its PDF page. Ignore additional fields and unknown optional record types.
+If several versions of one logical annotation appear, select one supported
+version for its ID. Incompatible Markdown reconstruction rules require a new
+stream format major.
+
+Only `md` records contribute Markdown bytes. Concatenate `data.text` in
+stream order, including form feeds and whitespace. Each chunk's `data.at`
+equals the number of UTF-8 bytes before it. A `page` record commits the page's
+text, including an empty page. A separator belongs to the following page's
+byte range. For example, to reconstruct a completed stream with jq:
+
+```sh
+jq -j 'select(.type == "md" and .v == 1) | .data.text' output.jsonl > output.md
+```
+
+Annotations can follow the page they describe. Read through the `end` record
+for tables, removed running furniture, image references (with image options),
+page facts (`--page-info`) and uncertain math regions (`--math`). A joined
+table can target several pages. For an extracted image, `data.file` is a
+path relative to the images directory. `data.bytes` and `data.sha256`
+identify the file, including when several placements share it. The separate native `--page-facts` output retains its own
+schema. JSONL includes furniture automatically and is incompatible with
+`--furniture-out`.
+
+Use `--jsonl-layout` to request a `layout` record for each reading-order
+block before cross-page table joining. It implies `--jsonl`. Each block has
+a zero-based page-local `data.order` and a `data.kind` (paragraph, heading,
+list, caption, table or rendered). Pre-rendered regions can lack a box.
+Degraded pages using the plain-line fallback have no block layout. At most
+4,096 blocks per page and 100,000 per document are retained. The closing
+record's `layout_dropped` counts the blocks beyond those limits.
+
+The terminal record carries `status`, exit `code`, page count, reconstructed
+Markdown byte count and the conversion report when available. Treat missing
+`end` as truncation and inspect the status before accepting the conversion.
+With `--batch`, each selected manifest output gets a document stream. The
+batch status records still go to stdout.
+
 ### Record handoff (`--handoff records|xhtml`)
 
 pdftotext can hand the layout over as binary records (`pdftotext -records`) instead of XHTML:

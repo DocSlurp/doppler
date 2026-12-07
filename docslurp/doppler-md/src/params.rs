@@ -30,6 +30,19 @@ macro_rules! params {
         }
 
         impl Params {
+            /// The effective user-configurable layout parameters, in the same format as overrides.
+            pub fn to_json_value(&self) -> Value {
+                let mut fields = serde_json::Map::new();
+                $( fields.insert(stringify!($name).into(), Value::from(self.$name)); )*
+                let mode = match self.use_blocks {
+                    UseBlocks::Auto => "auto",
+                    UseBlocks::On => "on",
+                    UseBlocks::Off => "off",
+                };
+                fields.insert("use_blocks".into(), Value::from(mode));
+                Value::Object(fields)
+            }
+
             /// Apply `{**PARAMS, **overrides}` from a JSON object. Unknown keys are ignored, as
             /// they are in Python; values of the wrong type are an error.
             pub fn apply_json(&mut self, json: &str) -> Result<(), String> {
