@@ -1028,7 +1028,7 @@ fn header_block(lines: &[Rc<Line>], tab: &PlacedTable, top: f64, p: &Params) -> 
     if lines.is_empty()
         || lines.len() > 5
         || n < 2
-        || tab.ruled
+        || (tab.ruled && !p.header_block_ruled)
         || t.rows.is_empty()
         || !t.head.is_empty()
         || t.spans.is_some()

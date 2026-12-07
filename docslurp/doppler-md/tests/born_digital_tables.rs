@@ -182,3 +182,18 @@ fn table_markers_mark_tables_only() {
     // off by default
     assert!(!convert(&stacked_header_page(), &Params::default(), html()).contains("<!--"));
 }
+
+#[test]
+fn stacked_column_labels_above_a_horizontally_ruled_table_are_its_header() {
+    // the same table between a top rule and a bottom rule (booktabs-style, no vertical rules)
+    let xhtml = stacked_header_page().replace(
+        "</page>",
+        &(rule(70.0, 400.0, 138.0, 138.5) + &rule(70.0, 400.0, 202.0, 202.5) + "</page>"),
+    );
+    let md = convert(&xhtml, &Params::default(), html());
+    assert!(md.contains("<th>2031</th><th>2030</th>"), "{md}");
+    let mut p = Params::default();
+    p.header_block_ruled = false;
+    let md = convert(&xhtml, &p, html());
+    assert!(!md.contains("<th>2031</th>"), "{md}");
+}

@@ -720,6 +720,7 @@ one off):
   number with a decimal point or a thousands separator, none of five digits) and end in neither
   `.` nor `:`. Lines read as paragraphs of their own (often a layout region over the value
   columns) are taken from the table upwards.
+  Ruled tables too (`header_block_ruled`), when their rules gave no header or cell spans of their own.
 - `currency_gutters`: a `$`, `€`, `£` or `¥` set flush left in its cell, a gutter before its
   right-aligned amount, narrows the gutters between amount columns until header words cross
   them. The gutters are also searched without the signs, each sign then going to the column

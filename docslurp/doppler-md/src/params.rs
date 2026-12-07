@@ -137,6 +137,8 @@ params! {
     sparse_vertical_rules: flag = true,
     /// max gap between a header block and its table / the block's font size
     header_block_gap: num = 2.5,
+    /// header blocks over ruled tables too (those whose rules gave no header or cell spans)
+    header_block_ruled: flag = true,
     /// vertical gap / median line pitch that starts a paragraph
     para_gap: num = 1.45,
     /// line ending before this share of block width ends a paragraph
