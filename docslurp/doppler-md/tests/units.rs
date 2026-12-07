@@ -198,6 +198,55 @@ fn gutter_follows_columns_and_narrows() {
 }
 
 #[test]
+fn staggered_columns_read_down_each_column() {
+    // a definition list in two columns whose lines never share a band: the right column starts
+    // most of a line lower, so every band holds one line and none has a gutter of its own. A
+    // full-width heading above, and a footer with a page number far below the columns.
+    let mut lines = vec![prose_line(72.0, 560.0, 80.0)];
+    for k in 0..6 {
+        lines.push(prose_line(72.0, 250.0, 100.0 + 16.0 * k as f64));
+    }
+    for k in 0..6 {
+        lines.push(prose_line(320.0, 500.0, 108.0 + 16.0 * k as f64));
+    }
+    lines.push(prose_line(72.0, 240.0, 700.0));
+    lines.push(prose_line(530.0, 550.0, 700.0));
+    let es: Vec<Elem> = lines.iter().enumerate().map(|(i, l)| elem(l.x0, l.x1, l.y0, l.y1, i)).collect();
+    let ids = |p: &Params| -> Vec<Vec<usize>> {
+        regions(&es, &lines, 10.0, p, 0).iter().map(|r| r.iter().map(|e| e.line.unwrap()).collect()).collect()
+    };
+    let p = Params::default();
+    assert_eq!(ids(&p), vec![vec![0], vec![1, 2, 3, 4, 5, 6], vec![7, 8, 9, 10, 11, 12], vec![13, 14]]);
+    // with the search off the lines interleave by height, as before
+    let mut off = Params::default();
+    off.column_stagger_window = 0.0;
+    let flat: Vec<usize> = ids(&off).into_iter().flatten().collect();
+    assert_eq!(&flat[1..5], &[1, 7, 2, 8]);
+    // two lines a side are too few to call columns (a letter's address beside its date)
+    let few: Vec<Elem> = [0usize, 1, 2, 7, 8].iter().map(|&i| es[i]).collect();
+    let got: Vec<Vec<usize>> =
+        regions(&few, &lines, 10.0, &p, 0).iter().map(|r| r.iter().map(|e| e.line.unwrap()).collect()).collect();
+    assert_eq!(got, vec![vec![0, 1, 7, 2, 8]]);
+    // staggered lines that run into rows across the gutter are a table's header (a label
+    // column beside column heads): no split
+    let mut rows = es[..13].to_vec();
+    let mut row_lines = lines[..13].to_vec();
+    for k in 0..3 {
+        let y = 210.0 + 16.0 * k as f64;
+        for (x0, x1) in [(72.0, 250.0), (320.0, 500.0)] {
+            let l = prose_line(x0, x1, y);
+            rows.push(elem(l.x0, l.x1, l.y0, l.y1, row_lines.len()));
+            row_lines.push(l);
+        }
+    }
+    let got = regions(&rows, &row_lines, 10.0, &p, 0);
+    assert!(
+        got.iter().all(|r| !(r.len() == 6 && r.iter().all(|e| e.line.unwrap() >= 1 && e.line.unwrap() <= 6))),
+        "{got:?}"
+    );
+}
+
+#[test]
 fn region_recursion_is_capped() {
     // deeply nested gutters: recursion stops at the cap without overflowing the stack
     let mut lines = Vec::new();

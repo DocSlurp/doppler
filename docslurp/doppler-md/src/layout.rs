@@ -45,6 +45,15 @@ pub fn gutters_of<T>(elements: &[Elem<T>], body: f64, p: &Params) -> Vec<(f64, f
     out
 }
 
+/// Whether two bands sit side by side, at least `gap` apart horizontally (either order).
+fn side_by_side<T>(a: &[Elem<T>], b: &[Elem<T>], gap: f64) -> bool {
+    let extent = |band: &[Elem<T>]| {
+        band.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(x0, x1), e| (pmin(x0, e.x0), pmax(x1, e.x1)))
+    };
+    let ((a0, a1), (b0, b1)) = (extent(a), extent(b));
+    !a.is_empty() && !b.is_empty() && (b0 - a1 >= gap || a0 - b1 >= gap)
+}
+
 /// Split elements at y positions no element overlaps (boxes shrunk by 20% to ignore ascender overlap).
 pub fn bands<T: Clone>(elements: &[Elem<T>]) -> Vec<Vec<Elem<T>>> {
     let mut es = elements.to_vec();
@@ -332,18 +341,46 @@ pub fn regions_within<T: Clone>(
     // bands up to here belong to a table whose rows wrap (`wrapped_table_like`)
     let mut held = 0usize;
     let mut i = 0;
+    let window = p.column_stagger_window.max(0.0) as usize;
     while i < bs.len() {
         let mut split = None;
         let mut gs = band_gutters[i].clone();
+        // staggered columns: a band of one line has no gutter of its own, but the bands below it
+        // may (two columns whose lines never share a band, such as a definition list whose
+        // columns start half a line apart). Only tried when neither this band nor the next offers
+        // one and the two sit side by side (a gutter apart), so ordinary pages pay nothing for it.
+        let staggered = gs.is_empty()
+            && window >= 2
+            && i + 1 < bs.len()
+            && band_gutters[i + 1].is_empty()
+            && side_by_side(&bs[i], &bs[i + 1], p.column_gutter * body);
+        if staggered {
+            let run: Vec<Elem<T>> = bs[i..(i + window).min(bs.len())].iter().flatten().cloned().collect();
+            if !budget.spend(run.len()) {
+                return None;
+            }
+            gs = gutters_of(&run, body, p);
+        }
         gs.sort_by(|g, h| fcmp(g.0 - g.1, h.0 - h.1));
         for (mut a, mut b) in gs {
             // follow the gutter down; elements reaching into it from one side narrow it
             let mut j = i;
             let mut multi = 0usize;
+            // bands wholly left or wholly right of the gutter (the staggered count), and whether
+            // the run ran into a band with text on both sides (rows across the gutter)
+            let (mut lefts, mut rights) = (0usize, 0usize);
+            let mut into_rows = false;
             while j < bs.len() {
                 let band = &bs[j];
                 if !budget.spend(band.len()) {
                     return None;
+                }
+                if staggered && j > i {
+                    let top = band.iter().map(|e| e.y0).fold(f64::INFINITY, pmin);
+                    let bottom = bs[j - 1].iter().map(|e| e.y1).fold(f64::NEG_INFINITY, pmax);
+                    if top - bottom > p.column_stagger_gap * body {
+                        break;
+                    }
                 }
                 let (mut na, mut nb) = (a, b);
                 for e in band {
@@ -360,6 +397,19 @@ pub fn regions_within<T: Clone>(
                 if nb - na < p.column_gutter * body {
                     break;
                 }
+                if staggered {
+                    let left = band.iter().filter(|e| e.x1 <= na + 1.0).count();
+                    let right = band.iter().filter(|e| e.x0 >= nb - 1.0).count();
+                    if left > 0 && right > 0 {
+                        // staggered lines that run into rows sharing bands across the gutter are
+                        // a table's staggered header (a label column beside column heads), not
+                        // two columns of text
+                        into_rows = true;
+                        break;
+                    }
+                    lefts += (left > 0) as usize;
+                    rights += (right > 0) as usize;
+                }
                 a = na;
                 b = nb;
                 multi += !band_gutters[j].is_empty() as usize;
@@ -367,7 +417,15 @@ pub fn regions_within<T: Clone>(
             }
             // the members are bands i..j; nothing below depends on them unless enough bands
             // carry a gutter (each band start used to copy every member, O(n^2) on tall pages)
-            if (multi as f64) < p.column_min_bands {
+            let enough = if staggered {
+                !into_rows
+                    && p.column_stagger_min_bands > 0.0
+                    && lefts as f64 >= p.column_stagger_min_bands
+                    && rights as f64 >= p.column_stagger_min_bands
+            } else {
+                multi as f64 >= p.column_min_bands
+            };
+            if !enough {
                 continue;
             }
             if !budget.spend(bs[i..j].iter().map(Vec::len).sum()) {
