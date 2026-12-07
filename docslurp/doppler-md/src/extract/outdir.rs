@@ -275,6 +275,14 @@ impl OutDir {
     }
 }
 
+fn traversal_flags() -> OFlags {
+    #[cfg(target_os = "macos")]
+    let access = OFlags::RDONLY;
+    #[cfg(not(target_os = "macos"))]
+    let access = OFlags::PATH;
+    access | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
 /// The parent of `path`, opened one component at a time with `O_NOFOLLOW` (no component may be
 /// a symbolic link), and the last component, which must be a name (else `Err(not_a_name)`).
 fn open_parent(path: &Path, not_a_name: &str) -> Result<(OwnedFd, std::ffi::OsString), String> {
@@ -283,7 +291,7 @@ fn open_parent(path: &Path, not_a_name: &str) -> Result<(OwnedFd, std::ffi::OsSt
         _ => return Err(not_a_name.into()),
     };
     let parent_path = path.parent().unwrap_or(Path::new(""));
-    let dir_flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let dir_flags = traversal_flags();
     let start: &OsStr = if parent_path.is_absolute() { OsStr::new("/") } else { OsStr::new(".") };
     let mut fd = rustix::fs::open(start, dir_flags, Mode::empty()).map_err(|e| err("opening the parent", e))?;
     for c in parent_path.components() {
@@ -454,7 +462,7 @@ impl ReplaceFile {
     /// Whether the folder holding the file is `dir` (device, inode) or inside it: its folder
     /// and each folder above it, walking `..` from the held descriptor up to the root.
     pub fn within(&self, dir: (u64, u64)) -> Result<bool, String> {
-        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let flags = traversal_flags();
         let mut fd =
             rustix::fs::openat(&self.parent, ".", flags, Mode::empty()).map_err(|e| err("checking the parent", e))?;
         let mut last = None;
@@ -588,7 +596,8 @@ mod tests {
     #[test]
     fn page_folders_are_private_and_removed() {
         use std::os::unix::fs::PermissionsExt;
-        let base = std::env::temp_dir().join(format!("doppler-outdir-sub-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().canonicalize().unwrap().join(format!("doppler-outdir-sub-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let dir = base.join("out");
@@ -622,7 +631,8 @@ mod tests {
 
     #[test]
     fn new_file_is_confined_and_never_replaces() {
-        let base = std::env::temp_dir().join(format!("doppler-outdir-test-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().canonicalize().unwrap().join(format!("doppler-outdir-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("real")).unwrap();
         std::fs::create_dir_all(base.join("outside")).unwrap();
@@ -661,7 +671,8 @@ mod tests {
 
     #[test]
     fn replace_file_is_confined_and_replaces_only_a_regular_file() {
-        let base = std::env::temp_dir().join(format!("doppler-replace-test-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().canonicalize().unwrap().join(format!("doppler-replace-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("real/sub")).unwrap();
         std::fs::create_dir_all(base.join("outside")).unwrap();
@@ -697,7 +708,8 @@ mod tests {
 
     #[test]
     fn a_taken_staging_name_is_never_removed() {
-        let base = std::env::temp_dir().join(format!("doppler-replace-taken-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().canonicalize().unwrap().join(format!("doppler-replace-taken-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let mut f = ReplaceFile::reserve(&base.join("f.jsonl")).unwrap();

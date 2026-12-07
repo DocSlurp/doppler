@@ -1052,8 +1052,14 @@ static void writeFactsLine(const std::string &line)
             // pending one can only be this write's)
             sigset_t pending;
             if (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) && !sigismember(&oldSet, SIGPIPE)) {
+#ifdef __APPLE__
+                // Darwin provides sigwait; SIGPIPE is already blocked and pending.
+                int signalNumber;
+                sigwait(&pipeSet, &signalNumber);
+#else
                 const struct timespec zero = { 0, 0 };
                 sigtimedwait(&pipeSet, nullptr, &zero);
+#endif
             }
         }
         pthread_sigmask(SIG_SETMASK, &oldSet, nullptr);

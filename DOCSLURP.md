@@ -34,7 +34,7 @@ Releases are on <https://github.com/DocSlurp/doppler/releases>. A release `vX.Y.
 | File | What it is |
 | --- | --- |
 | `doppler-X.Y.Z-linux-x86_64.tar.gz`, `doppler-X.Y.Z-linux-aarch64.tar.gz` | the utilities for Linux |
-| `doppler-X.Y.Z-macos-arm64.tar.gz` | the utilities for macOS on Apple silicon |
+| `doppler-X.Y.Z-macos-arm64.tar.gz` | the utilities for macOS on Apple silicon, when the build and smoke test run |
 | `doppler-X.Y.Z-src.tar.gz` | the source those binaries were built from |
 | `doppler-X.Y.Z-third-party-src.tar.gz` | the sources of the libraries linked into the Linux binaries |
 | `SHA256SUMS` | checksums of all of the above |
@@ -62,8 +62,7 @@ Runtime requirements:
   and the image codecs are linked into the programs, so a distribution's own Poppler is never
   loaded, whatever its version. On arm64, `doppler-md` and `pdftomarkdown` also load `libgcc_s.so.1`,
   which every glibc distribution installs by default. Not for musl systems (Alpine).
-- **macOS:** not in releases yet: the tree does not build on macOS, so use the container image there.
-  When it does: macOS 26 or newer on Apple silicon. The libraries it needs are in the tarball's
+- **macOS:** macOS 26 or newer on Apple silicon. For v0.2.0 and earlier, use the container image. The libraries it needs are in the tarball's
   `lib/`. The programs are signed ad hoc, not notarized: a tarball downloaded with a browser is
   quarantined, so download with `curl` or run `xattr -dr com.apple.quarantine doppler-*/`.
 - **Optional, both:** fonts and a fontconfig configuration (`/etc/fonts`), used when a PDF does
