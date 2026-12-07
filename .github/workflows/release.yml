@@ -189,9 +189,6 @@ jobs:
     needs: plan
     # macOS 26: the source uses floating-point std::from_chars, which Apple's libc++ provides from macOS 26 on
     runs-on: macos-26
-    # Not yet a release requirement: the tree does not build on macOS (pdfregions.cc redeclares glibc's snprintf).
-    # A release goes out without the macOS tarball until this job passes; remove this line then.
-    continue-on-error: true
     timeout-minutes: 60
     permissions:
       contents: read
@@ -284,8 +281,6 @@ jobs:
   smoke-macos:
     name: smoke test macos-arm64 (${{ matrix.runner }})
     needs: [plan, macos]
-    # Only when the macOS build produced a tarball; otherwise this job would wait for a macOS runner for nothing.
-    if: needs.macos.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -294,7 +289,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -374,12 +368,6 @@ jobs:
   assemble:
     name: release files and checksums
     needs: [plan, source, linux, macos, smoke-linux, smoke-macos, image-test, crate-check]
-    # macOS is optional (see the macos job): a failed, skipped or cancelled macOS build or smoke test, including a
-    # macOS runner that never arrives, must not hold back the Linux release. Every other job must pass.
-    if: >-
-      ${{ always() && needs.plan.result == 'success' && needs.source.result == 'success'
-      && needs.linux.result == 'success' && needs.smoke-linux.result == 'success'
-      && needs.image-test.result == 'success' && needs.crate-check.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -398,11 +386,9 @@ jobs:
           mkdir pin
           mv "dist/doppler-$SHA7-src.tar.gz" pin/
           cd dist
-          for name in src third-party-src linux-x86_64 linux-aarch64; do
+          for name in src third-party-src linux-x86_64 linux-aarch64 macos-arm64; do
             test -s "doppler-$VERSION-$name.tar.gz"
           done
-          # the macOS tarball is included only when its build passed (see the macos job)
-          [ -s "doppler-$VERSION-macos-arm64.tar.gz" ] || echo "::warning::no macOS tarball in this release"
           sha256sum doppler-* > SHA256SUMS
           cat SHA256SUMS
           {
@@ -467,7 +453,7 @@ jobs:
           | --- | --- |
           | \`doppler-$VERSION-linux-x86_64.tar.gz\` | Linux x86-64, glibc 2.28 or newer |
           | \`doppler-$VERSION-linux-aarch64.tar.gz\` | Linux arm64, glibc 2.28 or newer |
-          | \`doppler-$VERSION-macos-arm64.tar.gz\` (when present) | macOS 26 or newer, Apple silicon |
+          | \`doppler-$VERSION-macos-arm64.tar.gz\` | macOS 26 or newer, Apple silicon |
           | \`doppler-$VERSION-src.tar.gz\` | the source of these binaries (GPL-2.0-or-later) |
           | \`doppler-$VERSION-third-party-src.tar.gz\` | sources of the libraries linked into the Linux binaries |
 
