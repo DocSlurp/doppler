@@ -76,6 +76,9 @@ usage: pdftomarkdown [--html] [--math] [--markers] [--strict] [--stream | --wind
                  between paragraphs or inside a line, and charts and diagrams drawn with paths:
                  ![image](images/page-0012/figure-001.svg) (pdftotext -images); report: images.
                  The link is the image's path under --images-dir, the same with or without it
+  --table-markers  only the table markers of --markers: <!-- doppler:table method=M confidence=C -->
+                 before each table (confidence 0.00-1.00, empty when too large to judge);
+                 report: tables (per-table confidence and its components)
   --page-markers start each page with <!-- doppler:page N --> (its PDF page number); report:
                  page_numbers. Pages are also joined by form feeds: chunk k is page first+k
 %WINDOW%  --page-info    report: page_info, per page its crop box size as pdfinfo prints it, its word and
@@ -446,6 +449,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
             "--recover-fonts" => pass.push("-recover-fonts".into()),
             "--math" => opts.math = true,
             "--markers" => opts.markers = true,
+            "--table-markers" => opts.table_markers = true,
             "--page-info" => page_sizes = true,
             "--page-markers" => opts.page_markers = true,
             "--strict" => strict = true,

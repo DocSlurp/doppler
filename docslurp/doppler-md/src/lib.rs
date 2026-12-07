@@ -769,6 +769,11 @@ pub struct Options {
     /// [`images`]). Needs `pdftotext -images`; off, image records are ignored and the output
     /// is unchanged.
     pub markers: bool,
+    /// Only the table markers of [`Options::markers`]: a `<!-- doppler:table method=M
+    /// confidence=C -->` comment before each table and its entry in the report's `tables`
+    /// (`--table-markers`), for a caller that routes tables on their confidence. Implied by
+    /// `markers`.
+    pub table_markers: bool,
     /// Start each page with a sealed `<!-- doppler:page N -->` line (its PDF page number); the
     /// report lists the pages written (`page_numbers`).
     pub page_markers: bool,
@@ -1143,7 +1148,7 @@ impl<'p> Converter<'p> {
             carry_unsure_at_first: false,
             context_lines: 0,
             context_words: 0,
-            seal: if o.markers || o.page_markers { images::seal() } else { String::new() },
+            seal: if o.markers || o.page_markers || o.table_markers { images::seal() } else { String::new() },
             headings: None,
             headings_at_end: false,
             linker: extract::layout::Linker::default(),
@@ -1311,7 +1316,7 @@ impl<'p> Converter<'p> {
         } else {
             md
         };
-        if !self.o.markers && !self.o.page_markers {
+        if !self.o.markers && !self.o.page_markers && !self.o.table_markers {
             return md;
         }
         let len = self.report.images.len();
@@ -1661,6 +1666,8 @@ impl<'p> Converter<'p> {
                 }
                 if self.o.markers {
                     self.carry = layout.stitch(&self.carry, page.height, p, &self.seal);
+                }
+                if self.o.markers || self.o.table_markers {
                     layout.mark_tables(
                         &page,
                         &drop,
