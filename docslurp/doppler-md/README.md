@@ -602,8 +602,9 @@ writes the removed lines to FILE for a caller that wants them as context, as JSO
   be reached is refused) and name, however spelled (`sub/../a.md`, `link/a.md`); nor anything
   inside the `--images-dir` or `--images-resume` folder (its manifest, a page folder), checked
   by walking FILE's folder up to the root; nor, for an existing FILE, by device and inode, the
-  input, standard output when it is a file, or the file open on `--page-facts-fd N` (exit
-  status 2). A FILE that
+  input, the `--batch` manifest, this process's standard output or input when they are files (a
+  batch's result lines), or the file open on `--page-facts-fd N` (refused too when that file
+  cannot be identified). No other output may be FILE's staging name either (exit status 2). A FILE that
   cannot be written keeps the Markdown: exit status 6. Not with `--estimate-body` or
   `--images-plan` (exit status 2).
 - **Unchanged:** the Markdown, the `--report` line and the exit status are the same bytes with

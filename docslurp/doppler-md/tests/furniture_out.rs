@@ -697,3 +697,80 @@ fn the_page_facts_descriptor_file_is_refused() {
     assert_eq!(r.status.code(), Some(0), "{}", String::from_utf8_lossy(&r.stderr));
     assert!(std::fs::read_to_string(&out).unwrap().starts_with("{\"type\":\"header\""));
 }
+
+#[test]
+fn a_batch_never_replaces_its_results_manifest_or_a_staging_name() {
+    let Some(exe) = need_pdftotext() else { return };
+    let dir = Scratch::new("batch-streams");
+    let input = dir.path("a.pdf");
+    std::fs::write(&input, pdf("Stream head", 2)).unwrap();
+    let p = |n: &str| dir.path(n).to_str().unwrap().to_string();
+    let manifest = dir.path("m.jsonl");
+    let results = dir.path("results.jsonl");
+    std::fs::write(
+        &manifest,
+        format!(
+            "{}\n{}\n{}\n",
+            serde_json::json!({"input": input, "output": p("ra.md"), "furniture_out": p("results.jsonl")}),
+            serde_json::json!({"input": input, "output": p("rb.md"), "furniture_out": p("m.jsonl")}),
+            serde_json::json!({"input": input, "output": p("rc.md"), "furniture_out": p("ok.jsonl")}),
+        ),
+    )
+    .unwrap();
+    let before = std::fs::read(&manifest).unwrap();
+    // the result lines go to a file: the first line may not name it
+    let r = Command::new(PDFTOMARKDOWN)
+        .args(["--batch", manifest.to_str().unwrap()])
+        .env("PDFTOTEXT", &exe)
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&results).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(1));
+    let lines: Vec<Value> =
+        std::fs::read_to_string(&results).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines[0]["type"], "header", "{lines:?}");
+    for k in [1, 2] {
+        assert_eq!(
+            (&lines[k]["status"], &lines[k]["exit_code"]),
+            (&Value::from("failed"), &Value::from(2)),
+            "{lines:?}"
+        );
+    }
+    assert_eq!(lines[3]["status"], "ok");
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    assert!(!dir.path("ra.md").exists() && !dir.path("rb.md").exists());
+    assert!(dir.path("ok.jsonl").exists());
+
+    // an output at FILE's staging name (`.NAME.PID.furniture.part`, PID the batch's: the shell
+    // writes the manifest with its own $$ and then execs the batch)
+    let staged = dir.path("s.jsonl");
+    let script = r#"printf '{"input":"%s","output":"%s/.s.jsonl.%s.furniture.part","furniture_out":"%s/s.jsonl"}\n' "$1" "$2" "$$" "$2" > "$2/m2.jsonl"; exec "$0" --batch "$2/m2.jsonl""#;
+    let r = Command::new("sh")
+        .args(["-c", script, PDFTOMARKDOWN, input.to_str().unwrap(), dir.0.to_str().unwrap()])
+        .env("PDFTOTEXT", &exe)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let lines: Vec<Value> =
+        String::from_utf8(r.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!((&lines[1]["status"], &lines[1]["exit_code"]), (&Value::from("failed"), &Value::from(2)), "{lines:?}");
+    assert!(lines[1]["messages"].to_string().contains("staged"), "{lines:?}");
+    assert!(!staged.exists());
+    assert!(!dir.names().iter().any(|n| n.ends_with(".part")), "{:?}", dir.names());
+}
+
+#[test]
+fn an_unreadable_facts_descriptor_is_refused() {
+    let Some(exe) = need_pdftotext() else { return };
+    let dir = Scratch::new("facts-fd-closed");
+    let input = dir.path("a.pdf");
+    std::fs::write(&input, pdf("Facts head", 2)).unwrap();
+    let out = dir.path("out.jsonl");
+    std::fs::write(&out, b"kept\n").unwrap();
+    // descriptor 57 is not open: its file cannot be compared with FILE, so FILE is not replaced
+    let r = run(&exe, &[&input], &["--page-facts-fd", "57", "--furniture-out", out.to_str().unwrap()]);
+    assert_eq!(r.status.code(), Some(2), "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("--page-facts-fd 57"));
+    assert_eq!(std::fs::read(&out).unwrap(), b"kept\n");
+}

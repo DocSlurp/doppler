@@ -727,6 +727,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
                 ("--page-facts", facts_path.as_deref().map(Path::new)),
                 ("--images-plan-out", plan_out.as_deref().map(Path::new)),
                 ("--images-dir", images.dir.as_deref().map(Path::new)),
+                ("the batch manifest", batch::MANIFEST.get().map(|(p, _)| p.as_path())),
             ]
             .into_iter()
             .filter_map(|(what, p)| Some((what, p?)))
@@ -1217,11 +1218,14 @@ fn reserve_furniture(
     let id = |m: std::fs::Metadata| (m.dev(), m.ino());
     let f = ReplaceFile::reserve(path)?;
     let key = f.key()?;
+    let staging = f.staging_key()?;
     for (what, other) in others {
         // the others are reached as their writers reach them, following symbolic links (FILE's
-        // own folder has none); one that cannot be checked is refused, not assumed different
+        // own folder has none); one that cannot be checked is refused, not assumed different.
+        // None may be FILE's staging name either (it would be renamed over FILE)
         match dest_key_following(other) {
             Ok(k) if k == key => return Err(format!("is {what}")),
+            Ok(k) if k == staging => return Err(format!("is staged where {what} goes")),
             Ok(_) => {}
             Err(e) => return Err(format!("cannot be checked against {what}: {e}")),
         }
@@ -1237,11 +1241,31 @@ fn reserve_furniture(
         if std::fs::metadata(input).ok().map(id) == Some(existing) {
             return Err("is the input".into());
         }
-        // the facts descriptor's file (/dev/fd/N reaches the open file itself)
-        if let Some(n) = facts_fd
-            && std::fs::metadata(format!("/dev/fd/{n}")).ok().map(id) == Some(existing)
-        {
-            return Err("is the file of --page-facts-fd".into());
+        // the facts descriptor's file (/dev/fd/N or /proc/self/fd/N reach the open file
+        // itself); one whose identity cannot be read is refused, not assumed different
+        if let Some(n) = facts_fd {
+            let open = std::fs::metadata(format!("/dev/fd/{n}"))
+                .or_else(|_| std::fs::metadata(format!("/proc/self/fd/{n}")))
+                .map_err(|e| format!("cannot be checked against the file of --page-facts-fd {n}: {e}"))?;
+            if id(open) == existing {
+                return Err("is the file of --page-facts-fd".into());
+            }
+        }
+        // the batch manifest as read, and this process's own stdout (a batch's result lines)
+        // and stdin, when they are files
+        if batch::MANIFEST.get().is_some_and(|(_, m)| *m == existing) {
+            return Err("is the batch manifest".into());
+        }
+        let regular = |st: rustix::fs::Stat| {
+            (rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::RegularFile).then_some(st)
+        };
+        for (what, st) in [
+            ("standard output", rustix::fs::fstat(rustix::stdio::stdout()).ok().and_then(regular)),
+            ("standard input", rustix::fs::fstat(rustix::stdio::stdin()).ok().and_then(regular)),
+        ] {
+            if st.is_some_and(|st| dev_ino(&st) == existing) {
+                return Err(format!("is {what}"));
+            }
         }
         let stdout = match out {
             Output::Stdout => rustix::fs::fstat(rustix::stdio::stdout()).ok().filter(|st| {

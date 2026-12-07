@@ -35,6 +35,10 @@ const PER_FILE_ONLY: [&str; 9] = [
     "--help",
 ];
 
+/// The batch's manifest file: its path and (device, inode), from the descriptor read (no
+/// `--furniture-out` may replace it). Unset for a manifest on stdin (stdin is checked itself).
+pub static MANIFEST: std::sync::OnceLock<(PathBuf, (u64, u64))> = std::sync::OnceLock::new();
+
 /// The longest manifest line (bytes); a longer one is reported as invalid and skipped.
 const MAX_LINE: usize = 1 << 20;
 
@@ -66,7 +70,19 @@ pub fn main(args: &[OsString]) -> Option<u8> {
         Box::new(std::io::stdin().lock())
     } else {
         match std::fs::File::open(manifest) {
-            Ok(f) => Box::new(std::io::BufReader::new(f)),
+            Ok(f) => {
+                use std::os::unix::fs::MetadataExt;
+                match f.metadata() {
+                    Ok(m) => {
+                        let _ = MANIFEST.set((PathBuf::from(manifest), (m.dev(), m.ino())));
+                    }
+                    Err(e) => {
+                        diag::message(format!("pdftomarkdown: --batch {}: {e}", Path::new(manifest).display()));
+                        return Some(2);
+                    }
+                }
+                Box::new(std::io::BufReader::new(f))
+            }
             Err(e) => {
                 diag::message(format!("pdftomarkdown: --batch {}: {e}", Path::new(manifest).display()));
                 return Some(2);

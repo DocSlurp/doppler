@@ -478,6 +478,12 @@ impl ReplaceFile {
         rustix::fs::statat(&self.parent, &self.name, AtFlags::SYMLINK_NOFOLLOW).ok().map(|st| dev_ino(&st))
     }
 
+    /// Where the staged file lands before the rename (see [`DestKey`]): nothing else may be
+    /// written there.
+    pub fn staging_key(&self) -> Result<DestKey, String> {
+        key_of(&self.parent, self.staging_name())
+    }
+
     /// The temporary name this process stages under.
     pub fn staging_name(&self) -> std::ffi::OsString {
         let mut tmp = std::ffi::OsString::from(".");
