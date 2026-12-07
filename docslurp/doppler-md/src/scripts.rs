@@ -172,7 +172,24 @@ fn relation(w: &Word, at: Level, p: &Params) -> Option<Option<Kind>> {
 }
 
 fn scriptable(w: &Word) -> bool {
-    w.rot == 0 && !w.text.is_empty() && w.text.chars().count() <= MAX_SCRIPT_CHARS && !w.text.contains(' ')
+    w.rot == 0 && !w.text.is_empty() && w.text.chars().count() <= MAX_SCRIPT_CHARS && !w.text.contains(' ') && !has_tall_piece(w)
+}
+
+/// A piece of a tall delimiter or operator drawn from stacked glyphs: the bracket, parenthesis
+/// and brace pieces (U+239B..U+23B3), the integral halves and extender (U+2320, U+2321, U+23AE)
+/// and the summation top and bottom (U+23B2, U+23B3). Their glyphs sit above or below the line's
+/// baseline by design, so a word holding one is never a script, and a word of pieces only is
+/// never the base a script is attached to: the text after it starts a new base.
+fn is_tall_piece(c: char) -> bool {
+    matches!(c, '\u{239B}'..='\u{23B3}' | '\u{2320}' | '\u{2321}')
+}
+
+fn has_tall_piece(w: &Word) -> bool {
+    w.text.chars().any(is_tall_piece)
+}
+
+fn only_tall_pieces(w: &Word) -> bool {
+    !w.text.is_empty() && w.text.chars().all(is_tall_piece)
 }
 
 /// Rewrites the script runs of one line; `None` when it has none.
@@ -208,6 +225,19 @@ fn rewrite_line(line: &Line, p: &Params) -> Option<Line> {
     }
 
     for w in words {
+        if only_tall_pieces(w) {
+            // a tall delimiter's pieces: no script attaches to them or across them
+            if !open.is_empty() {
+                let gap = w.x0 - out.last().map_or(w.x0, |l: &Word| l.x1);
+                close(&mut out, &mut open);
+                if let Some(last) = out.last_mut() {
+                    last.space = gap > 0.15 * pmax(base.map_or(w.size, |b| b.size), 1.0);
+                }
+            }
+            out.push(w.clone());
+            base = None;
+            continue;
+        }
         let Some(at) = base else {
             base = Some(Level { size: w.size, base: w.base });
             out.push(w.clone());
@@ -580,6 +610,28 @@ mod tests {
         // a line's first word
         let t = text(vec![word("4", 0.0, 4.0, 7.0, 96.0, true), word("To", 6.0, 15.0, 10.0, 100.0, true)]);
         assert_eq!(t, "4 To");
+    }
+
+    #[test]
+    fn tall_delimiter_pieces_are_never_scripts_or_bases() {
+        // `= ⎛⎝ΔQE⎞⎠ΔL`: the bracket pieces sit high and low by design, smaller than the text
+        let t = text(vec![
+            word("=", 0.0, 6.0, 10.0, 100.0, true),
+            word("⎛⎝", 8.0, 14.0, 8.0, 96.0, false),
+            word("ΔQE", 14.0, 30.0, 10.0, 100.0, false),
+            word("⎞⎠", 30.0, 36.0, 8.0, 104.0, false),
+            word("ΔL", 36.0, 48.0, 10.0, 100.0, true),
+        ]);
+        assert_eq!(t, "= ⎛⎝ΔQE⎞⎠ΔL");
+        // a real subscript after a bracket piece's word still attaches to its own base
+        let t = text(vec![
+            word("⎡(ε", 0.0, 12.0, 10.0, 100.0, false),
+            word("1", 12.0, 16.0, 7.0, 103.0, true),
+            word("⎤⎦", 20.0, 26.0, 8.0, 96.0, true),
+        ]);
+        assert_eq!(t, "⎡(ε₁ ⎤⎦");
+        let t = text(vec![word("(ε", 0.0, 12.0, 10.0, 100.0, false), word("1", 12.0, 16.0, 7.0, 103.0, true)]);
+        assert_eq!(t, "(ε₁");
     }
 
     #[test]
