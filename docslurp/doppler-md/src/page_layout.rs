@@ -1086,7 +1086,8 @@ fn header_block(lines: &[Rc<Line>], tab: &PlacedTable, top: f64, p: &Params) -> 
                 _ => level.push((a, b, label)),
             }
         }
-        if !level.iter().any(|c| c.1 >= 1) {
+        // a level labels value columns: a cell starting past the label column
+        if !level.iter().any(|c| c.0 >= 1) {
             return None;
         }
         levels.push(level);
