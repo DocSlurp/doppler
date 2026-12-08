@@ -250,14 +250,56 @@ fn a_link_that_could_be_a_path_stays_broken_beside_markers() {
 }
 
 #[test]
-fn a_bang_before_a_link_does_not_make_an_image() {
-    // `!` glued to the linked word: `![example.org](uri)` would load the URI as an image
-    let body = line(&[("Hi!", 72.0, 87.0, 10.0, 100.0, false), ("example.org", 87.0, 142.0, 10.0, 100.0, true)]);
-    let l = r#"<link xMin="88" yMin="88" xMax="141" yMax="103" uri="https://example.org"/>"#;
-    assert_eq!(convert(&page(&body, l)), "Hi\\![example.org](https://example.org)");
+fn the_text_cannot_make_a_kept_link_an_image() {
+    // the text opens an image (`![a\`, `![x` and a code span) right before a linked word, so
+    // its `![` would pair with the `](` of the link the converter keeps
+    let l = r#"<link xMin="93" yMin="88" xMax="111" yMax="103" uri="https://text.example/t.png"/>"#;
+    let glued = line(&[
+        ("![a\\", 72.0, 92.0, 10.0, 100.0, false),
+        ("b", 92.0, 112.0, 10.0, 100.0, true),
+        ("tail", 115.0, 135.0, 10.0, 100.0, true),
+    ]);
+    let code = line(&[
+        ("![x", 72.0, 87.0, 10.0, 100.0, true),
+        ("`", 89.0, 91.0, 10.0, 100.0, true),
+        ("q`r", 93.0, 111.0, 10.0, 100.0, true),
+        ("tail", 115.0, 135.0, 10.0, 100.0, true),
+    ]);
     for (name, o) in each_marker_option() {
-        let md = convert_with(&page(&body, l), &o);
-        assert!(md.contains("Hi\\![example.org](https://example.org)"), "{name}: {md}");
+        let md = convert_with(&page(&glued, l), &o);
+        assert!(md.contains("!\u{200b}[a\\[b](https://text.example/t.png) tail"), "{name}: {md}");
+        assert!(!md.contains("!["), "{name}: {md}");
+        let md = convert_with(&page(&code, l), &o);
+        assert!(md.contains("!\u{200b}[x ` [q`r](https://text.example/t.png) tail"), "{name}: {md}");
+        assert!(!md.contains("!["), "{name}: {md}");
+        // the opener at the end of one page, the link at the start of the next: no page holds
+        // an `![` for a caller's join to complete
+        let first = line(&text_line("Some words and then ![x `", 100.0));
+        let second = line(&[("q`r", 93.0, 111.0, 10.0, 100.0, true), ("tail", 115.0, 135.0, 10.0, 100.0, true)]);
+        let two = format!(
+            r#"<doc><page width="612" height="792"><flow><block>{first}</block></flow></page><page width="612" height="792">{l}<flow><block>{second}</block></flow></page></doc>"#
+        );
+        let md = convert_with(&two, &o);
+        assert_no_seal(&md);
+        assert!(md.contains("[q`r](https://text.example/t.png)"), "{name}: {md}");
+        assert!(!md.contains("!["), "{name}: {md}");
+    }
+}
+
+#[test]
+fn a_link_without_a_host_of_its_own_stays_broken_beside_markers() {
+    // an empty or dotted host is a path beside the document to some resolvers
+    let body = line(&text_line("See example.org for details and here.", 100.0));
+    for uri in
+        ["https:///images/page%2D0001/image-001.webp", "https://%2e/images/page%2D0001/image-001.webp", "http://"]
+    {
+        let l = format!(r#"<link xMin="70" yMin="88" xMax="140" yMax="103" uri="{uri}"/>"#);
+        assert_eq!(convert(&page(&body, &l)), format!("[See example.org]({uri}) for details and here."), "{uri}");
+        for (name, o) in each_marker_option() {
+            let md = convert_with(&page(&body, &l), &o);
+            assert_no_seal(&md);
+            assert_eq!(md.matches("](").count(), 0, "{name} {uri}: {md}");
+        }
     }
 }
 

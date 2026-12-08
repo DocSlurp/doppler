@@ -401,12 +401,17 @@ writes it (`<table>`, `<tr>`, `<td>`, ... with no attribute but `dir="rtl"`, `ro
 `colspan`, which loads nothing), script tags as it writes them (`<sup>`, `</sup>`, `<sub>`,
 `</sub>` with no attribute, which load nothing either) and the converter's own sealed comments.
 The converter's own links from link annotations stay links: they carry the seal while the page
-is laid out, and one is kept when its URI starts with `http://`, `https://` or `mailto:` (in any
-case), so it names its own host or a mailbox and no decoding turns it into a path of this
-document. A URI that starts `http:` or `https:` without the `//` is a relative reference on a
-web page; with a marker option it is written broken, like a link of the PDF's text. The
-`doppler` and `page-` rules above apply inside a kept URI too. Only the converter can therefore
-put a link, an image path or a `doppler:` comment into the Markdown. A marker whose
+is laid out, and one is kept when its URI is `mailto:`, or `http://` or `https://` (in any case)
+and a plain host (ASCII letters, digits, `.`, `-`, `_`, an optional `:port`), so it names its
+own host or a mailbox and no decoding turns it into a path of this document. With a marker
+option any other annotation URI is written broken, like a link of the PDF's text: one without
+the `//` or without a host (`http:images/...`, `https:///images/...`, `https://%2e/...`: a
+relative reference to some resolvers), and one with user info, a bracketed address or a host
+outside ASCII. The `doppler` and `page-` rules above apply inside a kept URI too. So that the
+text cannot make a kept link an image by opening one before it, a zero-width space also goes
+between `!` and `[` of every `![` but the ones of the converter's picture markers. Only the
+converter can therefore put a link, an image path or a `doppler:` comment into the Markdown,
+and only its picture markers an image. A marker whose
 note was dropped (past 100,000 images in a document) keeps the neutral `doppler-image:<id>`
 form: it has no manifest entry and no file. A caller should parse markers only from runs made with
 `--markers`, match them case-sensitively, and still trust only ids and paths that the report or
@@ -1598,10 +1603,10 @@ scripts as LaTeX itself). Everything else is unchanged.
   of the PDF has no address in the Markdown) stay plain text. The URI is checked again here, at
   most 2,048 bytes, with spaces, parentheses, brackets, angle brackets, quotes, backslashes,
   `|`, `` ` ``, braces, `^` and anything outside printable ASCII percent-encoded, so it cannot
-  end the link, start another or break the line; `[`, `]` and `\` in the link text are escaped,
-  and a `!` just before the link is written `\!`, so the link cannot become an image. With a
-  marker option (`--markers`, `--table-markers`, `--page-markers`) these links stay links while
-  the links of the PDF's text are broken (see [Restitching markers](#restitching-markers---markers)).
+  end the link, start another or break the line; `[`, `]` and `\` in the link text are escaped.
+  With a marker option (`--markers`, `--table-markers`, `--page-markers`) these links stay links
+  while the links and images of the PDF's text are broken (see
+  [Restitching markers](#restitching-markers---markers)).
   Links are written in paragraphs, headings, captions and list items after every layout decision
   was made on the plain text; table cells keep plain text. Page facts never carry URIs.
 - **Form fields** (`pdftotext -annots`). A filled text or choice field's value is written after
