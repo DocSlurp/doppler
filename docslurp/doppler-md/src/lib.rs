@@ -1315,7 +1315,7 @@ impl<'p> Converter<'p> {
 
     fn emit_joined_pages(&mut self, pages: Vec<table_join::JoinPage>, out: &mut dyn FnMut(usize, String)) {
         for page in pages {
-            let body = page.layout.markdown(self.o.tables, self.o.math);
+            let body = page.layout.markdown(self.o.tables, self.o.math, &self.seal);
             let body = with_scan_marker(page.scan_marker, body);
             out(
                 if self.record_metadata { page.number as usize } else { page.index },
@@ -1698,8 +1698,17 @@ impl<'p> Converter<'p> {
         self.spent += placing.used;
         let doc_left = doc_left - placing.used as f64;
         let mut budget = Budget::new(pyc::pmin(p.max_page_work, doc_left));
-        let layout = match PageLayout::within(&page, &drop, body, &body_color, p, self.o.tables, &mut budget, &figures)
-        {
+        let layout = match PageLayout::within(
+            &page,
+            &drop,
+            body,
+            &body_color,
+            p,
+            self.o.tables,
+            &mut budget,
+            &figures,
+            &self.seal,
+        ) {
             Some(mut layout) => {
                 if let Some(table) = &mut self.headings {
                     layout.relevel(table, p, &mut budget);
@@ -1768,7 +1777,9 @@ impl<'p> Converter<'p> {
                 self.emit_joined_pages(ready, out);
                 None
             }
-            (Ok(layout), None) => Some(with_scan_marker(scan_marker, layout.markdown(self.o.tables, self.o.math))),
+            (Ok(layout), None) => {
+                Some(with_scan_marker(scan_marker, layout.markdown(self.o.tables, self.o.math, &self.seal)))
+            }
             (Err(md), _) => {
                 self.flush_joined_pages(out);
                 Some(with_scan_marker(scan_marker, md))
