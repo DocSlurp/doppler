@@ -130,6 +130,7 @@ impl PageLayout {
         format: TableFormat,
         budget: &mut Budget,
         figures: &[Figure],
+        seal: &str,
     ) -> Option<Self> {
         // the labels of a vector figure are written after its marker, not in the flow
         let labelled: HashSet<usize> = figures.iter().flat_map(|f| f.labels.iter().copied()).collect();
@@ -155,8 +156,8 @@ impl PageLayout {
         let mut rendered = Vec::with_capacity(groups.len());
         for g in groups {
             let no_drop = vec![false; g.page.lines.len()];
-            let sub = PageLayout::within(&g.page, &no_drop, body, body_color, p, format, budget, &[])?;
-            let parts: Vec<String> = render_blocks(sub.blocks, format, p.display_math_paragraphs)
+            let sub = PageLayout::within(&g.page, &no_drop, body, body_color, p, format, budget, &[], seal)?;
+            let parts: Vec<String> = render_blocks(sub.blocks, format, p.display_math_paragraphs, seal)
                 .into_iter()
                 .filter(|s| !strip(s).is_empty())
                 .collect();
@@ -360,8 +361,9 @@ impl PageLayout {
         }
     }
 
-    pub(crate) fn markdown(self, tables: TableFormat, math: bool) -> String {
-        render_blocks(self.blocks, tables, math)
+    /// The page's Markdown; `seal` goes into its links (see [`crate::annots::link_text`]).
+    pub(crate) fn markdown(self, tables: TableFormat, math: bool, seal: &str) -> String {
+        render_blocks(self.blocks, tables, math, seal)
             .into_iter()
             .filter(|s| !strip(s).is_empty())
             .collect::<Vec<_>>()
@@ -992,7 +994,7 @@ pub(crate) fn finish_region(items: Vec<FlowItem>, p: &Params) -> Vec<Block> {
     out
 }
 
-pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool) -> Vec<String> {
+pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool, seal: &str) -> Vec<String> {
     let mut linked: Vec<Vec<(Rc<str>, Option<Rc<str>>)>> = blocks
         .iter()
         .map(|b| match b {
@@ -1035,7 +1037,7 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool)
                 },
                 Block::Text { text, caption, heading, list, .. } => {
                     // links last: every decision above was made on the plain text
-                    let text = crate::annots::link_text(&text, &words);
+                    let text = crate::annots::link_text(&text, &words, seal);
                     if caption {
                         format!("*{text}*")
                     } else if heading != 0 {

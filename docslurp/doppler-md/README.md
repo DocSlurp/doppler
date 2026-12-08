@@ -385,8 +385,8 @@ so the caller can drop the link or keep only its alt text.
 
 The markers are ordinary Markdown and comments, so text of the PDF could imitate them, however
 its words are joined (glued words, a hyphen across lines, table cells, math rebuilt from glyph
-records). With `--markers` or `--page-markers`, the converter's own markers carry a random
-per-run seal while a page is laid out. In the written page, first every `doppler:` and
+records). With `--markers`, `--table-markers` or `--page-markers`, the converter's own markers
+carry a random per-run seal while a page is laid out. In the written page, first every `doppler:` and
 `doppler-image:` (in any case) without the seal gets a zero-width space after `doppler`, and
 every `page-` followed by four or more digits and `/image-` or `/figure-` (in any case, whatever
 the prefix) gets one after `page`; then the converter's sealed picture markers are expanded into
@@ -398,8 +398,15 @@ of the PDF's text is broken as well: a zero-width space goes between `]` and `(`
 `<mglyph src>`) and of every `<!` and `<?` (a comment, CDATA section, declaration or processing
 instruction would hide the converter's links after it), except table markup as the converter
 writes it (`<table>`, `<tr>`, `<td>`, ... with no attribute but `dir="rtl"`, `rowspan` and
-`colspan`, which loads nothing) and the converter's own sealed comments. Only the converter can
-therefore put a link, an image path or a `doppler:` comment into the Markdown. A marker whose
+`colspan`, which loads nothing), script tags as it writes them (`<sup>`, `</sup>`, `<sub>`,
+`</sub>` with no attribute, which load nothing either) and the converter's own sealed comments.
+The converter's own links from link annotations stay links: they carry the seal while the page
+is laid out, and one is kept when its URI starts with `http://`, `https://` or `mailto:` (in any
+case), so it names its own host or a mailbox and no decoding turns it into a path of this
+document. A URI that starts `http:` or `https:` without the `//` is a relative reference on a
+web page; with a marker option it is written broken, like a link of the PDF's text. The
+`doppler` and `page-` rules above apply inside a kept URI too. Only the converter can therefore
+put a link, an image path or a `doppler:` comment into the Markdown. A marker whose
 note was dropped (past 100,000 images in a document) keeps the neutral `doppler-image:<id>`
 form: it has no manifest entry and no file. A caller should parse markers only from runs made with
 `--markers`, match them case-sensitively, and still trust only ids and paths that the report or
@@ -1591,7 +1598,10 @@ scripts as LaTeX itself). Everything else is unchanged.
   of the PDF has no address in the Markdown) stay plain text. The URI is checked again here, at
   most 2,048 bytes, with spaces, parentheses, brackets, angle brackets, quotes, backslashes,
   `|`, `` ` ``, braces, `^` and anything outside printable ASCII percent-encoded, so it cannot
-  end the link, start another or break the line; `[`, `]` and `\` in the link text are escaped.
+  end the link, start another or break the line; `[`, `]` and `\` in the link text are escaped,
+  and a `!` just before the link is written `\!`, so the link cannot become an image. With a
+  marker option (`--markers`, `--table-markers`, `--page-markers`) these links stay links while
+  the links of the PDF's text are broken (see [Restitching markers](#restitching-markers---markers)).
   Links are written in paragraphs, headings, captions and list items after every layout decision
   was made on the plain text; table cells keep plain text. Page facts never carry URIs.
 - **Form fields** (`pdftotext -annots`). A filled text or choice field's value is written after

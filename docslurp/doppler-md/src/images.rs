@@ -42,8 +42,9 @@ pub(crate) fn is_marker(part: &str) -> bool {
 
 /// A seal for one conversion: four private-use characters (plane 15) drawn from 64 bits of the
 /// process's random hash keys. The converter's own markers carry it between `doppler` and the
-/// `:` or `-image:` that follows, so no text of the PDF (which cannot know it) can pass for one;
-/// [`unseal`] removes it from each page's Markdown, so the markers come out as documented.
+/// `:` or `-image:` that follows, and its links from link annotations carry it between `](` and
+/// the URI, so no text of the PDF (which cannot know it) can pass for either; [`unseal`] removes
+/// it from each page's Markdown, so the markers and links come out as documented.
 pub(crate) fn seal() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -67,11 +68,17 @@ pub(crate) fn seal() -> String {
 /// `<p style=...>`: any element can load a URL), and after the `<` of every `<!` and `<?` (a
 /// comment, CDATA section or processing instruction would hide the converter's links that
 /// follow), except table markup as the converter writes it (attribute-free, or `dir="rtl"`,
-/// `rowspan`, `colspan`) and the converter's sealed page markers. Then the converter's own sealed
+/// `rowspan`, `colspan`), script tags as it writes them (`<sup>`, `</sup>`, `<sub>`, `</sub>`,
+/// attribute-free: they load nothing either) and the converter's sealed page markers. The
+/// converter's own links from link annotations are kept: `](`, the seal, and a URI
+/// [`kept_link`] accepts (checked when the link was written and again here). The `doppler` and
+/// `page-` rules apply inside a kept URI as everywhere else. Then the converter's own sealed
 /// picture markers are expanded:
 /// `expand` maps a marker's id (`pN.M`, `pN.gK`) to its link (`None` keeps
 /// `doppler-image:<id>`). Last, the seal goes, leaving the converter's other markers exactly as
-/// documented. Only expansion can therefore put a link, and an image path, into the Markdown.
+/// documented. Only the converter can therefore put a link into the Markdown, and only expansion
+/// an image path: a kept link is to an absolute `http://`, `https://` or `mailto:` URI, which no
+/// decoding turns into a path of this document.
 pub(crate) fn unseal(md: &str, seal: &str, expand: &dyn Fn(&str) -> Option<String>) -> String {
     let bytes = md.as_bytes();
     let mut out = String::with_capacity(md.len());
@@ -80,12 +87,17 @@ pub(crate) fn unseal(md: &str, seal: &str, expand: &dyn Fn(&str) -> Option<Strin
     // the converter's own markers open with `](doppler<seal>-image:`, its page markers with
     // `<!-- doppler<seal>:`
     let own = format!("](doppler{seal}");
+    // its links from link annotations open with `](<seal>`
+    let own_link = format!("]({seal}");
     let own_comment = format!("<!-- doppler{seal}:");
     let mut i = 0;
     while i + 1 < bytes.len() {
         // a link of the PDF's text: `](` or `]:`, unless it is a sealed marker of the converter
         if bytes[i] == b']' && (bytes[i + 1] == b'(' || bytes[i + 1] == b':') {
-            if seal.is_empty() || !md[i..].starts_with(&own) {
+            let kept = !seal.is_empty()
+                && (md[i..].starts_with(&own)
+                    || (md[i..].starts_with(&own_link) && link_scheme_at(bytes, i + own_link.len())));
+            if !kept {
                 out.push_str(&md[from..i + 1]);
                 out.push('\u{200b}');
                 from = i + 1;
@@ -98,7 +110,7 @@ pub(crate) fn unseal(md: &str, seal: &str, expand: &dyn Fn(&str) -> Option<Strin
         // table markup the converter writes itself (attribute-free, or `dir`, `rowspan`,
         // `colspan` with plain values)
         if bytes[i] == b'<' && tag_start_at(bytes, i + 1) {
-            if let Some(len) = own_table_tag_at(bytes, i) {
+            if let Some(len) = own_table_tag_at(bytes, i).or_else(|| script_tag_at(bytes, i)) {
                 i += len;
                 continue;
             }
@@ -218,6 +230,33 @@ fn own_table_tag_at(b: &[u8], i: usize) -> Option<usize> {
             _ => return None,
         }
     }
+}
+
+/// The length of the tag at `b[i..]` (from its `<`) when it is a script tag exactly as the
+/// converter writes it (`scripts::tags`): `<sup>`, `</sup>`, `<sub>` or `</sub>`, lower case,
+/// with no attribute. Such a tag loads nothing and hides nothing after it, whether the converter
+/// or the text of the PDF wrote it.
+fn script_tag_at(b: &[u8], i: usize) -> Option<usize> {
+    const TAGS: [&[u8]; 4] = [b"<sup>", b"</sup>", b"<sub>", b"</sub>"];
+    let rest = b.get(i..)?;
+    TAGS.iter().find(|t| rest.starts_with(t)).map(|t| t.len())
+}
+
+/// Whether `uri` is one the converter keeps as a link beside its markers: it starts with
+/// `http://`, `https://` or `mailto:` (any case). With the `//`, an `http` or `https` URI names
+/// its own host, and `mailto:` has no path: whatever a renderer decodes in the rest, such a
+/// link cannot resolve to a file of this document. (`http:images/...` and `https:/images/...`
+/// are relative references to a renderer whose page has that scheme; they are not kept.)
+pub(crate) fn kept_link(uri: &str) -> bool {
+    link_scheme_at(uri.as_bytes(), 0)
+}
+
+/// Whether `b[i..]` starts with a scheme [`kept_link`] accepts.
+fn link_scheme_at(b: &[u8], i: usize) -> bool {
+    let rest = b.get(i..).unwrap_or(&[]);
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|s| rest.len() >= s.len() && rest[..s.len()].eq_ignore_ascii_case(s.as_bytes()))
 }
 
 /// Whether `b[i..]` is four or more ASCII digits, then `/image-` or `/figure-` (any case).
@@ -687,4 +726,78 @@ fn insert_marker(page: &mut Page, li: usize, b: (f64, f64, f64, f64), marker: &s
     words.insert(at, word);
     let new = Line::new(words, line.block, line.flow);
     page.lines[li] = Rc::new(new);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEAL: &str = "\u{F0001}\u{F0002}\u{F0003}\u{F0004}";
+
+    fn plain(md: &str) -> String {
+        unseal(md, SEAL, &|_| None)
+    }
+
+    #[test]
+    fn the_converters_links_are_kept_and_the_texts_are_not() {
+        // sealed: the link as documented, without the seal
+        let md = format!("see [a]({SEAL}https://example.org/a%20b) and [b]({SEAL}MAILTO:a@b.org)");
+        assert_eq!(plain(&md), "see [a](https://example.org/a%20b) and [b](MAILTO:a@b.org)");
+        // text of the PDF that spells a link, a reference definition or an image
+        assert_eq!(plain("[a](https://example.org)"), "[a]\u{200b}(https://example.org)");
+        assert_eq!(plain("[a]: https://example.org"), "[a]\u{200b}: https://example.org");
+        assert_eq!(
+            plain("![a](images/page-0001/image-001.webp)"),
+            "![a]\u{200b}(images/page\u{200b}-0001/image-001.webp)"
+        );
+        // without a seal nothing is the converter's
+        assert_eq!(unseal("[a](https://example.org)", "", &|_| None), "[a]\u{200b}(https://example.org)");
+    }
+
+    #[test]
+    fn a_sealed_link_is_kept_only_to_an_absolute_uri() {
+        for uri in [
+            "http:images/page%2D0001/image-001.webp",
+            "https:/images/a.webp",
+            "images/a.webp",
+            "//example.org/a",
+            "javascript:alert%281%29",
+            "data:text/html,x",
+            "https:",
+            "mailto",
+            "",
+        ] {
+            let out = plain(&format!("[a]({SEAL}{uri})"));
+            assert!(out.starts_with("[a]\u{200b}("), "{uri}: {out:?}");
+            assert!(!out.contains(SEAL), "{uri}: {out:?}");
+        }
+        // at the very end of the text
+        assert_eq!(plain(&format!("[a]({SEAL}")), "[a]\u{200b}(");
+        // the marker and path rules reach inside a kept URI
+        assert_eq!(
+            plain(&format!("[a]({SEAL}https://example.org/page-0001/image-001.webp)")),
+            "[a](https://example.org/page\u{200b}-0001/image-001.webp)"
+        );
+        assert_eq!(
+            plain(&format!("[a]({SEAL}https://example.org/doppler:x)")),
+            "[a](https://example.org/doppler\u{200b}:x)"
+        );
+    }
+
+    #[test]
+    fn script_tags_are_kept_only_as_the_converter_writes_them() {
+        assert_eq!(plain("x<sup>2</sup> and H<sub>2</sub>O"), "x<sup>2</sup> and H<sub>2</sub>O");
+        for (tag, broken) in [
+            ("<sup onclick=x>", "<\u{200b}sup onclick=x>"),
+            ("<sup >", "<\u{200b}sup >"),
+            ("<SUP>", "<\u{200b}SUP>"),
+            ("</sub >", "<\u{200b}/sub >"),
+            ("<sub/>", "<\u{200b}sub/>"),
+            ("<super>", "<\u{200b}super>"),
+            ("<sup", "<\u{200b}sup"),
+            ("<a href=x>", "<\u{200b}a href=x>"),
+        ] {
+            assert_eq!(plain(tag), broken);
+        }
+    }
 }

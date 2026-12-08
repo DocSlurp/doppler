@@ -119,6 +119,18 @@ pub(crate) fn assign_links(page: &mut Page) -> usize {
 }
 
 /// A word's text with `[`, `]` and `\` escaped, for a link's text.
+/// Escapes a `!` that ends `out` unescaped.
+fn escape_bang(out: &mut String) {
+    let b = out.as_bytes();
+    if b.last() != Some(&b'!') {
+        return;
+    }
+    let slashes = b[..b.len() - 1].iter().rev().take_while(|&&c| c == b'\\').count();
+    if slashes % 2 == 0 {
+        out.insert(out.len() - 1, '\\');
+    }
+}
+
 fn escape_link_text(t: &str, out: &mut String) {
     for c in t.chars() {
         if matches!(c, '[' | ']' | '\\') {
@@ -162,7 +174,12 @@ pub(crate) fn unlink_split_links(paragraphs: &mut [Vec<(Rc<str>, Option<Rc<str>>
 /// `text` (a paragraph as written) with Markdown links over the runs of linked `words`. The
 /// words are found in the text in order; when one is not found (the text was rewritten past
 /// recognition), the text is returned unchanged.
-pub(crate) fn link_text(text: &str, words: &[(Rc<str>, Option<Rc<str>>)]) -> String {
+///
+/// `seal` (empty without a marker option, see [`crate::images::seal`]) goes between `](` and a
+/// URI that [`crate::images::kept_link`] accepts, so that [`crate::images::unseal`] can tell
+/// the converter's links from text of the PDF that spells one. A `!` just before a link is
+/// escaped: unescaped, it would turn the link into an image of the URI.
+pub(crate) fn link_text(text: &str, words: &[(Rc<str>, Option<Rc<str>>)], seal: &str) -> String {
     if words.is_empty() {
         return text.to_string();
     }
@@ -202,9 +219,13 @@ pub(crate) fn link_text(text: &str, words: &[(Rc<str>, Option<Rc<str>>)]) -> Str
             return text.to_string();
         }
         out.push_str(&text[pos..s]);
+        escape_bang(&mut out);
         out.push('[');
         escape_link_text(&text[s..e], &mut out);
         out.push_str("](");
+        if !seal.is_empty() && crate::images::kept_link(uri) {
+            out.push_str(seal);
+        }
         out.push_str(uri);
         out.push(')');
         pos = e;
@@ -422,15 +443,49 @@ mod tests {
             (Rc::from("details"), None),
         ];
         assert_eq!(
-            link_text("See example.org for details", &words),
+            link_text("See example.org for details", &words, ""),
             "[See example.org](https://example.org) for details"
         );
         // a word lost: unchanged
-        assert_eq!(link_text("See for details", &words), "See for details");
+        assert_eq!(link_text("See for details", &words, ""), "See for details");
         let words = vec![(Rc::from("a[1]"), u.clone())];
-        assert_eq!(link_text("a[1]", &words), "[a\\[1\\]](https://example.org)");
+        assert_eq!(link_text("a[1]", &words, ""), "[a\\[1\\]](https://example.org)");
         // a hyphen dropped at a line join
         let words = vec![(Rc::from("com-"), u.clone()), (Rc::from("puting"), u.clone())];
-        assert_eq!(link_text("computing", &words), "[computing](https://example.org)");
+        assert_eq!(link_text("computing", &words, ""), "[computing](https://example.org)");
+    }
+
+    #[test]
+    fn a_bang_before_a_link_cannot_make_it_an_image() {
+        let u: Option<Rc<str>> = Some(Rc::from("https://example.org"));
+        let words = vec![(Rc::from("Look!"), None), (Rc::from("here"), u.clone())];
+        assert_eq!(link_text("Look!here", &words, ""), "Look\\![here](https://example.org)");
+        // already escaped: left alone; an escaped backslash before it does not count
+        let words = vec![(Rc::from("Look\\!"), None), (Rc::from("here"), u.clone())];
+        assert_eq!(link_text("Look\\!here", &words, ""), "Look\\![here](https://example.org)");
+        let words = vec![(Rc::from("Look\\\\!"), None), (Rc::from("here"), u.clone())];
+        assert_eq!(link_text("Look\\\\!here", &words, ""), "Look\\\\\\![here](https://example.org)");
+        let words = vec![(Rc::from("Look!"), None), (Rc::from("here"), u.clone())];
+        // a space between: no image either way
+        assert_eq!(link_text("Look! here", &words, ""), "Look! [here](https://example.org)");
+        // a second link right after a first
+        let words =
+            vec![(Rc::from("a"), u.clone()), (Rc::from("!"), None), (Rc::from("b"), Some(Rc::from("https://b.org")))];
+        assert_eq!(link_text("a!b", &words, ""), "[a](https://example.org)\\![b](https://b.org)");
+    }
+
+    #[test]
+    fn a_seal_marks_only_absolute_links() {
+        let seal = "\u{F0001}\u{F0002}\u{F0003}\u{F0004}";
+        let link = |uri: &str| {
+            let uri = safe_uri(uri).unwrap();
+            link_text("x", &[(Rc::from("x"), Some(Rc::from(uri.as_str())))], seal)
+        };
+        assert_eq!(link("https://example.org/a"), format!("[x]({seal}https://example.org/a)"));
+        assert_eq!(link("HTTP://example.org"), format!("[x]({seal}HTTP://example.org)"));
+        assert_eq!(link("mailto:a@b.org"), format!("[x]({seal}mailto:a@b.org)"));
+        // no `//`: a relative reference where the page itself is http(s)
+        assert_eq!(link("http:images/page%2D0001/image-001.webp"), "[x](http:images/page%2D0001/image-001.webp)");
+        assert_eq!(link("https:/images/a.webp"), "[x](https:/images/a.webp)");
     }
 }

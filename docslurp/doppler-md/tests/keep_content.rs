@@ -199,6 +199,95 @@ fn links_become_markdown_links() {
     assert_eq!(convert(&page(&body, &l)), "See example.org for details and here.");
 }
 
+/// One conversion per marker option.
+fn each_marker_option() -> [(&'static str, Options); 3] {
+    [
+        ("markers", Options { markers: true, ..Options::default() }),
+        ("table_markers", Options { table_markers: true, ..Options::default() }),
+        ("page_markers", Options { page_markers: true, ..Options::default() }),
+    ]
+}
+
+fn assert_no_seal(md: &str) {
+    assert!(!md.chars().any(|c| ('\u{F0000}'..='\u{FFFFD}').contains(&c)), "{md:?}");
+}
+
+#[test]
+fn links_survive_the_marker_options() {
+    // a link annotation over the first two words; the text itself spells another link
+    let body = line(&text_line("See example.org for details and [here](https://text.example/x) now.", 100.0));
+    let links = r#"<link xMin="70" yMin="88" xMax="140" yMax="103" uri="https://example.org/a b(c)"/>"#;
+    let mail = r#"<link xMin="70" yMin="88" xMax="140" yMax="103" uri="MAILTO:a@b.org"/>"#;
+    for (name, o) in each_marker_option() {
+        let md = convert_with(&page(&body, links), &o);
+        assert_no_seal(&md);
+        assert!(md.contains("[See example.org](https://example.org/a%20b%28c%29) for details"), "{name}: {md}");
+        // only the annotation's link is one: the text's is still broken
+        assert!(md.contains("[here]\u{200b}(https://text.example/x) now."), "{name}: {md}");
+        assert_eq!(md.matches("](").count(), 1, "{name}: {md}");
+        let md = convert_with(&page(&body, mail), &o);
+        assert_no_seal(&md);
+        assert!(md.contains("[See example.org](MAILTO:a@b.org) for details"), "{name}: {md}");
+    }
+}
+
+#[test]
+fn a_link_that_could_be_a_path_stays_broken_beside_markers() {
+    // `http:` or `https:` without `//` is a relative reference on an http(s) page, and a
+    // renderer decodes `%2D`: beside markers such a link could name one of the document's images
+    let body = line(&text_line("See example.org for details and here.", 100.0));
+    for uri in ["http:images/page%2D0001/image-001.webp", "https:/images/page%2D0001/image-001.webp", "HTTPS:x"] {
+        let l = format!(r#"<link xMin="70" yMin="88" xMax="140" yMax="103" uri="{uri}"/>"#);
+        // without a marker option the link is written as before
+        assert_eq!(convert(&page(&body, &l)), format!("[See example.org]({uri}) for details and here."), "{uri}");
+        for (name, o) in each_marker_option() {
+            let md = convert_with(&page(&body, &l), &o);
+            assert_no_seal(&md);
+            assert!(md.contains(&format!("[See example.org]\u{200b}({uri}) for details")), "{name} {uri}: {md}");
+            assert_eq!(md.matches("](").count(), 0, "{name} {uri}: {md}");
+        }
+    }
+}
+
+#[test]
+fn a_bang_before_a_link_does_not_make_an_image() {
+    // `!` glued to the linked word: `![example.org](uri)` would load the URI as an image
+    let body = line(&[("Hi!", 72.0, 87.0, 10.0, 100.0, false), ("example.org", 87.0, 142.0, 10.0, 100.0, true)]);
+    let l = r#"<link xMin="88" yMin="88" xMax="141" yMax="103" uri="https://example.org"/>"#;
+    assert_eq!(convert(&page(&body, l)), "Hi\\![example.org](https://example.org)");
+    for (name, o) in each_marker_option() {
+        let md = convert_with(&page(&body, l), &o);
+        assert!(md.contains("Hi\\![example.org](https://example.org)"), "{name}: {md}");
+    }
+}
+
+#[test]
+fn script_tags_survive_the_marker_options() {
+    let body = line(&[
+        ("d", 72.0, 77.0, 10.0, 100.0, false),
+        ("model", 77.0, 94.0, 7.0, 101.5, true),
+        ("and", 97.0, 112.0, 10.0, 100.0, true),
+        ("x", 115.0, 120.0, 10.0, 100.0, false),
+        ("a", 120.0, 124.0, 7.0, 96.4, true),
+        ("then", 127.0, 147.0, 10.0, 100.0, true),
+        ("&lt;sup", 150.0, 170.0, 10.0, 100.0, true),
+        ("onclick=x&gt;", 173.0, 223.0, 10.0, 100.0, true),
+        ("&lt;a", 226.0, 236.0, 10.0, 100.0, true),
+        ("href=x&gt;", 239.0, 274.0, 10.0, 100.0, true),
+    ]);
+    let plain = convert(&page(&body, ""));
+    assert_eq!(plain, "d<sub>model</sub> and x<sup>a</sup> then <sup onclick=x> <a href=x>");
+    for (name, o) in each_marker_option() {
+        let md = convert_with(&page(&body, ""), &o);
+        assert_no_seal(&md);
+        // the converter's tags as written; a tag with an attribute and any other tag broken
+        assert!(
+            md.contains("d<sub>model</sub> and x<sup>a</sup> then <\u{200b}sup onclick=x> <\u{200b}a href=x>"),
+            "{name}: {md}"
+        );
+    }
+}
+
 #[test]
 fn links_leave_layout_and_tables_alone() {
     // the same words with and without a link: the same paragraphs and table, links only in prose
