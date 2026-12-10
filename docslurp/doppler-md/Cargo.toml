@@ -1,6 +1,6 @@
 [package]
 name = "doppler-md"
-version = "0.1.4"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.88"
 description = "PDF to Markdown: converts the XHTML that Doppler's pdftotext writes (words, boxes, rules) into Markdown with tables, headings, lists and math. Library, the doppler-md filter and the pdftomarkdown driver."

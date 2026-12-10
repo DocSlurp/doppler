@@ -146,6 +146,34 @@ fn entry(m: &serde_json::Value, id: &str) -> serde_json::Value {
 const PICTURE: &str = "page-0001/image-001.webp";
 const FIGURE: &str = "page-0001/figure-001.svg";
 
+fn sha(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn jsonl_image_files_match_written_bytes_including_repeats_and_resumes() {
+    let Some((p, s, pdf)) = setup("jsonl-assets") else { return };
+    let dir = s.0.join("images");
+    for option in ["--images-dir", "--images-resume"] {
+        let output = run(&p, &["--jsonl", option, dir.to_str().unwrap(), &pdf], "ok");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let records: Vec<serde_json::Value> =
+            String::from_utf8(output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(records.last().unwrap()["status"], "ok");
+        for (id, path) in [("p1.1", PICTURE), ("p2.1", PICTURE), ("p1.g1", FIGURE)] {
+            let image = records.iter().find(|r| r["type"] == "image" && r["data"]["id"] == id).unwrap();
+            let bytes = std::fs::read(dir.join(path)).unwrap();
+            assert_eq!(image["data"]["file"], path);
+            assert_eq!(image["data"]["bytes"], bytes.len());
+            assert_eq!(image["data"]["sha256"], sha(&bytes));
+        }
+        let icon = records.iter().find(|r| r["type"] == "image" && r["data"]["id"] == "p1.2").unwrap();
+        assert!(icon["data"]["file"].is_null());
+        assert!(icon["data"].get("sha256").is_none());
+    }
+}
+
 #[test]
 fn extracts_files_where_the_links_point_without_changing_the_markdown() {
     let Some((p, s, pdf)) = setup("main") else { return };
@@ -233,10 +261,6 @@ fn the_manifest_lists_every_link_and_every_file() {
     let d = s.0.join("out");
     let r = run(&p, &["--images-dir", d.to_str().unwrap(), &pdf], "ok");
     assert_eq!(r.status.code(), Some(0), "{}", String::from_utf8_lossy(&r.stderr));
-    let sha = |bytes: &[u8]| -> String {
-        use sha2::Digest;
-        sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-    };
     let m = manifest(&d);
     let text = std::fs::read_to_string(d.join("manifest.jsonl")).unwrap();
     let source = sha(&std::fs::read(&pdf).unwrap());
