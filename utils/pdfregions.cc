@@ -537,6 +537,7 @@ static void emitError(const Job &job, const char *code)
 // fixed-point printing
 //------------------------------------------------------------------------
 
+#ifdef __GLIBC__
 // cairo's SVG surface prints every coordinate with snprintf "%f" (and numbers
 // under 0.1 with "%.18f", then "%.*f"); glibc formats those through its
 // multi-precision code, which was about a tenth of the image pass on figure-
@@ -652,6 +653,8 @@ extern "C" int snprintf(char *__restrict s, size_t maxlen, const char *__restric
     va_end(ap);
     return n;
 }
+
+#endif // __GLIBC__
 
 //------------------------------------------------------------------------
 // geometry

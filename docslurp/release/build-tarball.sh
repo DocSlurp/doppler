@@ -101,9 +101,13 @@ cp "$WORK/install/usr/local/bin/"* "$STAGE/bin/"
 # The crate links glibc statically (.cargo/config.toml). On aarch64 the release's glibc 2.28 cannot: its libc.a and
 # libpthread.a define the same symbols and the link fails. There the two programs link glibc dynamically, like the
 # C++ utilities beside them, and load libgcc_s; RUSTFLAGS replaces the crate's setting.
-RUST_LINK=()
-if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = aarch64 ]; then RUST_LINK=(env "RUSTFLAGS=-C target-feature=-crt-static"); fi
-(cd "$ROOT/docslurp/doppler-md" && CARGO_TARGET_DIR="$WORK/cargo-target" "${RUST_LINK[@]}" cargo build --release --locked)
+(
+  cd "$ROOT/docslurp/doppler-md"
+  if [[ "$TARGET" == linux-aarch64 ]]; then
+    export RUSTFLAGS="-C target-feature=-crt-static"
+  fi
+  CARGO_TARGET_DIR="$WORK/cargo-target" cargo build --release --locked
+)
 cp "$WORK/cargo-target/release/doppler-md" "$WORK/cargo-target/release/pdftomarkdown" "$STAGE/bin/"
 
 for tool in "${REQUIRED_TOOLS[@]}"; do

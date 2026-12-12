@@ -72,6 +72,52 @@ pub(crate) struct PageLayout {
     pub(crate) blocks: Vec<Block>,
 }
 
+/// A reading-order block before serialization or cross-page table joining.
+#[derive(Clone, Debug)]
+pub struct LayoutBlock {
+    pub page: u32,
+    pub order: usize,
+    pub kind: &'static str,
+    pub bbox: Option<[f64; 4]>,
+}
+
+/// The optional bounded geometry record set. No document text is duplicated here.
+#[derive(Clone, Debug, Default)]
+pub struct LayoutRecords {
+    pub blocks: Vec<LayoutBlock>,
+    pub dropped: usize,
+}
+
+impl LayoutRecords {
+    pub(crate) fn add_page(&mut self, page: u32, layout: &PageLayout) {
+        let count = layout.blocks.len().min(4096).min(100_000 - self.blocks.len());
+        self.dropped += layout.blocks.len() - count;
+        for (order, block) in layout.blocks[..count].iter().enumerate() {
+            let (kind, bbox) = match block {
+                Block::Text { heading, list, caption, src, .. } => {
+                    let kind = if *heading > 0 {
+                        "heading"
+                    } else if *list {
+                        "list"
+                    } else if *caption {
+                        "caption"
+                    } else {
+                        "paragraph"
+                    };
+                    let bbox = src
+                        .iter()
+                        .map(|l| [l.x0, l.y0, l.x1, l.y1])
+                        .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+                    (kind, bbox)
+                }
+                Block::Table(t) => ("table", Some([t.x0, t.y0, t.x1, t.y1])),
+                Block::Rendered(_) => ("rendered", None),
+            };
+            self.blocks.push(LayoutBlock { page, order, kind, bbox });
+        }
+    }
+}
+
 impl PageLayout {
     /// Return no partial layout if the shared work budget is exhausted.
     #[allow(clippy::too_many_arguments)]
@@ -84,6 +130,7 @@ impl PageLayout {
         format: TableFormat,
         budget: &mut Budget,
         figures: &[Figure],
+        seal: &str,
     ) -> Option<Self> {
         // the labels of a vector figure are written after its marker, not in the flow
         let labelled: HashSet<usize> = figures.iter().flat_map(|f| f.labels.iter().copied()).collect();
@@ -109,8 +156,8 @@ impl PageLayout {
         let mut rendered = Vec::with_capacity(groups.len());
         for g in groups {
             let no_drop = vec![false; g.page.lines.len()];
-            let sub = PageLayout::within(&g.page, &no_drop, body, body_color, p, format, budget, &[])?;
-            let parts: Vec<String> = render_blocks(sub.blocks, format, p.display_math_paragraphs)
+            let sub = PageLayout::within(&g.page, &no_drop, body, body_color, p, format, budget, &[], seal)?;
+            let parts: Vec<String> = render_blocks(sub.blocks, format, p.display_math_paragraphs, seal)
                 .into_iter()
                 .filter(|s| !strip(s).is_empty())
                 .collect();
@@ -213,6 +260,9 @@ impl PageLayout {
         if p.ruled_header_spans {
             join_band_headers(&mut blocks, body);
         }
+        if p.table_header_block && p.table_titles {
+            adopt_header_blocks(&mut blocks, p);
+        }
         join_hyphen_breaks(&mut blocks, p);
         Some(Self { blocks })
     }
@@ -232,18 +282,19 @@ impl PageLayout {
         page: &Page,
         drop: &[bool],
         number: u32,
-        seal: &str,
+        seal: Option<&str>,
         notes: &mut Vec<crate::table_quality::TableNote>,
         dropped: &mut usize,
     ) {
         use crate::table_quality::{LineIndex, Method, TableNote, assess, fixed2};
         // how sure the layout is of each table (bounded: see `table_quality`)
-        if self.blocks.iter().any(|b| matches!(b, Block::Table(_))) {
-            let mut index = LineIndex::new(page, drop);
-            for b in &mut self.blocks {
-                if let Block::Table(t) = b {
-                    t.quality = assess(page, &mut index, &t.table, t.ruled, (t.x0, t.y0, t.x1, t.y1));
-                }
+        if !self.blocks.iter().any(|b| matches!(b, Block::Table(_))) {
+            return;
+        }
+        let mut index = LineIndex::new(page, drop);
+        for b in &mut self.blocks {
+            if let Block::Table(t) = b {
+                t.quality = assess(page, &mut index, &t.table, t.ruled, (t.x0, t.y0, t.x1, t.y1));
             }
         }
         let page = number;
@@ -252,19 +303,21 @@ impl PageLayout {
         for b in self.blocks.drain(..) {
             if let Block::Table(t) = &b {
                 let method = if t.ruled { Method::Ruled } else { Method::Whitespace };
-                let confidence = t.quality.map(|q| fixed2(q.confidence())).unwrap_or_default();
-                let marker = Block::Rendered(Rc::new(vec![format!(
-                    "<!-- doppler{seal}:table method={} confidence={confidence} -->",
-                    method.as_str()
-                )]));
-                // before a `table-continued` marker, which stays right above its table
-                let own = format!("<!-- doppler{seal}:table-continued ");
-                let continued = matches!(out.last(), Some(Block::Rendered(parts))
-                    if parts.len() == 1 && parts[0].starts_with(&own));
-                if continued {
-                    out.insert(out.len() - 1, marker);
-                } else {
-                    out.push(marker);
+                if let Some(seal) = seal {
+                    let confidence = t.quality.map(|q| fixed2(q.confidence())).unwrap_or_default();
+                    let marker = Block::Rendered(Rc::new(vec![format!(
+                        "<!-- doppler{seal}:table method={} confidence={confidence} -->",
+                        method.as_str()
+                    )]));
+                    // before a `table-continued` marker, which stays right above its table
+                    let own = format!("<!-- doppler{seal}:table-continued ");
+                    let continued = matches!(out.last(), Some(Block::Rendered(parts))
+                        if parts.len() == 1 && parts[0].starts_with(&own));
+                    if continued {
+                        out.insert(out.len() - 1, marker);
+                    } else {
+                        out.push(marker);
+                    }
                 }
                 if notes.len() >= crate::MAX_DOC_TABLES {
                     *dropped += 1;
@@ -308,8 +361,9 @@ impl PageLayout {
         }
     }
 
-    pub(crate) fn markdown(self, tables: TableFormat, math: bool) -> String {
-        render_blocks(self.blocks, tables, math)
+    /// The page's Markdown; `seal` goes into its links (see [`crate::annots::link_text`]).
+    pub(crate) fn markdown(self, tables: TableFormat, math: bool, seal: &str) -> String {
+        render_blocks(self.blocks, tables, math, seal)
             .into_iter()
             .filter(|s| !strip(s).is_empty())
             .collect::<Vec<_>>()
@@ -940,10 +994,20 @@ pub(crate) fn finish_region(items: Vec<FlowItem>, p: &Params) -> Vec<Block> {
     out
 }
 
-pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool) -> Vec<String> {
+pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool, seal: &str) -> Vec<String> {
+    let mut linked: Vec<Vec<(Rc<str>, Option<Rc<str>>)>> = blocks
+        .iter()
+        .map(|b| match b {
+            Block::Text { src, .. } => crate::annots::linked_words(src),
+            _ => Vec::new(),
+        })
+        .collect();
+    crate::annots::unlink_split_links(&mut linked);
+    let mut linked = linked.into_iter();
     blocks
         .into_iter()
         .flat_map(|block| -> Vec<String> {
+            let words = linked.next().unwrap_or_default();
             let one = match block {
                 Block::Rendered(parts) => return parts.to_vec(),
                 Block::Table(t) => match (tables, t.header) {
@@ -971,9 +1035,9 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool)
                         grid_markdown_with(&rows, math)
                     }
                 },
-                Block::Text { text, src, caption, heading, list, .. } => {
+                Block::Text { text, caption, heading, list, .. } => {
                     // links last: every decision above was made on the plain text
-                    let text = crate::annots::link_text(&text, &crate::annots::linked_words(&src));
+                    let text = crate::annots::link_text(&text, &words, seal);
                     if caption {
                         format!("*{text}*")
                     } else if heading != 0 {
@@ -988,6 +1052,204 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool)
             vec![one]
         })
         .collect()
+}
+
+/// A header level read from one line: (first column, last column, text) per cell.
+type HeadLevel = Vec<(usize, usize, String)>;
+
+/// Text that can label columns: no value (a number with a decimal point or a thousands
+/// separator, a currency sign, a number of five digits or more), no sentence.
+fn header_label(t: &str) -> bool {
+    let t = strip(t);
+    if t.is_empty() || char_len(t) > 60 || t.contains('$') || t.contains('€') || t.contains('£') {
+        return false;
+    }
+    for tok in t.split_whitespace() {
+        let core = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let digits = core.chars().filter(char::is_ascii_digit).count();
+        if digits == 0 {
+            continue;
+        }
+        if core.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.')
+            && (core.contains(',') || core.contains('.') || digits >= 5)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Lines stacked right above a borderless table whose word groups each sit over its columns:
+/// the levels of its header, top first. At most five lines, each inside the table's width,
+/// reaching past its first (label) column, holding labels only (years and units, no values) and
+/// no sentence; the last ends within `title_gap` font sizes of `top`.
+fn header_block(lines: &[Rc<Line>], tab: &PlacedTable, top: f64, p: &Params) -> Option<Vec<HeadLevel>> {
+    let t = &tab.table;
+    let n = t.cols.len();
+    if lines.is_empty()
+        || lines.len() > 5
+        || n < 2
+        || (tab.ruled && !p.header_block_ruled)
+        || t.rows.is_empty()
+        || !t.head.is_empty()
+        || t.spans.is_some()
+        || !t.prose.is_empty()
+        || t.rows.iter().any(|r| r.len() != n)
+    {
+        return None;
+    }
+    let last = lines.last()?;
+    let size = pmax(last.size(), 1.0);
+    if last.y1 > top + 1.0 || top - last.y1 > p.header_block_gap * size {
+        return None;
+    }
+    let mut levels = Vec::with_capacity(lines.len());
+    for l in lines {
+        let size = pmax(l.size(), 1.0);
+        if l.x0 < tab.x0 - 2.0 * size || l.x1 > tab.x1 + 2.0 * size {
+            return None;
+        }
+        let text = strip(l.text());
+        if text.ends_with('.') || text.ends_with(':') {
+            return None;
+        }
+        // word groups: words closer than most column gutters
+        let mut groups: Vec<Vec<&Word>> = Vec::new();
+        for w in &l.words {
+            match groups.last_mut() {
+                Some(g) if w.x0 - g.last().map_or(w.x0, |v| v.x1) < 0.9 * size => g.push(w),
+                _ => groups.push(vec![w]),
+            }
+        }
+        let mut level: HeadLevel = Vec::new();
+        for g in groups {
+            let (x0, x1) = (g[0].x0, g[g.len() - 1].x1);
+            let words: Vec<&str> = g.iter().map(|w| w.text.as_ref()).collect();
+            let label = words.join(" ");
+            if !header_label(&label) {
+                return None;
+            }
+            let covered: Vec<usize> = (0..n)
+                .filter(|&k| {
+                    let m = (t.cols[k].0 + t.cols[k].1) / 2.0;
+                    x0 - 1.0 <= m && m <= x1 + 1.0
+                })
+                .collect();
+            let (a, b) = match (covered.first(), covered.last()) {
+                (Some(&a), Some(&b)) => (a, b),
+                _ => {
+                    let mid = (x0 + x1) / 2.0;
+                    let dist = |k: usize| {
+                        if mid < t.cols[k].0 {
+                            t.cols[k].0 - mid
+                        } else if mid > t.cols[k].1 {
+                            mid - t.cols[k].1
+                        } else {
+                            0.0
+                        }
+                    };
+                    let k = (0..n).min_by(|&i, &j| fcmp(dist(i), dist(j)))?;
+                    (k, k)
+                }
+            };
+            match level.last_mut() {
+                Some(prev) if a <= prev.1 => {
+                    prev.1 = prev.1.max(b);
+                    prev.2.push(' ');
+                    prev.2.push_str(&label);
+                }
+                _ => level.push((a, b, label)),
+            }
+        }
+        // a level labels value columns: a cell starting past the label column. Over a ruled
+        // table, text over the label column with value columns left bare is its title line
+        // (`Cash flow highlights  (in millions)`), not a header row
+        let bare = (1..n).any(|k| !level.iter().any(|c| c.0 <= k && k <= c.1));
+        if !level.iter().any(|c| c.0 >= 1) || tab.ruled && level[0].0 == 0 && bare {
+            return None;
+        }
+        levels.push(level);
+    }
+    Some(levels)
+}
+
+/// Header lines read as paragraphs right above a borderless table (`December 31,` / `2007   2006`
+/// / `(in millions)`, often a layout region of their own over the value columns): the table's
+/// multi-level header ([`header_block`]), paragraph by paragraph upwards.
+fn adopt_header_blocks(blocks: &mut Vec<Block>, p: &Params) {
+    let mut i = 1;
+    while i < blocks.len() {
+        let Block::Table(tab) = &blocks[i] else {
+            i += 1;
+            continue;
+        };
+        let mut levels: Vec<HeadLevel> = Vec::new();
+        let mut top = tab.y0;
+        let mut first = i;
+        while first > 0 {
+            let Block::Text { src, list: false, .. } = &blocks[first - 1] else { break };
+            let Some(upper) = header_block(src, tab, top, p) else { break };
+            top = src.first().map_or(top, |l| l.y0);
+            let mut joined = upper;
+            joined.extend(levels);
+            levels = joined;
+            first -= 1;
+        }
+        if levels.is_empty() {
+            i += 1;
+            continue;
+        }
+        let Block::Table(mut tab) = blocks.remove(i) else { unreachable!() };
+        adopt_header(&mut tab, levels);
+        blocks.splice(first..i, [Block::Table(tab)]);
+        i = first + 1;
+    }
+}
+
+/// Put header `levels` on top of a table: its multi-level `head` (every column covered, an
+/// empty cell where a level has no label), a header row the table already had as the last level,
+/// and the compound row first in its rows.
+fn adopt_header(tab: &mut PlacedTable, levels: Vec<HeadLevel>) {
+    let mut table = (*tab.table).clone();
+    let n = table.cols.len();
+    let mut head: Vec<Vec<crate::tables::HeadCell>> = Vec::with_capacity(levels.len() + 1);
+    let cells = |level: &HeadLevel| {
+        let mut out = Vec::new();
+        let mut k = 0;
+        for (a, b, text) in level {
+            while k < *a {
+                out.push(crate::tables::HeadCell { text: String::new(), col: k, colspan: 1, rowspan: 1 });
+                k += 1;
+            }
+            out.push(crate::tables::HeadCell { text: text.clone(), col: *a, colspan: b - a + 1, rowspan: 1 });
+            k = b + 1;
+        }
+        while k < n {
+            out.push(crate::tables::HeadCell { text: String::new(), col: k, colspan: 1, rowspan: 1 });
+            k += 1;
+        }
+        out
+    };
+    for level in &levels {
+        head.push(cells(level));
+    }
+    let mut rows = table.rows;
+    if table.header_row || tab.header.is_some() {
+        let first = tab.header.take().unwrap_or_else(|| rows.remove(0));
+        head.push(
+            first
+                .into_iter()
+                .enumerate()
+                .map(|(k, text)| crate::tables::HeadCell { text, col: k, colspan: 1, rowspan: 1 })
+                .collect(),
+        );
+    }
+    let compound = crate::tables::compound_header(&head, n);
+    rows.insert(0, compound);
+    table.rows = rows;
+    table.head = head;
+    table.header_row = false;
+    tab.table = Rc::new(table);
 }
 
 /// Header cells when a line's words fall into two or more of the table's columns.

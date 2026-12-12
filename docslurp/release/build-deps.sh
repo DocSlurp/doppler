@@ -172,7 +172,7 @@ for entry in "${SOURCES[@]}"; do
         "openjpeg-OSV-2025-219.patch" \
         "https://github.com/uclouvain/openjpeg/commit/91d08b11a72764f6d199f32fa0c1b1abd4edc2ad.diff" \
         "f03c0da3e0ec681f1d2ea9158b1190aa3af076b856fe0088f268174e0f93a146" >> "$PREFIX/SOURCES.tsv"
-      cmake_build "$src" -DBUILD_CODEC=OFF -DBUILD_TESTING=OFF -DBUILD_STATIC_LIBS=ON
+      cmake_build "$src" -DBUILD_CODEC=OFF -DBUILD_JPIP=OFF -DBUILD_JPIP_SERVER=OFF -DBUILD_TESTING=OFF -DBUILD_STATIC_LIBS=ON
       licenses "$name" "$version" "$src" LICENSE
       ;;
     libtiff)

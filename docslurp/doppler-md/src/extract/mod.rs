@@ -179,6 +179,42 @@ fn children_cpu_ms() -> Option<(u64, u64)> {
     Some((cu.saturating_mul(1000) / hz, cs.saturating_mul(1000) / hz))
 }
 
+/// The manifest's size and SHA-256 of a referenced file, relative to the images folder.
+#[derive(Clone, Debug)]
+pub struct ImageAsset {
+    pub path: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// Publish file references only once the manifest commits, or when a resume kept it intact.
+fn record_files(report: &mut Report, entries: &[Entry]) {
+    for (note, entry) in report.images.iter_mut().zip(entries) {
+        note.file = if entry.status == Status::Extracted { note.link.clone() } else { None };
+    }
+    let Some(assets) = &mut report.image_assets else { return };
+    let mut by_id = HashMap::new();
+    let mut by_path = HashMap::new();
+    for (note, entry) in report.images.iter().zip(entries) {
+        if let (Some(path), Some(sha256)) = (&note.file, &entry.sha256) {
+            let asset = ImageAsset { path: path.clone(), bytes: entry.bytes, sha256: sha256.clone() };
+            by_id.insert(note.id.as_str(), path.as_str());
+            by_path.insert(path.as_str(), asset);
+        }
+    }
+    for (note, entry) in report.images.iter().zip(entries) {
+        // An object repeat has the same link (including when a later placement wrote the
+        // file); a repeat found from rendered pixels names its source only in the manifest.
+        let asset = note.link.as_deref().and_then(|p| by_path.get(p)).or_else(|| {
+            let source = by_id.get(entry.repeat_of.as_deref()?)?;
+            by_path.get(source)
+        });
+        if let Some(asset) = asset {
+            assets.insert(note.id.clone(), asset.clone());
+        }
+    }
+}
+
 /// The outcome of an extraction that wrote its manifest.
 #[derive(Clone, Copy, Debug)]
 pub struct Summary {
@@ -395,14 +431,7 @@ pub fn extract(
         // nothing to resume: the folder and its manifest stay exactly as they are, and so does
         // its `complete` (the same formula as below, over the lines it already has)
         let complete = !entries.iter().any(Entry::stopped) && previous.is_some_and(|p| p.batches.iter().all(Batch::ok));
-        let files: Vec<Option<String>> = entries
-            .iter()
-            .zip(notes)
-            .map(|(e, n)| if e.status == Status::Extracted { n.link.clone() } else { None })
-            .collect();
-        for (n, f) in report.images.iter_mut().zip(files) {
-            n.file = f;
-        }
+        record_files(report, &entries);
         report.images_written = Some(held_files);
         report.images_complete = Some(complete);
         return Ok(Summary { written: held_files, complete });
@@ -505,16 +534,9 @@ pub fn extract(
     }
     run.dir.sync_top()?;
     let written = run.written;
-    let files: Vec<Option<String>> = run
-        .entries
-        .iter()
-        .zip(notes)
-        .map(|(e, n)| if e.status == Status::Extracted { n.link.clone() } else { None })
-        .collect();
     let timing = run.timing;
-    for (n, f) in report.images.iter_mut().zip(files) {
-        n.file = f;
-    }
+    let entries = run.entries;
+    record_files(report, &entries);
     report.images_written = Some(written);
     report.images_confined = confined;
     report.images_complete = Some(complete);

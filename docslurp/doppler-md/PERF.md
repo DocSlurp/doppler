@@ -277,3 +277,29 @@ Publication 17 and a congressional document (CDOC-110hdoc50); without `--math` o
 (GPO-CONAN-2017, a 9 MB Markdown). Also `tests/two_pass.rs` (the fixtures and a synthesized long
 document, 8 option sets, three input splittings) and `tests/batch.rs`. Not run: the 258-input golden set
 (not on this machine); `doppler-md --spill-pages 1 RAW` against `doppler-md RAW` checks it.
+
+## Independent JSON Lines output (2026-12-07)
+
+`scripts/bench_jsonl.py` generates a 10,000-page born-digital PDF with twelve
+lines of text per page, including quotation marks. Each page uses the same
+content stream. The test compares the release binary in whole-document and
+streaming modes and reconstructs all 8,179,999 Markdown bytes from JSONL for
+each pair, checking offsets, counts and terminal status.
+
+| Mode | Output | Wall s | CPU s | Peak RSS MiB | Output bytes |
+|---|---|---:|---:|---:|---:|
+| Whole document | Markdown | 2.578 | 2.989 | 42.8 | 8,179,999 |
+| Whole document | JSONL | 2.596 | 3.002 | 43.1 | 10,453,415 |
+| Streaming | Markdown | 2.076 | 2.792 | 43.0 | 8,179,999 |
+| Streaming | JSONL | 2.132 | 2.878 | 43.1 | 10,453,409 |
+
+Medians of three local runs on an Intel Core i7-7700K, alternating format
+order across trials. Wall time includes startup and file output. Linux
+`wait4` reports user plus system CPU time and peak RSS (largest process in
+the command tree). Each conversion had a 150-second timeout. The JSONL
+envelope and escaping added about 28% to output size on this text-only
+fixture. Image extraction and optional layout annotations were outside the
+measurement.
+
+Reproduce from the crate directory after `cargo build --release` with
+`PDFTOTEXT=/path/to/doppler/pdftotext python3 scripts/bench_jsonl.py target/release/pdftomarkdown`.

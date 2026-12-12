@@ -14,6 +14,7 @@ mod annots;
 mod box_cells;
 mod entities;
 pub mod extract;
+pub mod furniture_lines;
 pub mod heading_levels;
 mod hyphens;
 pub mod images;
@@ -348,6 +349,8 @@ impl Degraded {
 /// What a conversion skipped, lost or simplified, alongside its Markdown.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
+    /// Reading-order blocks and the number beyond the configured record cap, when requested.
+    pub layout_records: Option<page_layout::LayoutRecords>,
     /// At least one page read from the producer was incomplete, even if context-only.
     pub content_truncated: bool,
     pub parse: ParseReport,
@@ -366,6 +369,9 @@ pub struct Report {
     pub watermark_words: usize,
     /// every image the producer reported and what became of it (only with [`Options::markers`])
     pub images: Vec<images::Note>,
+    /// Opt-in image record metadata, keyed by placement ID. Extraction fills an initialized
+    /// map from the committed manifest, including known files shared by repeated placements.
+    pub image_assets: Option<std::collections::HashMap<String, extract::ImageAsset>>,
     /// files written by image extraction (`pdftomarkdown --images-dir`); `None` when it did not
     /// run. With it, every image of the JSON gains `file` (its name in the folder, or null).
     pub images_written: Option<usize>,
@@ -400,11 +406,16 @@ pub struct Report {
     pub joined_tables: Vec<JoinedTable>,
     /// Additional joined tables beyond the report's cap.
     pub joined_tables_dropped: usize,
-    /// every table written, with how it was found and how sure the layout is of it (only with
-    /// [`Options::markers`]; at most [`MAX_DOC_TABLES`])
+    /// Every table recorded with table markers or [`Converter::collect_record_metadata`],
+    /// with its detection method and confidence (at most [`MAX_DOC_TABLES`]).
     pub tables: Vec<table_quality::TableNote>,
     /// tables past [`MAX_DOC_TABLES`] that have no entry in `tables` (their markers stand)
     pub tables_dropped: usize,
+    /// First page with an unrecorded table. Its final recorded table need not be its last table.
+    pub first_dropped_table_page: Option<u32>,
+    /// the lines removed as running headers, footers and page numbers on the pages written
+    /// (only after [`Converter::collect_furniture`]); not in the JSON
+    pub furniture: Option<furniture_lines::FurnitureLines>,
 }
 
 /// The most uncertain math regions a report lists for a document.
@@ -769,6 +780,11 @@ pub struct Options {
     /// [`images`]). Needs `pdftotext -images`; off, image records are ignored and the output
     /// is unchanged.
     pub markers: bool,
+    /// Only the table markers of [`Options::markers`]: a `<!-- doppler:table method=M
+    /// confidence=C -->` comment before each table and its entry in the report's `tables`
+    /// (`--table-markers`), for a caller that routes tables on their confidence. Implied by
+    /// `markers`.
+    pub table_markers: bool,
     /// Start each page with a sealed `<!-- doppler:page N -->` line (its PDF page number); the
     /// report lists the pages written (`page_numbers`).
     pub page_markers: bool,
@@ -981,6 +997,7 @@ pub struct Converter<'p> {
     report: Report,
     /// what the page just written left open, for the next to continue (only with markers)
     carry: stitch::Carry,
+    record_metadata: bool,
     join_tables: Option<table_join::TableJoiner>,
     /// `carry` may differ from a whole-document run's (a range whose context does not reach
     /// back to the start of a table that runs on)
@@ -1138,12 +1155,13 @@ impl<'p> Converter<'p> {
             spent: 0,
             report: Report::default(),
             carry: stitch::Carry::default(),
+            record_metadata: false,
             join_tables: None,
             carry_unsure,
             carry_unsure_at_first: false,
             context_lines: 0,
             context_words: 0,
-            seal: if o.markers || o.page_markers { images::seal() } else { String::new() },
+            seal: if o.markers || o.page_markers || o.table_markers { images::seal() } else { String::new() },
             headings: None,
             headings_at_end: false,
             linker: extract::layout::Linker::default(),
@@ -1266,6 +1284,25 @@ impl<'p> Converter<'p> {
         self.linker = extract::layout::Linker::new(style);
     }
 
+    /// Keep the lines removed as running headers, footers and page numbers of the pages
+    /// written, in the report's `furniture` (`pdftomarkdown --furniture-out`). Context pages
+    /// add none. Call before reading input; the Markdown does not change.
+    pub fn collect_furniture(&mut self) {
+        if self.report.furniture.is_none() {
+            self.report.furniture = Some(furniture_lines::FurnitureLines::default());
+        }
+    }
+
+    /// Enable metadata for independent output records before reading input. Output callbacks
+    /// then receive the one-based source page number, and table notes are collected even when
+    /// Markdown markers are disabled.
+    pub fn collect_record_metadata(&mut self, layout: bool) {
+        self.record_metadata = true;
+        if layout {
+            self.report.layout_records = Some(page_layout::LayoutRecords::default());
+        }
+    }
+
     /// Join compatible tables across adjoining pages without removing page slots.
     /// Call before reading input. Image/continuation marker mode keeps tables page-local.
     pub fn enable_page_table_joining(&mut self) -> bool {
@@ -1278,9 +1315,12 @@ impl<'p> Converter<'p> {
 
     fn emit_joined_pages(&mut self, pages: Vec<table_join::JoinPage>, out: &mut dyn FnMut(usize, String)) {
         for page in pages {
-            let body = page.layout.markdown(self.o.tables, self.o.math);
+            let body = page.layout.markdown(self.o.tables, self.o.math, &self.seal);
             let body = with_scan_marker(page.scan_marker, body);
-            out(page.index, self.written_with_notes(page.number, page.notes, body));
+            out(
+                if self.record_metadata { page.number as usize } else { page.index },
+                self.written_with_notes(page.number, page.notes, body),
+            );
         }
     }
 
@@ -1311,7 +1351,7 @@ impl<'p> Converter<'p> {
         } else {
             md
         };
-        if !self.o.markers && !self.o.page_markers {
+        if !self.o.markers && !self.o.page_markers && !self.o.table_markers {
             return md;
         }
         let len = self.report.images.len();
@@ -1326,7 +1366,8 @@ impl<'p> Converter<'p> {
     }
 
     /// Adds the next page; passes (page index, Markdown) to `out` for each page whose window
-    /// is now complete. Page indices count the written pages only (context pages are not).
+    /// is now complete. The default index counts written pages starting at zero, excluding
+    /// context. After [`Self::collect_record_metadata`], the index is the one-based PDF page number.
     pub fn push(&mut self, mut page: Page, out: &mut dyn FnMut(usize, String)) {
         self.report.content_truncated |= page.content_truncated;
         let local = self.received;
@@ -1580,13 +1621,17 @@ impl<'p> Converter<'p> {
         let number = page.number.unwrap_or(pi as u32 + 1);
         // the page marker's number: the producer's, else counted from -f
         let marked = page.number.unwrap_or(self.o.first_page.unwrap_or(1).saturating_add(pi as u32));
+        // (a leading context page is laid out with another report: it adds nothing here)
+        if let Some(f) = &mut self.report.furniture {
+            f.add_page(&page, &drop, marked);
+        }
         if let Some(why) = early {
             self.report.degraded.push((pi, why));
             self.carry = stitch::Carry::default();
             let md = plain_lines(&page, &drop);
             let first = self.report.images.len();
             self.flush_joined_pages(out);
-            out(pi, self.written(marked, first, md));
+            out(if self.record_metadata { marked as usize } else { pi }, self.written(marked, first, md));
             return;
         }
         self.spent += n as u64;
@@ -1653,22 +1698,40 @@ impl<'p> Converter<'p> {
         self.spent += placing.used;
         let doc_left = doc_left - placing.used as f64;
         let mut budget = Budget::new(pyc::pmin(p.max_page_work, doc_left));
-        let layout = match PageLayout::within(&page, &drop, body, &body_color, p, self.o.tables, &mut budget, &figures)
-        {
+        let layout = match PageLayout::within(
+            &page,
+            &drop,
+            body,
+            &body_color,
+            p,
+            self.o.tables,
+            &mut budget,
+            &figures,
+            &self.seal,
+        ) {
             Some(mut layout) => {
                 if let Some(table) = &mut self.headings {
                     layout.relevel(table, p, &mut budget);
                 }
+                if let Some(records) = &mut self.report.layout_records {
+                    records.add_page(marked, &layout);
+                }
                 if self.o.markers {
                     self.carry = layout.stitch(&self.carry, page.height, p, &self.seal);
+                }
+                let mark_tables = self.o.markers || self.o.table_markers;
+                if mark_tables || self.record_metadata {
                     layout.mark_tables(
                         &page,
                         &drop,
                         marked,
-                        &self.seal,
+                        mark_tables.then_some(self.seal.as_str()),
                         &mut self.report.tables,
                         &mut self.report.tables_dropped,
                     );
+                    if self.report.tables_dropped > 0 && self.report.first_dropped_table_page.is_none() {
+                        self.report.first_dropped_table_page = Some(marked);
+                    }
                 }
                 Ok(layout)
             }
@@ -1714,7 +1777,9 @@ impl<'p> Converter<'p> {
                 self.emit_joined_pages(ready, out);
                 None
             }
-            (Ok(layout), None) => Some(with_scan_marker(scan_marker, layout.markdown(self.o.tables, self.o.math))),
+            (Ok(layout), None) => {
+                Some(with_scan_marker(scan_marker, layout.markdown(self.o.tables, self.o.math, &self.seal)))
+            }
             (Err(md), _) => {
                 self.flush_joined_pages(out);
                 Some(with_scan_marker(scan_marker, md))
@@ -1723,7 +1788,7 @@ impl<'p> Converter<'p> {
         self.spent += budget.used;
         self.report.page_work_max = self.report.page_work_max.max(budget.used);
         if let Some(md) = body {
-            out(pi, self.written(marked, first_note, md));
+            out(if self.record_metadata { marked as usize } else { pi }, self.written(marked, first_note, md));
         }
     }
 }

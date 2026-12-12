@@ -30,6 +30,19 @@ macro_rules! params {
         }
 
         impl Params {
+            /// The effective user-configurable layout parameters, in the same format as overrides.
+            pub fn to_json_value(&self) -> Value {
+                let mut fields = serde_json::Map::new();
+                $( fields.insert(stringify!($name).into(), Value::from(self.$name)); )*
+                let mode = match self.use_blocks {
+                    UseBlocks::Auto => "auto",
+                    UseBlocks::On => "on",
+                    UseBlocks::Off => "off",
+                };
+                fields.insert("use_blocks".into(), Value::from(mode));
+                Value::Object(fields)
+            }
+
             /// Apply `{**PARAMS, **overrides}` from a JSON object. Unknown keys are ignored, as
             /// they are in Python; values of the wrong type are an error.
             pub fn apply_json(&mut self, json: &str) -> Result<(), String> {
@@ -127,6 +140,18 @@ params! {
     title_max_words: num = 8.0,
     /// max gap between title and table / title font size
     title_gap: num = 1.6,
+    /// up to five lines of column labels stacked over a borderless table become its
+    /// multi-level header (with `table_titles`)
+    table_header_block: flag = true,
+    /// borderless tables: also look for the column gutters with currency signs left out
+    currency_gutters: flag = true,
+    /// ruled tables: columns from the gutters when they show more than the few inner vertical
+    /// rules and no rule crosses one
+    sparse_vertical_rules: flag = true,
+    /// max gap between a header block and its table / the block's font size
+    header_block_gap: num = 2.5,
+    /// header blocks over ruled tables too (those whose rules gave no header or cell spans)
+    header_block_ruled: flag = true,
     /// vertical gap / median line pitch that starts a paragraph
     para_gap: num = 1.45,
     /// line ending before this share of block width ends a paragraph
@@ -169,6 +194,17 @@ params! {
     column_gutter: num = 1.0,
     /// bands with text on both sides of a gutter before it is a column split
     column_min_bands: num = 2.0,
+    /// staggered columns (no line of one column shares a band with a line of the other): a gutter
+    /// found over the next `column_stagger_window` bands is followed when at least
+    /// `column_stagger_min_bands` bands sit wholly on each side of it; 0 turns the search off.
+    column_stagger_window: num = 6.0,
+    column_stagger_min_bands: num = 6.0,
+    /// a staggered column ends at a vertical gap wider than this many body sizes (a page footer
+    /// below the columns is not their last line)
+    column_stagger_gap: num = 4.0,
+    /// share of a staggered run's side switches whose lines overlap in height (columns on their
+    /// own line grids); rows alternating sides without overlapping (a form, a chat) stay in order
+    column_stagger_overlap: num = 0.66,
     /// median words per line on both sides of a table gutter
     table_cell_words: num = 4.0,
     /// share of right-side lines sharing a baseline with the left side

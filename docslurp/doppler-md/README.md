@@ -73,6 +73,62 @@ a layout threshold can change the output, so `--strict` drops it: `pdftomarkdown
 FILE.pdf` writes the same bytes as `pdftotext -bbox-layout -wordmeta -rules -annots FILE.pdf - |
 doppler-md`, the form the golden set and `parity.sh` use.
 
+### Structured output (`--jsonl`)
+
+`pdftomarkdown --jsonl FILE.pdf` writes one UTF-8 JSON object per line. The
+first line is a `header`. Check its `format` (`doppler-pages/1`) before
+reading content. It also carries the converter version, requested PDF page
+range (an open upper bound is `null`), effective layout parameters and the
+coordinate convention for bounding boxes.
+
+Each content record has a `type`, a per-type version `v`, a run-local logical
+`id`, a `target` and a `data` object. `target.pages` contains one-based PDF
+page numbers. When present, `target.md` is a half-open byte range in the
+reconstructed UTF-8 Markdown and `target.boxes` associates each bounding box
+with its PDF page. Ignore additional fields and unknown optional record types.
+If several versions of one logical annotation appear, select one supported
+version for its ID. Incompatible Markdown reconstruction rules require a new
+stream format major.
+
+Only `md` records contribute Markdown bytes. Concatenate `data.text` in
+stream order, including form feeds and whitespace. Each chunk's `data.at`
+equals the number of UTF-8 bytes before it. A `page` record commits the page's
+text, including an empty page. A separator belongs to the following page's
+byte range. Stream major 1 requires version 1 of `md` and `page` for
+reconstruction. The [Python example](examples/read_jsonl.py) checks the
+header, offsets, page boundaries and successful end before the shell
+publishes the result:
+
+```sh
+python3 examples/read_jsonl.py < output.jsonl > output.md.part && mv output.md.part output.md
+```
+
+The 64 KiB Markdown chunk limit applies to decoded text. Encoded lines can be
+larger, particularly the closing record with the full conversion report.
+
+Annotations can follow the page they describe. Read through the `end` record
+for tables, removed running furniture, image references (with image options),
+page facts (`--page-info`) and uncertain math regions (`--math`). A joined
+table can target several pages. For an extracted image, `data.file` is a
+path relative to the images directory. `data.bytes` and `data.sha256`
+identify the file, including when several placements share it. The separate native `--page-facts` output retains its own
+schema. JSONL includes furniture automatically and is incompatible with
+`--furniture-out`.
+
+Use `--jsonl-layout` to request a `layout` record for each reading-order
+block before cross-page table joining. It implies `--jsonl`. Each block has
+a zero-based page-local `data.order` and a `data.kind` (paragraph, heading,
+list, caption, table or rendered). Pre-rendered regions can lack a box.
+Degraded pages using the plain-line fallback have no block layout. At most
+4,096 blocks per page and 100,000 per document are retained. The closing
+record's `layout_dropped` counts the blocks beyond those limits.
+
+The terminal record carries `status`, exit `code`, page count, reconstructed
+Markdown byte count and the conversion report when available. Treat missing
+`end` as truncation and inspect the status before accepting the conversion.
+With `--batch`, each selected manifest output gets a document stream. The
+batch status records still go to stdout.
+
 ### Record handoff (`--handoff records|xhtml`)
 
 pdftotext can hand the layout over as binary records (`pdftotext -records`) instead of XHTML:
@@ -110,7 +166,10 @@ after them. A key `k` is the option `--k` (`-k` for a single letter, `_` reads a
 the flag, `false` and `null` leave it out, a number or a string is its value; `"args"` is a list
 of arguments taken as they are; `"id"` (any JSON value) is echoed in the result. Every option of
 a single run is accepted except `--batch`, `--page-facts-fd` and `--help`, and the input must be
-a file (not `-`).
+a file (not `-`). Options that name one file's own output (`--images-dir`, `--images-plan-out`,
+`--page-facts`, `--furniture-out`) go on its line, not the command line:
+`{"input": "a.pdf", "output": "a.md", "furniture_out": "a.furniture.jsonl"}` (one that is the
+line's `output`, however given, fails that file with exit code 2).
 
 pdftotext runs as a worker (`pdftotext -worker 0`, a fork server: `utils/TextWorker.cc`). It
 starts and initialises once; each file is a fresh pdftotext process forked from that state, which
@@ -326,8 +385,8 @@ so the caller can drop the link or keep only its alt text.
 
 The markers are ordinary Markdown and comments, so text of the PDF could imitate them, however
 its words are joined (glued words, a hyphen across lines, table cells, math rebuilt from glyph
-records). With `--markers` or `--page-markers`, the converter's own markers carry a random
-per-run seal while a page is laid out. In the written page, first every `doppler:` and
+records). With `--markers`, `--table-markers` or `--page-markers`, the converter's own markers
+carry a random per-run seal while a page is laid out. In the written page, first every `doppler:` and
 `doppler-image:` (in any case) without the seal gets a zero-width space after `doppler`, and
 every `page-` followed by four or more digits and `/image-` or `/figure-` (in any case, whatever
 the prefix) gets one after `page`; then the converter's sealed picture markers are expanded into
@@ -339,8 +398,20 @@ of the PDF's text is broken as well: a zero-width space goes between `]` and `(`
 `<mglyph src>`) and of every `<!` and `<?` (a comment, CDATA section, declaration or processing
 instruction would hide the converter's links after it), except table markup as the converter
 writes it (`<table>`, `<tr>`, `<td>`, ... with no attribute but `dir="rtl"`, `rowspan` and
-`colspan`, which loads nothing) and the converter's own sealed comments. Only the converter can
-therefore put a link, an image path or a `doppler:` comment into the Markdown. A marker whose
+`colspan`, which loads nothing), script tags as it writes them (`<sup>`, `</sup>`, `<sub>`,
+`</sub>` with no attribute, which load nothing either) and the converter's own sealed comments.
+The converter's own links from link annotations stay links: they carry the seal while the page
+is laid out, and one is kept when its URI is `mailto:`, or `http://` or `https://` (in any case)
+and a plain host (ASCII letters, digits, `.`, `-`, `_`, an optional `:port`), so it names its
+own host or a mailbox and no decoding turns it into a path of this document. With a marker
+option any other annotation URI is written broken, like a link of the PDF's text: one without
+the `//` or without a host (`http:images/...`, `https:///images/...`, `https://%2e/...`: a
+relative reference to some resolvers), and one with user info, a bracketed address or a host
+outside ASCII. The `doppler` and `page-` rules above apply inside a kept URI too. So that the
+text cannot make a kept link an image by opening one before it, a zero-width space also goes
+between `!` and `[` of every `![` but the ones of the converter's picture markers. Only the
+converter can therefore put a link, an image path or a `doppler:` comment into the Markdown,
+and only its picture markers an image. A marker whose
 note was dropped (past 100,000 images in a document) keeps the neutral `doppler-image:<id>`
 form: it has no manifest entry and no file. A caller should parse markers only from runs made with
 `--markers`, match them case-sensitively, and still trust only ids and paths that the report or
@@ -556,6 +627,58 @@ pages gets no marker (`placed: watermark`). Small watermarks of one page that ar
 horizontal, and one-page picture watermarks, cannot be told from content and stay. The report
 gains `watermark_words` when any were removed.
 
+## Removed running headers and footers (`--furniture-out`)
+
+    pdftomarkdown --furniture-out report.furniture.jsonl report.pdf > report.md
+
+Running headers, footers and page numbers are removed from the Markdown, and some documents print
+a field only there (a form number, a reporting period, a party's name). `--furniture-out FILE`
+writes the removed lines to FILE for a caller that wants them as context, as JSON Lines (schema
+`doppler-furniture/1`):
+
+```json
+{"type":"header","schema":"doppler-furniture/1"}
+{"type":"line","page":3,"edge":"top","text":"Acme Corp. Form 10-K 2025"}
+{"type":"line","page":3,"edge":"bottom","text":"3"}
+{"type":"end","lines":2,"truncated":false}
+```
+
+- **Which lines:** every line of a written page that the running header and footer rule removes
+  (a margin line repeated within the furniture window, see [Streaming](#streaming)), and the
+  page numbers it drops, in the order the pages are written. Context pages of a `-f`/`-l`
+  range (also those laid out for `--markers`) and the first pass of a two-pass run add none, so
+  no line appears twice; `--stream`, `--window`, ranges and two passes give each written page's
+  lines as the Markdown's furniture decision for that page. Watermark words are not lines and are
+  not included.
+- **`page`:** the PDF page number, the number `--page-markers` prints. **`edge`:** `top` when the
+  line's baseline is in the upper half of the page, else `bottom`.
+- **Caps:** at most 8 lines a page, 512 characters a line (cut on a character boundary) and 20,000
+  lines a document; `truncated` on the end line is `true` when any was reached.
+- **Encoding:** ASCII only, as the page facts: printable ASCII except `"`, `\`, `<`, `>` and `&`
+  as itself, every other character as `\uXXXX` (lower-case hex, a surrogate pair above U+FFFF).
+  The text is the document's and untrusted.
+- **Writing:** FILE's folder is opened before anything runs, one path component at a time
+  without following a symbolic link (as for `--page-facts`), and that descriptor is held to
+  the end: the lines are staged in it once the Markdown is complete, in a new private
+  temporary file (`.NAME.PID.furniture.part`, `O_EXCL | O_NOFOLLOW`, mode 0600, synced), and
+  renamed over FILE in the same folder only when the run's status is known: exit status 0, 5
+  or 6 (a batch: once its Markdown is renamed into place). A failed conversion leaves no file
+  and an existing FILE untouched; only a temporary file this run created is ever removed. FILE
+  must be absent or a regular file (not a symbolic link or a folder), and may not be the input,
+  the batch line's `output`, `--page-facts`, `--images-plan-out` or `--images-dir`, compared by
+  their folder (reached as their writers reach it, following symbolic links: one that cannot
+  be reached is refused) and name, however spelled (`sub/../a.md`, `link/a.md`); nor anything
+  inside the `--images-dir` or `--images-resume` folder (its manifest, a page folder), checked
+  by walking FILE's folder up to the root; nor, for an existing FILE, by device and inode, the
+  input, the `--batch` manifest, this process's standard output or input when they are files (a
+  batch's result lines), or the file open on `--page-facts-fd N` (refused too when that file
+  cannot be identified). No other output may be FILE's staging name either (exit status 2). A FILE that
+  cannot be written keeps the Markdown: exit status 6. Not with `--estimate-body` or
+  `--images-plan` (exit status 2).
+- **Unchanged:** the Markdown, the `--report` line and the exit status are the same bytes with
+  and without it. The library API is `Converter::collect_furniture` and `Report::furniture`
+  (`furniture_lines::FurnitureLines::to_jsonl`).
+
 ## Columns and headers
 
 Four parameters change the default output (`--params '{"name":0}'` restores the old one):
@@ -709,6 +832,31 @@ five off and without `--markers` the output is byte-identical to 0.1.2):
   times the rows' median pitch, or where an indented line follows an end of sentence. Key/value tables, numbered and bulleted lists and tables of short
   cells are unaffected.
 
+**Borderless financial tables** (three parameters, on by default; `--params '{"name":0}'` turns
+one off):
+
+- `table_header_block` (with `table_titles`): up to five lines stacked right above a borderless
+  table (within `header_block_gap` font sizes, 2.5) whose word groups sit over its columns
+  (`December 31,` over two amount columns, `2025   2024` one over each, `(in millions)`) are its
+  multi-level header: a `<thead>` with `colspan` under `--html`, the compound row in a pipe table.
+  Each line must reach past the label column, hold labels only (no amount: no currency sign, no
+  number with a decimal point or a thousands separator, none of five digits) and end in neither
+  `.` nor `:`. Lines read as paragraphs of their own (often a layout region over the value
+  columns) are taken from the table upwards.
+  Ruled tables too (`header_block_ruled`), when their rules gave no header or cell spans of their own.
+- `currency_gutters`: a `$`, `€`, `£` or `¥` set flush left in its cell, a gutter before its
+  right-aligned amount, narrows the gutters between amount columns until header words cross
+  them. The gutters are also searched without the signs, each sign then going to the column
+  after it. Whatever the columns, a column holding nothing but signs is folded into the amounts
+  after it (`$591`).
+- `sparse_vertical_rules`: a ruled table whose few inner vertical rules (a border down one
+  column) give fewer columns than its gutters takes the gutters' columns, when no rule runs
+  through one of them.
+
+**Table markers only** (`--table-markers`, `Options::table_markers`): the table markers and
+report entries below, without image, figure or continuation markers, for a caller that routes
+tables on their confidence.
+
 **Table method and confidence** (`--markers`). Each table written gets
 `<!-- doppler:table method=M confidence=C -->` before it (before its `table-continued`
 marker, if any, which stays right above the table), and the report's `tables` lists it:
@@ -776,6 +924,8 @@ whole document was the body size taken from front matter (the old sample was the
 window + 1 pages), not furniture. `--window 0` sees one page at a time and removes no repeated
 content at all (only page numbers and pale or diagonal watermarks, which a page shows by
 itself). Cross-page continuation markers (`--markers`) need only the previous page.
+`--furniture-out FILE` writes the lines a window removed, page by page as they are written
+(see [Removed running headers and footers](#removed-running-headers-and-footers---furniture-out)).
 
 The library API is `model::Parser`, `model::decode_lossy` and `Converter` (`Converter::with`
 takes a `Window`: furniture window, `BodySample`, a given body, and context pages;
@@ -927,7 +1077,8 @@ rendered by `pdfregions` (`$PDFREGIONS`, else beside the executable, else on `PA
 `docslurp/extraction/PROTOCOL.md`). The Markdown is byte-identical to `--markers` without it and
 is written first; then stdout is closed (pointed at `/dev/null`) and the folder is filled.
 **EOF on stdout means the Markdown is complete and its links final**; the report (stderr) and
-the exit status come after extraction. `--images-plan-out` / `--images-plan` (below) remain the
+the exit status come after extraction. In `--jsonl` mode stdout stays open through extraction
+so image records can identify the files that were written. `--images-plan-out` / `--images-plan` (below) remain the
 two-process alternative.
 
 **Modes.** DIR and its page folders are created 0700 and files 0600, whatever the umask:
@@ -1453,6 +1604,9 @@ scripts as LaTeX itself). Everything else is unchanged.
   most 2,048 bytes, with spaces, parentheses, brackets, angle brackets, quotes, backslashes,
   `|`, `` ` ``, braces, `^` and anything outside printable ASCII percent-encoded, so it cannot
   end the link, start another or break the line; `[`, `]` and `\` in the link text are escaped.
+  With a marker option (`--markers`, `--table-markers`, `--page-markers`) these links stay links
+  while the links and images of the PDF's text are broken (see
+  [Restitching markers](#restitching-markers---markers)).
   Links are written in paragraphs, headings, captions and list items after every layout decision
   was made on the plain text; table cells keep plain text. Page facts never carry URIs.
 - **Form fields** (`pdftotext -annots`). A filled text or choice field's value is written after

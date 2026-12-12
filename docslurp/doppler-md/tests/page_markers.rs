@@ -91,7 +91,8 @@ fn text_of_the_pdf_cannot_open_a_comment_or_instruction() {
             assert_eq!(p.matches("<!").count(), p.matches("<!-- doppler:").count(), "{p:?}");
             assert!(!p.contains("<?"), "{p:?}");
         }
-        for open in ["<\u{200b}!-- b", "<\u{200b}![CDATA[ c", "<\u{200b}?php d", "<\u{200b}!DOCTYPE e"] {
+        // (the `![` of the CDATA opener is broken as an image opener too)
+        for open in ["<\u{200b}!-- b", "<\u{200b}!\u{200b}[CDATA[ c", "<\u{200b}?php d", "<\u{200b}!DOCTYPE e"] {
             assert!(pages[0].contains(open), "{open}: {:?}", pages[0]);
         }
         if o.page_markers {

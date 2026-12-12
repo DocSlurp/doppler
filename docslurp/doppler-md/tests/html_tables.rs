@@ -15,7 +15,7 @@ fn cells(row: &[&str]) -> Vec<String> {
 }
 
 const HTML: Options =
-    Options { tables: TableFormat::Html, math: false, markers: false, page_markers: false, first_page: None };
+    Options { tables: TableFormat::Html, math: false, markers: false, table_markers: false, page_markers: false, first_page: None };
 
 /// A CommonMark type-6 HTML block that starts with `<table` ends at the first blank line.
 fn assert_one_html_block(table: &str) {

@@ -16,6 +16,7 @@ fuzz_target!(|data: &[u8]| {
         tables: if ctl & 1 != 0 { TableFormat::Html } else { TableFormat::Gfm },
         math: ctl & 2 != 0,
         markers: ctl & 4 != 0,
+        table_markers: ctl & 32 != 0,
         page_markers: ctl & 8 != 0,
         first_page: None,
     };
