@@ -213,6 +213,27 @@ for entry in "${SOURCES[@]}"; do
         "expat-CVE-2026-141596.patch" \
         "https://github.com/libexpat/libexpat/commit/c878885fe8fbee8b63ab2d7068be70c83cd7f1b4.diff" \
         "e5d258e610416fa9dd8360e3903ded88e4b8c037d8ad14915407edaa8852c1ce" >> "$PREFIX/SOURCES.tsv"
+      # Production-only upstream Expat PR 1558.
+      expat_patch="$RELEASE_DIR/patches/expat-CVE-2026-154165-pr1558.patch"
+      echo "3602ce57b7ec2801f783b8587099b8e4f930806c0e80b9552faab20640c87f18  $expat_patch" | sha256sum -c --quiet - >&2
+      cp "$expat_patch" "$DOWNLOADS/expat-CVE-2026-154165-pr1558.patch"
+      patch --batch --fuzz=0 --directory="$src" -p2 < "$expat_patch" >&2
+      printf '%s\t%s\t%s\t%s\t%s\n' "expat-patch" "CVE-2026-154165" \
+        "expat-CVE-2026-154165-pr1558.patch" "https://github.com/libexpat/libexpat/compare/d404b2f87c2e62c2185cc23f93db86deb5f888a0...c50efcc773af493b39721dd8c05c61b6e7810f60" "3602ce57b7ec2801f783b8587099b8e4f930806c0e80b9552faab20640c87f18" >> "$PREFIX/SOURCES.tsv"
+      # Production-only upstream Expat PR 1582.
+      expat_patch="$RELEASE_DIR/patches/expat-CVE-2026-154165-pr1582.patch"
+      echo "a1adf8a8bd85954cc9d992036aa6419ae4090b3964f7008d557d8ca1c6f63c12  $expat_patch" | sha256sum -c --quiet - >&2
+      cp "$expat_patch" "$DOWNLOADS/expat-CVE-2026-154165-pr1582.patch"
+      patch --batch --fuzz=0 --directory="$src" -p2 < "$expat_patch" >&2
+      printf '%s\t%s\t%s\t%s\t%s\n' "expat-patch" "CVE-2026-154165" \
+        "expat-CVE-2026-154165-pr1582.patch" "https://github.com/libexpat/libexpat/compare/28488cf1dfbf09362a2870a7ad1f1babe658e29a...91590ace724e796cb177e1c14051ff937bc1c2ae" "a1adf8a8bd85954cc9d992036aa6419ae4090b3964f7008d557d8ca1c6f63c12" >> "$PREFIX/SOURCES.tsv"
+      # Production-only upstream Expat PR 1575.
+      expat_patch="$RELEASE_DIR/patches/expat-CVE-2026-154165-pr1575-2.11.0.patch"
+      echo "d9cf3617293d3e5fbd1d6314459e8451a6b184adbe30bdb84d6c2eb5cb39a067  $expat_patch" | sha256sum -c --quiet - >&2
+      cp "$expat_patch" "$DOWNLOADS/expat-CVE-2026-154165-pr1575-2.11.0.patch"
+      patch --batch --fuzz=0 --directory="$src" -p2 < "$expat_patch" >&2
+      printf '%s\t%s\t%s\t%s\t%s\n' "expat-patch" "CVE-2026-154165" \
+        "expat-CVE-2026-154165-pr1575-2.11.0.patch" "https://github.com/libexpat/libexpat/compare/73f12070d181152497ecd0678367113fe6e7c1d0...d2fde09e5503f8ff70750f92f37292be2748b15c" "d9cf3617293d3e5fbd1d6314459e8451a6b184adbe30bdb84d6c2eb5cb39a067" >> "$PREFIX/SOURCES.tsv"
       cmake_build "$src" -DEXPAT_SHARED_LIBS=OFF -DEXPAT_BUILD_TOOLS=OFF -DEXPAT_BUILD_EXAMPLES=OFF \
         -DEXPAT_BUILD_TESTS=OFF -DEXPAT_BUILD_DOCS=OFF
       licenses "$name" "$version" "$src" COPYING
