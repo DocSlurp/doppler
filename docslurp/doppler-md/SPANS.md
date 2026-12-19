@@ -1,7 +1,7 @@
 # Conservative HTML ruled spans
 
 HTML output can retain empty geometric rows and columns and emit rectangular
-rowspan/colspan cells. GFM continues to use the existing text grid unchanged.
+rowspan/colspan cells. GFM uses the text grid for body cells. Multi-level headers use the projection below.
 The optional HTML representation reads original rules, including partial rules
 discarded by legacy row/column inference; it never infers merges from empty text.
 
@@ -43,3 +43,19 @@ Final cf566e64f validation supersedes earlier quality claims: all 254 HTML and
 GFM outputs equal baseline, zero HTML degradation; synthetic 33-page spans and
 chunk transition pass. Integrity remains blocked by missing author/creation-time
 provenance, not passed. See final-validation/README.md in the review evidence.
+
+## Grouped labels over a continuous divider
+
+With `ruled_header_spans`, a fully ruled table can have a coarser first row
+even when the rule below it runs the full width. Before reading separate boxes,
+check for a centered label over consecutive columns with the same vertical
+boundaries in the leaf row and at least two body rows. This path expects one
+baseline per band and alphabetic labels in both tiers. It declines truncated
+rules, shifting body divisions, widely separated phrases and numeric-only
+labels. Other table readers still run on declined candidates.
+
+HTML keeps the two header rows in `thead`. GFM repeats the parent in each
+covered column, e.g. `Bulk GPUs / Count` and `Bulk GPUs / Cost`. A heading
+spanning rows in a partially ruled header contributes its text once. The
+continuous-divider path leaves body row spans to the existing box and ruled
+readers. It never copies body values into empty cells.

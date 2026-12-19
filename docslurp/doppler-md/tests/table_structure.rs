@@ -165,3 +165,51 @@ fn all_new_parameters_off_restore_the_old_output() {
         assert_ne!(old, new, "{name}: the fixture exercises a change");
     }
 }
+
+#[test]
+fn continuous_divider_preserves_group_labels() {
+    // Row-by-row strokes, including a full divider between the parent and leaf bands.
+    let mut xml = String::from("<doc><page width=\"612\" height=\"792\">");
+    for y in [100, 120, 140, 160, 180] {
+        xml.push_str(&format!(r##"<rule xMin="72" yMin="{y}" xMax="472" yMax="{}" color="#000000"/>"##, y + 1));
+        if y == 180 {
+            break;
+        }
+        for x in [72, 172, 272, 372, 472] {
+            if y == 100 && (x == 172 || x == 372) {
+                continue;
+            }
+            xml.push_str(&format!(
+                r##"<rule xMin="{x}" yMin="{y}" xMax="{}" yMax="{}" color="#000000"/>"##,
+                x + 1,
+                y + 20
+            ));
+        }
+    }
+    for (y, cells) in [
+        (100, vec![(135, "Bulk"), (178, "GPUs"), (345, "Jackets")]),
+        (120, vec![(80, "Count"), (180, "Cost"), (280, "Count"), (380, "Cost")]),
+        (140, vec![(80, "10"), (180, "50"), (280, "20"), (380, "80")]),
+        (160, vec![(80, "12"), (180, "60"), (280, "22"), (380, "88")]),
+    ] {
+        for (x, text) in cells {
+            xml.push_str(&format!(r##"<line xMin="{x}" yMin="{a}" xMax="{b}" yMax="{c}"><word xMin="{x}" yMin="{a}" xMax="{b}" yMax="{c}" fontSize="10" baseline="{c}" spaceAfter="1">{text}</word></line>"##,a=y+4,b=x+40,c=y+14));
+        }
+    }
+    xml.push_str("</page></doc>");
+    let render = |input: &str, tables| {
+        to_markdown_report_with(input, &Params::default(), &Options { tables, ..Options::default() }).0.join("")
+    };
+    let md = render(&xml, TableFormat::Gfm);
+    assert!(md.contains("| Bulk GPUs / Count | Bulk GPUs / Cost | Jackets / Count | Jackets / Cost |"), "{md}");
+    assert_eq!(&table(&md)[2..], &["| 10 | 50 | 20 | 80 |", "| 12 | 60 | 22 | 88 |"]);
+    let html = render(&xml, TableFormat::Html);
+    assert!(html.contains(r#"<thead><tr><th colspan="2">Bulk GPUs</th><th colspan="2">Jackets</th></tr>"#), "{html}");
+    let broken = xml.replace("xMin=\"172\" yMin=\"140\" xMax=\"173\"", "xMin=\"192\" yMin=\"140\" xMax=\"193\"");
+    assert!(!render(&broken, TableFormat::Gfm).contains("Bulk GPUs / Count"));
+    assert!(render(&broken, TableFormat::Gfm).contains("Bulk GPUs"));
+    let truncated = xml.replace("<page ", "<page rulesTruncated=\"1\" ");
+    assert!(!render(&truncated, TableFormat::Gfm).contains("Bulk GPUs / Count"));
+    let separated = xml.replace("xMin=\"135\"", "xMin=\"80\"").replace("xMax=\"175\"", "xMax=\"120\"");
+    assert!(!render(&separated, TableFormat::Gfm).contains("Bulk GPUs / Count"));
+}
