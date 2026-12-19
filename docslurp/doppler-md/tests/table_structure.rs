@@ -205,6 +205,9 @@ fn continuous_divider_preserves_group_labels() {
     assert_eq!(&table(&md)[2..], &["| 10 | 50 | 20 | 80 |", "| 12 | 60 | 22 | 88 |"]);
     let html = render(&xml, TableFormat::Html);
     assert!(html.contains(r#"<thead><tr><th colspan="2">Bulk GPUs</th><th colspan="2">Jackets</th></tr>"#), "{html}");
+    let long = "X".repeat(129);
+    let oversized = xml.replace("Jackets", &long);
+    assert_eq!(render(&oversized, TableFormat::Gfm).matches(&long).count(), 1);
     let broken = xml.replace("xMin=\"172\" yMin=\"140\" xMax=\"173\"", "xMin=\"192\" yMin=\"140\" xMax=\"193\"");
     assert!(!render(&broken, TableFormat::Gfm).contains("Bulk GPUs / Count"));
     assert!(render(&broken, TableFormat::Gfm).contains("Bulk GPUs"));

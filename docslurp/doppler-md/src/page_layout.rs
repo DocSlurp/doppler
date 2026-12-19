@@ -1490,17 +1490,19 @@ fn quarterly_labels(rows: &mut Vec<Vec<String>>) {
                 && let Some(prev) = output.last()
                 && prev.len() == row.len()
                 && prev[0].parse::<u32>().is_ok()
-                && !prev[1].is_empty()
+                && prev[1].ends_with(" and")
                 && words(&prev[2])
+                && prev[2].starts_with(char::is_lowercase)
                 && prev[3..].iter().all(String::is_empty)
             {
                 let prev = output.pop().unwrap();
                 row[0].clone_from(&prev[0]);
                 row[1] = format!("{} {} {}", prev[1], prev[2], row[1]);
             } else if row[0].parse::<u32>().is_ok()
-                && !row[1].is_empty()
+                && row[1].ends_with(" and")
                 && let Some((prefix, value)) = row[2].rsplit_once(' ')
                 && words(prefix)
+                && prefix.starts_with(char::is_lowercase)
                 && number(value)
             {
                 let label = format!("{} {}", row[1], prefix);
@@ -1516,13 +1518,14 @@ fn quarterly_labels(rows: &mut Vec<Vec<String>>) {
 // A row of dotted placeholders can interrupt an otherwise continuous
 // quarterly grid. Require a matching placeholder for every measure and
 // consecutive line numbers on both sides.
-fn quarterly_continuation(blocks: &[Block]) -> Option<Vec<String>> {
+fn quarterly_continuation(blocks: &[Block], body: f64) -> Option<Vec<String>> {
     let [Block::Table(a), Block::Text { text, lines: 1, .. }, Block::Table(b)] = blocks else { return None };
     let n = a.table.cols.len();
     if a.table.head.len() != 3
         || !a.table.head[2].iter().all(|c| matches!(c.text.as_str(), "Q1" | "Q2" | "Q3" | "Q4"))
         || n < 8
-        || n != b.table.cols.len()
+        || !crate::tables::tracks_match(&a.table.cols, &b.table.cols)
+        || !(-1.0..=3.5 * body.max(1.)).contains(&(b.y0 - a.y1))
         || b.header.is_some()
         || !b.table.head.is_empty()
         || b.ruled
@@ -1566,7 +1569,7 @@ fn join_band_headers(blocks: &mut Vec<Block>, body: f64) {
         if let Some(t) = joined {
             blocks.splice(i..i + 2, [Block::Table(t)]);
             if i + 3 <= blocks.len()
-                && let Some(row) = quarterly_continuation(&blocks[i..i + 3])
+                && let Some(row) = quarterly_continuation(&blocks[i..i + 3], body)
             {
                 let Block::Table(next) = blocks.remove(i + 2) else { unreachable!() };
                 blocks.remove(i + 1);
@@ -1785,17 +1788,21 @@ mod grouped_label_tests {
     #[test]
     fn period_labels_require_numeric_evidence() {
         let mut rows = [
-            ["1", "Bulk", "GPU", "", "", "", "", ""],
+            ["1", "Orders and", "bulk", "", "", "", "", ""],
             ["", "orders", "3", "4", "5", "6", "7", "8"],
-            ["2", "Leather", "jackets 5", "4", "5", "6", "7", "8"],
+            ["2", "Gloves and", "jackets 5", "4", "5", "6", "7", "8"],
+            ["4", "Sales", "USD 100", "4", "5", "6", "7", "8"],
+            ["5", "Revenue", "est 5", "4", "5", "6", "7", "8"],
             ["3", "Keep", "code 7", "unknown", "5", "6", "7", "8"],
         ]
         .map(|r| r.map(String::from).to_vec())
         .to_vec();
         quarterly_labels(&mut rows);
-        assert_eq!(&rows[0][..3], ["1", "Bulk GPU orders", "3"]);
-        assert_eq!(&rows[1][..3], ["2", "Leather jackets", "5"]);
-        assert_eq!(rows[2][2], "code 7");
+        assert_eq!(&rows[0][..3], ["1", "Orders and bulk orders", "3"]);
+        assert_eq!(&rows[1][..3], ["2", "Gloves and jackets", "5"]);
+        assert_eq!(rows[2][2], "USD 100");
+        assert_eq!(rows[3][2], "est 5");
+        assert_eq!(rows[4][2], "code 7");
     }
 
     #[test]
@@ -1827,10 +1834,26 @@ mod grouped_label_tests {
             size: 0.,
             src: vec![],
         };
-        let parts = |id, n| [table("14", true), row(id, n), table("16", false)];
-        assert_eq!(quarterly_continuation(&parts("15", 6)).unwrap()[1], "GPU orders");
-        assert!(quarterly_continuation(&parts("15", 5)).is_none());
-        assert!(quarterly_continuation(&parts("16", 6)).is_none());
+        let parts = |id, n| {
+            let mut b = table("16", false);
+            if let Block::Table(ref mut placed) = b {
+                placed.y0 = 32.;
+            }
+            [table("14", true), row(id, n), b]
+        };
+        let mut shifted = parts("15", 6);
+        if let Block::Table(b) = &mut shifted[2] {
+            Rc::make_mut(&mut b.table).cols[3] = (200., 210.);
+        }
+        assert!(quarterly_continuation(&shifted, 10.).is_none());
+        let mut distant = parts("15", 6);
+        if let Block::Table(b) = &mut distant[2] {
+            b.y0 = 200.;
+        }
+        assert!(quarterly_continuation(&distant, 10.).is_none());
+        assert_eq!(quarterly_continuation(&parts("15", 6), 10.).unwrap()[1], "GPU orders");
+        assert!(quarterly_continuation(&parts("15", 5), 10.).is_none());
+        assert!(quarterly_continuation(&parts("16", 6), 10.).is_none());
     }
 
     #[test]

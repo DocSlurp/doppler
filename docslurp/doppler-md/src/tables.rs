@@ -3085,6 +3085,7 @@ fn keep_head(head: Vec<Vec<HeadCell>>, keep: &[usize]) -> Vec<Vec<HeadCell>> {
 fn grouped_grid(
     page: &Page,
     ids: &[usize],
+    margin_ids: &[usize],
     g: &Group,
     v: &[VRule],
     hs: &[(f64, f64, f64)],
@@ -3135,11 +3136,12 @@ fn grouped_grid(
             return Some(None);
         }
     }
-    if !budget.scan(ids.len()) {
+    if !budget.scan(ids.len() + margin_ids.len()) {
         return None;
     }
     let members: Vec<_> = ids
         .iter()
+        .chain(margin_ids)
         .copied()
         .filter(|&i| {
             let l = &page.lines[i];
@@ -3159,6 +3161,7 @@ fn grouped_grid(
     let Some((head, _)) = ruled_header(&rows, ys, &cols, v, hs, x0, x1, true, p, budget)? else { return Some(None) };
     if head.len() != 2
         || head[0].len() != upper.len() - 1
+        || head[0].iter().any(|c| c.colspan > 1 && c.text.len() > 128)
         || head[1].len() != cols.len()
         || head.iter().flatten().any(|c| !c.text.chars().any(char::is_alphabetic))
     {
@@ -3277,15 +3280,32 @@ fn spaced_header(rows: &[Row], ys: &[f64]) -> Option<(Vec<Vec<HeadCell>>, Vec<(f
     {
         return None;
     }
+    // When every parent is centred over its children, their widths need
+    // not be similar. Accept this partition only if it covers all leaves.
+    // Otherwise use the gaps for right-aligned units.
+    let mut first = 0;
+    let centered: Option<Vec<usize>> = upper
+        .iter()
+        .map(|&(a, b, _)| {
+            let end = (first..n).find(|&last| ((lower[first].0 + lower[last].1) - (a + b)).abs() <= 2.)? + 1;
+            first = end;
+            Some(end)
+        })
+        .collect();
+    let centered = centered.filter(|ends| ends.last() == Some(&n));
     let mut start = 0;
     let mut top = Vec::new();
     for (i, (x0, x1, text)) in upper.iter().enumerate() {
         let end = if let Some(next) = upper.get(i + 1) {
             let cut = (x1 + next.0) / 2.;
-            let k = (1..n).min_by(|&a, &b| {
-                let d = |j: usize| ((lower[j - 1].1 + lower[j].0) / 2. - cut).abs();
-                fcmp(d(a), d(b))
-            })?;
+            let k = if let Some(ends) = &centered {
+                ends[i]
+            } else {
+                (1..n).min_by(|&a, &b| {
+                    let d = |j: usize| ((lower[j - 1].1 + lower[j].0) / 2. - cut).abs();
+                    fcmp(d(a), d(b))
+                })?
+            };
             if lower[k - 1].1 > next.0 + 1. || lower[k].0 < x1 - 1. {
                 return None;
             }
@@ -3741,7 +3761,7 @@ pub fn ruled_tables(
     let mut in_members = vec![false; lines.len()];
     if p.ruled_header_spans {
         for g in &split {
-            if let Some(t) = grouped_grid(page, ids, g, &v, &strokes, p, budget)?
+            if let Some(t) = grouped_grid(page, ids, margin_ids, g, &v, &strokes, p, budget)?
                 && !t.0.iter().any(|&i| used[i])
             {
                 for &i in &t.0 {
@@ -4858,5 +4878,58 @@ mod structure_tests {
             &["Cleans the outlet grille.", "Done once every spring."],
         ]);
         assert!(!prose_columns(&sentences));
+    }
+}
+
+#[cfg(test)]
+mod review_geometry_tests {
+    use super::*;
+
+    fn word(x: i32, y: i32, width: i32, text: &str) -> String {
+        format!(
+            r#"<line><word xMin="{x}" xMax="{}" yMin="{}" yMax="{y}" baseline="{y}" fontSize="9">{text}</word></line>"#,
+            x + width,
+            y - 8
+        )
+    }
+
+    #[test]
+    fn centered_parents_can_have_unequal_widths() {
+        let mut xml = String::from(r#"<page width="180" height="120">"#);
+        for (x, w, t) in [(24, 12, "A"), (60, 60, "Shipping"), (132, 16, "B")] {
+            xml += &word(x, 20, w, t);
+        }
+        for i in 0..8 {
+            xml += &word(8 + 20 * i, 40, 4, "X");
+        }
+        xml += "</page>";
+        let page = crate::model::parse(&xml).remove(0);
+        let rows = visual_rows(&page, &(0..page.lines.len()).collect::<Vec<_>>(), &Params::default());
+        let (head, _) = spaced_header(&rows, &[5., 25., 45.]).unwrap();
+        assert_eq!(head[0].iter().map(|c| c.colspan).collect::<Vec<_>>(), [3, 3, 2]);
+    }
+
+    #[test]
+    fn enclosed_margin_value_is_not_dropped() {
+        let mut xml = String::from(r#"<page width="220" height="120">"#);
+        for (x, t) in [(40, "Bulk"), (140, "Units")] {
+            xml += &word(x, 15, 20, t);
+        }
+        for (y, labels) in [(35, ["A", "B", "C", "D"]), (55, ["1", "2", "3", "4"]), (75, ["5", "6", "7", "8"])] {
+            for (i, t) in labels.iter().enumerate() {
+                xml += &word(i as i32 * 50 + 10, y, 10, t);
+            }
+        }
+        xml += "</page>";
+        let page = crate::model::parse(&xml).remove(0);
+        let ids = (0..page.lines.len()).filter(|&i| i != 7).collect::<Vec<_>>();
+        let ys = vec![0., 20., 40., 60., 80.];
+        let hs = ys.iter().map(|&y| (0., 200., y)).collect::<Vec<_>>();
+        let v = [(0., 0., 80.), (50., 20., 80.), (100., 0., 80.), (150., 20., 80.), (200., 0., 80.)];
+        let g = Group { x0: 0., x1: 200., ys };
+        let (_, table, _) = grouped_grid(&page, &ids, &[7], &g, &v, &hs, &Params::default(), &mut Budget::new(100000.))
+            .unwrap()
+            .unwrap();
+        assert_eq!(table.rows[1], ["1", "2", "3", "4"]);
     }
 }
