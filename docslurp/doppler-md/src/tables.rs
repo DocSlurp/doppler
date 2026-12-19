@@ -3908,7 +3908,15 @@ pub fn ruled_tables(
                                 let k = cols
                                     .iter()
                                     .position(|&(ca, cb)| quarter > 1.0 && pmin(w.x1, cb) - pmax(w.x0, ca) >= quarter)
-                                    .unwrap_or_else(|| lookup.column(mid));
+                                    .or_else(|| cols.iter().position(|&(ca, cb)| ca - 1.0 <= mid && mid <= cb + 1.0))
+                                    .unwrap_or_else(|| {
+                                        if p.ruled_header_spans && a == ys[0] && w.text.chars().any(char::is_alphabetic)
+                                        {
+                                            lookup.column(mid)
+                                        } else {
+                                            cols.len() - 1
+                                        }
+                                    });
                                 cells[k].push(w.clone());
                             }
                         }
