@@ -1623,7 +1623,7 @@ impl<'p> Converter<'p> {
         let marked = page.number.unwrap_or(self.o.first_page.unwrap_or(1).saturating_add(pi as u32));
         // (a leading context page is laid out with another report: it adds nothing here)
         if let Some(f) = &mut self.report.furniture {
-            f.add_page(&page, &drop, marked);
+            f.add_page(&page, &drop, marked, body, early.is_none());
         }
         if let Some(why) = early {
             self.report.degraded.push((pi, why));

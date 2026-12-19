@@ -787,3 +787,153 @@ fn an_unreadable_facts_descriptor_is_refused() {
     assert!(String::from_utf8_lossy(&r.stderr).contains("--page-facts-fd 57"));
     assert_eq!(std::fs::read(&out).unwrap(), b"kept\n");
 }
+
+fn sized_line(x0: f64, y: f64, size: f64, t: &str) -> String {
+    format!(
+        "<line><word xMin=\"{x0}\" yMin=\"{}\" xMax=\"{}\" yMax=\"{y}\" fontName=\"F\" fontSize=\"{size}\" baseline=\"{}\">{}</word></line>\n",
+        y - size,
+        x0 + 0.5 * size * t.chars().count() as f64,
+        y - 0.2 * size,
+        esc(t)
+    )
+}
+
+fn h_rule(x0: f64, x1: f64, y: f64) -> String {
+    format!("<rule xMin=\"{x0}\" yMin=\"{y}\" xMax=\"{x1}\" yMax=\"{y}\" color=\"#000000\" />\n")
+}
+
+#[test]
+fn single_page_margin_header_and_footer_emit_geometry() {
+    let mut pg = String::from("<page width=\"612\" height=\"792\">\n<flow>\n<block>\n");
+    pg += &sized_line(72.0, 38.0, 9.0, "MVIDIA Quarterly Export Bulletin");
+    for k in 0..8 {
+        pg += &sized_line(72.0, 140.0 + 14.0 * k as f64, 10.0, &format!("Body paragraph line {k} with enough words."));
+    }
+    pg += &sized_line(72.0, 760.0, 8.5, "Confidential - Internal Distribution Only");
+    pg += "</block>\n</flow>\n</page>\n";
+
+    let pages = vec![pg];
+    let (md, report) = converted(&pages, Window::default(), Options::default(), true);
+    let (plain, plain_report) = converted(&pages, Window::default(), Options::default(), false);
+    assert_eq!(md, plain);
+    assert_eq!(report.to_json(), plain_report.to_json());
+
+    let f = lines(&report);
+    assert!(f.lines.is_empty());
+    assert!(!f.margins_truncated);
+    assert_eq!(f.margins.len(), 2);
+    let top = &f.margins[0];
+    assert_eq!(top.page, 1);
+    assert_eq!(top.edge, Edge::Top);
+    assert_eq!(top.text, "MVIDIA Quarterly Export Bulletin");
+    assert!(top.y0 > 0.03 && top.y1 < 0.06, "top y0={} y1={}", top.y0, top.y1);
+    assert!((top.size_ratio - 0.9).abs() < 0.01, "size_ratio={}", top.size_ratio);
+    assert!(top.gap_ratio > 5.0, "gap_ratio={}", top.gap_ratio);
+    assert!(!top.rule_sep);
+
+    let bot = &f.margins[1];
+    assert_eq!(bot.page, 1);
+    assert_eq!(bot.edge, Edge::Bottom);
+    assert_eq!(bot.text, "Confidential - Internal Distribution Only");
+    assert!(bot.y0 > 0.94 && bot.y1 < 0.97, "bot y0={} y1={}", bot.y0, bot.y1);
+    assert!((bot.size_ratio - 0.85).abs() < 0.01, "size_ratio={}", bot.size_ratio);
+    assert!(bot.gap_ratio > 5.0, "gap_ratio={}", bot.gap_ratio);
+    assert!(!bot.rule_sep);
+
+    let jsonl = f.to_jsonl();
+    assert!(jsonl.is_ascii());
+    let parsed: Vec<Value> = jsonl.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(parsed.len(), 4);
+    assert_eq!(parsed[1]["type"], "margin");
+    assert_eq!(parsed[1]["edge"], "top");
+    assert_eq!(parsed[2]["type"], "margin");
+    assert_eq!(parsed[2]["edge"], "bottom");
+    assert_eq!(parsed[3]["margins"], 2);
+    assert_eq!(parsed[3]["marginsTruncated"], false);
+}
+
+#[test]
+fn rule_separator_requires_wide_horizontal_rule() {
+    // Wide rule (>= 50% width) triggers ruleSep even with tight gap; short footnote rule (< 50%) does not.
+    let mut pg = String::from("<page width=\"612\" height=\"792\">\n");
+    pg += &h_rule(72.0, 540.0, 48.0); // 468pt wide = 76% of 612
+    pg += &h_rule(72.0, 220.0, 742.0); // 148pt wide = 24% of 612 (short footnote rule)
+    pg += "<flow>\n<block>\n";
+    pg += &sized_line(72.0, 44.0, 9.0, "Running Header Above Wide Rule");
+    // Continuous body prose all the way down to y=738 (no large vertical gap above the footnote rule).
+    for k in 0..49 {
+        pg += &sized_line(72.0, 62.0 + 14.0 * k as f64, 10.0, &format!("Body line {k} continuing normal prose."));
+    }
+    pg += &sized_line(72.0, 756.0, 9.0, "1 Footnote text directly under short rule.");
+    pg += "</block>\n</flow>\n</page>\n";
+
+    let (_, report) = converted(&[pg], Window::default(), Options::default(), true);
+    let f = lines(&report);
+    assert_eq!(f.margins.len(), 1, "margins={:?}", f.margins);
+    assert_eq!(f.margins[0].edge, Edge::Top);
+    assert_eq!(f.margins[0].text, "Running Header Above Wide Rule");
+    assert!(f.margins[0].rule_sep);
+}
+
+#[test]
+fn dense_page_and_large_titles_emit_no_margins() {
+    // Dense text starting near y=24 with uniform spacing (no gap): 0 margins.
+    let mut dense = String::from("<page width=\"612\" height=\"792\">\n<flow>\n<block>\n");
+    for k in 0..50 {
+        dense += &sized_line(50.0, 24.0 + 12.0 * k as f64, 10.0, &format!("Dense text line {k} without margin gap."));
+    }
+    dense += "</block>\n</flow>\n</page>\n";
+    let (_, report) = converted(&[dense], Window::default(), Options::default(), true);
+    assert!(lines(&report).margins.is_empty());
+
+    // Large title at top (16pt vs 10pt body => sizeRatio 1.6 > 1.25): 0 margins.
+    let mut titled = String::from("<page width=\"612\" height=\"792\">\n<flow>\n<block>\n");
+    titled += &sized_line(72.0, 48.0, 16.0, "Chapter 1: Leather Jacket Export Policy");
+    for k in 0..6 {
+        titled += &sized_line(72.0, 140.0 + 14.0 * k as f64, 10.0, &format!("Body prose line {k} explaining policy."));
+    }
+    titled += "</block>\n</flow>\n</page>\n";
+    let (_, report) = converted(&[titled], Window::default(), Options::default(), true);
+    assert!(lines(&report).margins.is_empty());
+}
+
+#[test]
+fn first_gap_stops_peeling_and_multi_line_cluster_groups_together() {
+    // 2-line tightly spaced header + big gap + body subtitle still inside top 13%:
+    // only the 2-line header is emitted; the body subtitle is preserved.
+    let mut pg = String::from("<page width=\"612\" height=\"792\">\n<flow>\n<block>\n");
+    pg += &sized_line(72.0, 26.0, 8.5, "Journal of Synthetic GPU Logistics");
+    pg += &sized_line(72.0, 36.0, 8.5, "Vol. 14, Issue 3 (2025)");
+    // Gap of 28pt to subtitle at y=74 (74/792 = 0.093, still inside 13%!)
+    pg += &sized_line(72.0, 74.0, 10.0, "Section 2. Customs Manifest Requirements");
+    for k in 0..6 {
+        pg += &sized_line(72.0, 110.0 + 14.0 * k as f64, 10.0, &format!("Body line {k} with regular spacing."));
+    }
+    pg += "</block>\n</flow>\n</page>\n";
+
+    let (_, report) = converted(&[pg], Window::default(), Options::default(), true);
+    let texts: Vec<&str> = lines(&report).margins.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(texts, vec!["Journal of Synthetic GPU Logistics", "Vol. 14, Issue 3 (2025)"]);
+}
+
+#[test]
+fn margin_caps_are_enforced_independently() {
+    // 5 cells on each of 2 top rows = 10 margin lines on one page -> capped at MAX_PAGE_LINES (8).
+    let mut pg = String::from("<page width=\"612\" height=\"792\">\n<flow>\n<block>\n");
+    for row in 0..2 {
+        for col in 0..5 {
+            pg += &sized_line(40.0 + 90.0 * col as f64, 24.0 + 11.0 * row as f64, 8.0, &format!("H{row}_{col}"));
+        }
+    }
+    for k in 0..6 {
+        pg += &sized_line(72.0, 140.0 + 14.0 * k as f64, 10.0, &format!("Body line {k} on crowded header page."));
+    }
+    pg += "</block>\n</flow>\n</page>\n";
+
+    let (_, report) = converted(&[pg], Window::default(), Options::default(), true);
+    let f = lines(&report);
+    assert_eq!(f.margins.len(), MAX_PAGE_LINES);
+    assert!(f.margins_truncated);
+    assert!(!f.truncated);
+    assert!(f.to_jsonl().ends_with("\"margins\":8,\"marginsTruncated\":true}\n"));
+}
