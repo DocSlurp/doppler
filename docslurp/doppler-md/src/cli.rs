@@ -182,6 +182,7 @@ pub struct Run<'p> {
     link_style: Option<doppler_md::extract::layout::LinkStyle>,
     join_tables: bool,
     furniture: bool,
+    furniture_margins: bool,
     record_metadata: Option<bool>,
     spill: Option<Spill>,
     phase: Phase<'p>,
@@ -215,6 +216,7 @@ impl<'p> Run<'p> {
             link_style: None,
             join_tables: false,
             furniture: false,
+            furniture_margins: false,
             record_metadata: None,
             spill: None,
             phase: Phase::Memory { tee: None },
@@ -366,7 +368,9 @@ impl<'p> Run<'p> {
         if let Some(layout) = self.record_metadata {
             c.collect_record_metadata(layout);
         }
-        if self.furniture {
+        if self.furniture_margins {
+            c.collect_furniture_margins();
+        } else if self.furniture {
             c.collect_furniture();
         }
     }
@@ -384,6 +388,14 @@ impl<'p> Run<'p> {
     pub fn collect_furniture(&mut self) {
         self.furniture = true;
         self.conv.collect_furniture();
+    }
+
+    /// Also collect outer-margin geometry metadata (`--furniture-margins`); before any input.
+    #[allow(dead_code)] // pdftomarkdown only
+    pub fn collect_furniture_margins(&mut self) {
+        self.furniture = true;
+        self.furniture_margins = true;
+        self.conv.collect_furniture_margins();
     }
 
     /// Read `pdftotext -records` instead of XHTML (before any input; not with glyphs).

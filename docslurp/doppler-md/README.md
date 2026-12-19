@@ -640,20 +640,39 @@ writes the removed lines to FILE for a caller that wants them as context, as JSO
 {"type":"header","schema":"doppler-furniture/1"}
 {"type":"line","page":3,"edge":"top","text":"Acme Corp. Form 10-K 2025"}
 {"type":"line","page":3,"edge":"bottom","text":"3"}
-{"type":"end","lines":2,"truncated":false}
+{"type":"margin","page":1,"edge":"top","y0":0.0410,"y1":0.0560,"sizeRatio":0.8500,"gapRatio":2.1400,"ruleSep":false,"text":"Acme Corp. Form 10-K 2025"}
+{"type":"end","lines":2,"truncated":false,"margins":1,"marginsTruncated":false}
 ```
 
-- **Which lines:** every line of a written page that the running header and footer rule removes
-  (a margin line repeated within the furniture window, see [Streaming](#streaming)), and the
-  page numbers it drops, in the order the pages are written. Context pages of a `-f`/`-l`
-  range (also those laid out for `--markers`) and the first pass of a two-pass run add none, so
-  no line appears twice; `--stream`, `--window`, ranges and two passes give each written page's
-  lines as the Markdown's furniture decision for that page. Watermark words are not lines and are
-  not included.
+- **Which lines:**
+  - `type: "line"`: every line of a written page that the running header and footer rule removes
+    (a margin line repeated within the furniture window, see [Streaming](#streaming)), and the
+    page numbers it drops, in the order the pages are written. Context pages of a `-f`/`-l`
+    range (also those laid out for `--markers`) and the first pass of a two-pass run add none, so
+    no line appears twice; `--stream`, `--window`, ranges and two passes give each written page's
+    lines as the Markdown's furniture decision for that page. Watermark words are not lines and are
+    not included.
+  - In `--jsonl --furniture-margins`, each `margin` annotation targets one page
+    (`target.pages`). Its `data.y0` and `data.y1` are fractions of page height from the top,
+    independent of the point units used for bounding boxes. Check `end.margins_truncated`
+    for incomplete coverage, even with zero annotations. The 12 MiB margin limit below
+    applies to `--furniture-out` only. Stream consumers should budget their own encoded output.
+  - `type: "margin"` (opt-in via `--furniture-margins`, also emitted as `type: "margin"`
+    annotations in `--jsonl`): kept horizontal lines in the outer 13% top or bottom margin of a
+    page (at most 4 visual rows per edge, `sizeRatio <= 1.25`) that are visually separated from
+    the body by a vertical gap (`gapRatio >= 1.0`) or a wide visible horizontal rule
+    (`ruleSep: true`), allowing downstream callers to identify single-page running headers and
+    footers without changing Doppler's Markdown output. Without `--furniture-margins`, no
+    `margin` records are collected or emitted and the `end` line omits `margins` and
+    `marginsTruncated`. Because `sizeRatio` and clustering use the converter's estimated body size,
+    `--stream` (16-page body sample) and whole-document runs can differ slightly on documents whose
+    body estimate shifts.
 - **`page`:** the PDF page number, the number `--page-markers` prints. **`edge`:** `top` when the
   line's baseline is in the upper half of the page, else `bottom`.
-- **Caps:** at most 8 lines a page, 512 characters a line (cut on a character boundary) and 20,000
-  lines a document; `truncated` on the end line is `true` when any was reached.
+- **Caps:** at most 8 lines a page and 20,000 lines a document, applied independently to `line`
+  (512 characters a line, `truncated`) and `margin` (200 characters a line, 12 MiB serialized
+  ceiling with removed `line` records written first, `marginsTruncated`; also set when a page is
+  degraded or exceeds the 2,000-line / 512-rule scan cap).
 - **Encoding:** ASCII only, as the page facts: printable ASCII except `"`, `\`, `<`, `>` and `&`
   as itself, every other character as `\uXXXX` (lower-case hex, a surrogate pair above U+FFFF).
   The text is the document's and untrusted.

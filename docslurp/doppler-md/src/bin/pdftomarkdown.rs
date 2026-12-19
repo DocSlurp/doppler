@@ -126,6 +126,10 @@ usage: pdftomarkdown [--jsonl] [--html] [--math] [--markers] [--strict] [--strea
                  file and not the input, stdout, the batch output or another output (exit
                  status 2). The Markdown and report are unchanged; exit status 6 when FILE
                  could not be written. The text is the document's (untrusted)
+  --furniture-margins  opt-in outer-margin geometry metadata alongside --furniture-out
+                 ({\"type\":\"margin\",...}) or --jsonl (type: \"margin\" annotations) for kept
+                 horizontal lines in the outer 13% top/bottom margin separated from the body
+                 by a vertical gap or wide horizontal rule; Markdown and report are unchanged
 
   --spill-pages N  without --window or --stream every page waits for the last one: past N
                  pages read (default 256; or 64 MiB of pdftotext output), convert in two passes
@@ -473,6 +477,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
     let (mut facts_path, mut facts_fd): (Option<OsString>, Option<u32>) = (None, None);
     let mut facts_opts: Vec<OsString> = Vec::new();
     let mut furniture_out: Option<PathBuf> = None;
+    let mut furniture_margins = false;
     let mut scan = ScanThresholds::default();
     let mut text_timeout = TextTimeout::default();
     let mut text_limits_set = false;
@@ -600,6 +605,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
                 Some(path) if !path.is_empty() => furniture_out = Some(PathBuf::from(path)),
                 _ => return usage_error("--furniture-out needs a FILE"),
             },
+            "--furniture-margins" => furniture_margins = true,
             "--scan-min-coverage" | "--scan-max-words" | "--scan-layer-overlap" => {
                 let value = args.next().and_then(|v| v.into_string().ok());
                 if let Err(e) = scan.apply(s, value.as_deref()) {
@@ -735,6 +741,9 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
             (Err(_), _) | (_, Err(_)) => return usage_error("cannot check --page-facts-fd against --jsonl stdout"),
             _ => {}
         }
+    }
+    if furniture_margins && furniture_out.is_none() && !jsonl {
+        return usage_error("--furniture-margins needs --furniture-out or --jsonl");
     }
     let want_facts = facts_path.is_some() || facts_fd.is_some();
     if !facts_opts.is_empty() && !want_facts {
@@ -905,6 +914,7 @@ fn convert_args(args: Vec<OsString>, host: &mut Host<'_>) -> u8 {
                 page_sizes,
                 join_page_tables,
                 jsonl_layout,
+                furniture_margins,
                 &pass,
                 &file,
                 want_report,
@@ -1013,6 +1023,7 @@ fn convert(
     page_sizes: bool,
     join_page_tables: bool,
     jsonl_layout: bool,
+    furniture_margins: bool,
     pass: &[OsString],
     file: &OsString,
     want_report: bool,
@@ -1123,7 +1134,9 @@ fn convert(
         run.stop_at_body();
     }
     run.set_link_style(images.link_style());
-    if furniture.is_some() || output.is_some() {
+    if furniture_margins {
+        run.collect_furniture_margins();
+    } else if furniture.is_some() || output.is_some() {
         run.collect_furniture();
     }
     let read = match child.take_stdout() {

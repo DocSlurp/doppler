@@ -998,6 +998,7 @@ pub struct Converter<'p> {
     /// what the page just written left open, for the next to continue (only with markers)
     carry: stitch::Carry,
     record_metadata: bool,
+    collect_furniture_margins: bool,
     join_tables: Option<table_join::TableJoiner>,
     /// `carry` may differ from a whole-document run's (a range whose context does not reach
     /// back to the start of a table that runs on)
@@ -1156,6 +1157,7 @@ impl<'p> Converter<'p> {
             report: Report::default(),
             carry: stitch::Carry::default(),
             record_metadata: false,
+            collect_furniture_margins: false,
             join_tables: None,
             carry_unsure,
             carry_unsure_at_first: false,
@@ -1291,6 +1293,13 @@ impl<'p> Converter<'p> {
         if self.report.furniture.is_none() {
             self.report.furniture = Some(furniture_lines::FurnitureLines::default());
         }
+    }
+
+    /// Also collect kept outer-margin geometry metadata (`--furniture-margins`) in the report's
+    /// `furniture` alongside removed lines. Call before reading input; the Markdown does not change.
+    pub fn collect_furniture_margins(&mut self) {
+        self.collect_furniture();
+        self.collect_furniture_margins = true;
     }
 
     /// Enable metadata for independent output records before reading input. Output callbacks
@@ -1623,7 +1632,7 @@ impl<'p> Converter<'p> {
         let marked = page.number.unwrap_or(self.o.first_page.unwrap_or(1).saturating_add(pi as u32));
         // (a leading context page is laid out with another report: it adds nothing here)
         if let Some(f) = &mut self.report.furniture {
-            f.add_page(&page, &drop, marked);
+            f.add_page(&page, &drop, marked, body, self.collect_furniture_margins, early.is_some());
         }
         if let Some(why) = early {
             self.report.degraded.push((pi, why));

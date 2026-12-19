@@ -1,7 +1,7 @@
 //! Opt-in pdftomarkdown JSON Lines output. All offsets count UTF-8 bytes in
 //! the reconstructed Markdown. Only md records contribute bytes.
 
-use doppler_md::Report;
+use doppler_md::{Report, furniture_lines::clamp_margin_fields};
 use serde_json::{Value, json};
 use std::io::{self, Write};
 
@@ -14,6 +14,7 @@ pub struct Stream<W> {
     page_start: u64,
     pages: usize,
     furniture_truncated: Option<bool>,
+    margins_truncated: Option<bool>,
     layout_dropped: Option<usize>,
     // Collect one encoded record so small serialization writes don't become syscalls.
     line: Vec<u8>,
@@ -28,6 +29,7 @@ impl<W: Write> Stream<W> {
             page_start: 0,
             pages: 0,
             furniture_truncated: None,
+            margins_truncated: None,
             layout_dropped: None,
             line: Vec::new(),
         };
@@ -131,6 +133,26 @@ impl<W: Write> Stream<W> {
                 )?;
             }
             self.furniture_truncated = Some(lines.truncated);
+            if !lines.margins.is_empty() || lines.margins_truncated {
+                let round4 = |v: f64| (v * 10_000.0).round() / 10_000.0;
+                for m in &lines.margins {
+                    let (y0, y1, size_ratio, gap_ratio) = clamp_margin_fields(m);
+                    self.annotation(
+                        "margin",
+                        json!({"pages":[m.page]}),
+                        json!({
+                            "edge": m.edge.as_str(),
+                            "y0": round4(y0),
+                            "y1": round4(y1),
+                            "sizeRatio": round4(size_ratio),
+                            "gapRatio": round4(gap_ratio),
+                            "ruleSep": m.rule_sep,
+                            "text": m.text,
+                        }),
+                    )?;
+                }
+                self.margins_truncated = Some(lines.margins_truncated);
+            }
         }
         Ok(value)
     }
@@ -185,6 +207,9 @@ impl<W: Write> Stream<W> {
         end["report"] = report;
         if let Some(truncated) = self.furniture_truncated {
             end["furniture_truncated"] = truncated.into();
+        }
+        if let Some(truncated) = self.margins_truncated {
+            end["margins_truncated"] = truncated.into();
         }
         if let Some(dropped) = self.layout_dropped {
             end["layout_dropped"] = dropped.into();
@@ -255,5 +280,40 @@ mod tests {
         assert_eq!(rows[5]["target"]["md"], json!([first.len(), first.len() + 1]));
         assert_eq!(rows[6]["bytes"], first.len() + 1);
         assert_eq!(rows[6]["pages"], 2);
+    }
+
+    #[test]
+    fn emits_margin_annotations_and_truncation_only_when_present() {
+        let mut report = Report::default();
+        let mut furn = doppler_md::furniture_lines::FurnitureLines::default();
+        furn.margins.push(doppler_md::furniture_lines::MarginLine {
+            page: 1,
+            edge: doppler_md::furniture_lines::Edge::Top,
+            y0: 0.04123,
+            y1: 0.05678,
+            size_ratio: 0.85,
+            gap_ratio: 2.14,
+            rule_sep: true,
+            text: "Running Header".into(),
+        });
+        furn.margins_truncated = true;
+        report.furniture = Some(furn);
+        let mut out = Vec::new();
+        let mut stream = Stream::new(&mut out, json!([1]), json!({})).unwrap();
+        let rep = stream.annotations(&report).unwrap();
+        stream.end("ok", 0, rep).unwrap();
+        let rows: Vec<Value> =
+            std::str::from_utf8(&out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let margin = rows.iter().find(|r| r["type"] == "margin").expect("margin record");
+        assert_eq!(margin["target"]["pages"], json!([1]));
+        assert_eq!(margin["data"]["edge"], "top");
+        assert_eq!(margin["data"]["y0"], 0.0412);
+        assert_eq!(margin["data"]["y1"], 0.0568);
+        assert_eq!(margin["data"]["sizeRatio"], 0.85);
+        assert_eq!(margin["data"]["gapRatio"], 2.14);
+        assert_eq!(margin["data"]["ruleSep"], true);
+        assert_eq!(margin["data"]["text"], "Running Header");
+        let end = rows.last().unwrap();
+        assert_eq!(end["margins_truncated"], true);
     }
 }
