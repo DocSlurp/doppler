@@ -1,7 +1,7 @@
 //! The lines a conversion removed as running headers, footers and page numbers
-//! (`pdftomarkdown --furniture-out FILE`), plus geometrically separated outer-margin lines
-//! (`"type":"margin"`) kept in the Markdown, for callers that want either as context or for
-//! downstream page-furniture splitting. The Markdown does not change.
+//! (`pdftomarkdown --furniture-out FILE`), plus opt-in geometrically separated outer-margin lines
+//! (`--furniture-margins`, `"type":"margin"`) kept in the Markdown, for callers that want either
+//! as context or for downstream page-furniture splitting. The Markdown does not change.
 //!
 //! JSON Lines, schema [`SCHEMA`], ASCII only (escaped as the page facts are):
 //!
@@ -12,8 +12,9 @@
 //! {"type":"end","lines":1,"truncated":false,"margins":1,"marginsTruncated":false}
 //! ```
 //!
-//! When no `"margin"` records are emitted and `margins_truncated` is false, the `"end"` line
-//! omits `"margins"` and `"marginsTruncated"` for wire compatibility.
+//! When no `"margin"` records are emitted and `margins_truncated` is false (always the case
+//! without `--furniture-margins`), the `"end"` line omits `"margins"` and `"marginsTruncated"`
+//! for wire compatibility.
 //!
 //! The text is the document's and untrusted.
 
@@ -23,10 +24,16 @@ use crate::model::Page;
 pub const SCHEMA: &str = "doppler-furniture/1";
 /// The most lines kept from one page (separately for removed `lines` and outer `margins`).
 pub const MAX_PAGE_LINES: usize = 8;
-/// The most characters kept of one line (cut on a character boundary).
+/// The most characters kept of one removed line (cut on a character boundary).
 pub const MAX_LINE_CHARS: usize = 512;
+/// The most characters kept of one outer-margin line (cut on a character boundary):
+/// keeps every worst-case ASCII-escaped `"margin"` record under 3,200 bytes.
+pub const MAX_MARGIN_TEXT_CHARS: usize = 200;
 /// The most lines kept from one document (separately for removed `lines` and outer `margins`).
 pub const MAX_DOC_LINES: usize = 20_000;
+/// Serialized byte ceiling applied to `to_jsonl()` when emitting `"margin"` records;
+/// removed `"line"` records are always written first.
+pub const MAX_JSONL_BYTES: usize = 12 * 1024 * 1024;
 /// Maximum lines on a page scanned for outer-margin metadata (bounded O(n log n) work).
 pub const MAX_MARGIN_SCAN_LINES: usize = 2_000;
 /// Maximum rules on a page scanned for horizontal margin separators.
@@ -41,7 +48,7 @@ pub const MARGIN_MAX_SIZE_RATIO: f64 = 1.25;
 pub const MARGIN_MIN_GAP_RATIO: f64 = 1.0;
 /// Minimum total visual rows of kept text on a page before outer-margin clusters are emitted.
 pub const MARGIN_MIN_ROWS: usize = 4;
-/// Minimum width of a horizontal rule (as a fraction of page width) to count as a margin separator.
+/// Minimum visible width of a horizontal rule (as a fraction of page width) to count as a margin separator.
 const MARGIN_MIN_RULE_WIDTH_FRAC: f64 = 0.50;
 
 /// Which margin a removed or outer-margin line was in: the upper or the lower half of its page.
@@ -88,11 +95,11 @@ pub struct MarginLine {
     pub gap_ratio: f64,
     /// whether a horizontal vector rule separates this edge's cluster from the body
     pub rule_sep: bool,
-    /// the line's text, at most [`MAX_LINE_CHARS`] characters
+    /// the line's text, at most [`MAX_MARGIN_TEXT_CHARS`] characters
     pub text: String,
 }
 
-/// The removed lines and outer-margin metadata of the pages written, in the order they were written.
+/// The removed lines and opt-in outer-margin metadata of the pages written, in the order they were written.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FurnitureLines {
     pub lines: Vec<FurnitureLine>,
@@ -100,7 +107,8 @@ pub struct FurnitureLines {
     pub truncated: bool,
     /// kept lines in the outer top/bottom margins separated from the body by a gap or rule
     pub margins: Vec<MarginLine>,
-    /// a cap ([`MAX_PAGE_LINES`], [`MAX_LINE_CHARS`] or [`MAX_DOC_LINES`]) left something out of [`Self::margins`]
+    /// a cap ([`MAX_PAGE_LINES`], [`MAX_MARGIN_TEXT_CHARS`], [`MAX_DOC_LINES`], [`MAX_MARGIN_SCAN_LINES`],
+    /// [`MAX_MARGIN_SCAN_RULES`], [`MAX_JSONL_BYTES`] or page degradation) left margin coverage incomplete
     pub margins_truncated: bool,
 }
 
@@ -112,11 +120,28 @@ struct VisualRow {
 }
 
 fn clamp_finite(v: f64, lo: f64, hi: f64) -> f64 {
-    if v.is_finite() { v.clamp(lo, hi) } else { lo }
+    let c = if v.is_nan() {
+        lo
+    } else if v.is_infinite() {
+        if v.is_sign_positive() { hi } else { lo }
+    } else {
+        v.clamp(lo, hi)
+    };
+    // Normalize -0.0 to +0.0 so JSON never prints "-0.0000".
+    if c == 0.0 { 0.0 } else { c }
 }
 
-fn truncate_text<'a>(text: &'a str, truncated: &mut bool) -> &'a str {
-    match text.char_indices().nth(MAX_LINE_CHARS) {
+/// Clamped, finite, non-negative-zero geometry values `(y0, y1, size_ratio, gap_ratio)` for serialization.
+pub fn clamp_margin_fields(m: &MarginLine) -> (f64, f64, f64, f64) {
+    let y0 = clamp_finite(m.y0, 0.0, 1.0);
+    let y1 = clamp_finite(m.y1, y0, 1.0);
+    let size_ratio = clamp_finite(m.size_ratio, 0.0001, 10.0);
+    let gap_ratio = clamp_finite(m.gap_ratio, 0.0, 99.9999);
+    (y0, y1, size_ratio, gap_ratio)
+}
+
+fn truncate_text<'a>(text: &'a str, max_chars: usize, truncated: &mut bool) -> &'a str {
+    match text.char_indices().nth(max_chars) {
         Some((cut, _)) => {
             *truncated = true;
             &text[..cut]
@@ -128,7 +153,15 @@ fn truncate_text<'a>(text: &'a str, truncated: &mut bool) -> &'a str {
 impl FurnitureLines {
     /// Adds the lines of `page` that `drop` marks, plus geometrically separated outer-margin lines
     /// when `scan_margins` is true, for the page numbered `number`.
-    pub(crate) fn add_page(&mut self, page: &Page, drop: &[bool], number: u32, body_size: f64, scan_margins: bool) {
+    pub(crate) fn add_page(
+        &mut self,
+        page: &Page,
+        drop: &[bool],
+        number: u32,
+        body_size: f64,
+        scan_margins: bool,
+        degraded: bool,
+    ) {
         let mut on_page = 0;
         for (line, _) in page.lines.iter().zip(drop).filter(|(_, d)| **d) {
             let text = line.text();
@@ -140,34 +173,39 @@ impl FurnitureLines {
                 break;
             }
             on_page += 1;
-            let text = truncate_text(text, &mut self.truncated);
+            let text = truncate_text(text, MAX_LINE_CHARS, &mut self.truncated);
             let edge = if line.base() < page.height / 2.0 { Edge::Top } else { Edge::Bottom };
             self.lines.push(FurnitureLine { page: number, edge, text: text.to_string() });
         }
 
         if scan_margins {
-            self.add_margin_lines(page, drop, number, body_size);
+            self.add_margin_lines(page, drop, number, body_size, degraded);
         }
     }
 
-    fn add_margin_lines(&mut self, page: &Page, drop: &[bool], number: u32, body_size: f64) {
+    fn add_margin_lines(&mut self, page: &Page, drop: &[bool], number: u32, body_size: f64, degraded: bool) {
+        if self.margins.len() >= MAX_DOC_LINES {
+            self.margins_truncated = true;
+            return;
+        }
+        if degraded || page.lines.len() > MAX_MARGIN_SCAN_LINES {
+            self.margins_truncated = true;
+            return;
+        }
         if !page.height.is_finite()
             || page.height <= 1.0
             || !page.width.is_finite()
             || page.width <= 1.0
-            || page.lines.len() > MAX_MARGIN_SCAN_LINES
         {
             return;
         }
         let body = if body_size.is_finite() && body_size >= 0.5 { body_size } else { 10.0 };
 
-        // Collect kept, horizontal, non-empty lines with valid finite geometry.
+        // Collect kept, horizontal, visible, non-empty lines with ordered finite boxes.
+        // Geometry and rotation are checked before line.text() so invalid lines avoid text allocation.
         let mut kept: Vec<usize> = Vec::new();
         for (i, line) in page.lines.iter().enumerate() {
             if drop.get(i).copied().unwrap_or(false) {
-                continue;
-            }
-            if line.text().trim().is_empty() {
                 continue;
             }
             if line.words.is_empty() || line.words.iter().any(|w| w.rot != 0) {
@@ -177,12 +215,24 @@ impl FurnitureLines {
                 || !line.y1.is_finite()
                 || !line.x0.is_finite()
                 || !line.x1.is_finite()
-                || line.y1 < line.y0
+                || line.x1 <= line.x0
+                || line.y1 <= line.y0
             {
+                continue;
+            }
+            // Reject entirely off-page lines and lines whose vertical center lies outside the page.
+            if line.x1 <= 0.0 || line.x0 >= page.width || line.y1 <= 0.0 || line.y0 >= page.height {
+                continue;
+            }
+            let mid_y = 0.5 * (line.y0 + line.y1);
+            if mid_y < 0.0 || mid_y > page.height {
                 continue;
             }
             let sz = line.size();
             if !sz.is_finite() || sz <= 0.1 {
+                continue;
+            }
+            if line.text().trim().is_empty() {
                 continue;
             }
             kept.push(i);
@@ -234,9 +284,11 @@ impl FurnitureLines {
             steps[steps.len() / 2].max(0.8 * body)
         };
 
-        // Wide horizontal rules (not filled boxes) that can separate running furniture from body.
+        // Wide visible horizontal rules (not filled boxes) that can separate running furniture from body.
         let mut h_rules: Vec<f64> = Vec::new();
-        if page.rules.len() <= MAX_MARGIN_SCAN_RULES {
+        if page.rules.len() > MAX_MARGIN_SCAN_RULES {
+            self.margins_truncated = true;
+        } else {
             let min_w = MARGIN_MIN_RULE_WIDTH_FRAC * page.width;
             for r in &page.rules {
                 if r.boxed {
@@ -245,14 +297,26 @@ impl FurnitureLines {
                 if !r.x0.is_finite() || !r.x1.is_finite() || !r.y0.is_finite() || !r.y1.is_finite() {
                     continue;
                 }
-                if (r.y1 - r.y0).abs() <= 4.0 && (r.x1 - r.x0) >= min_w {
-                    h_rules.push((r.y0 + r.y1) / 2.0);
+                if r.x1 <= r.x0 || r.y1 < r.y0 || (r.y1 - r.y0) > 4.0 {
+                    continue;
+                }
+                let ry = 0.5 * (r.y0 + r.y1);
+                if ry <= 0.0 || ry >= page.height {
+                    continue;
+                }
+                let clipped_w = r.x1.min(page.width) - r.x0.max(0.0);
+                if clipped_w >= min_w {
+                    h_rules.push(ry);
                 }
             }
         }
+        // Reject overlapping/reversed intervals rather than sorting endpoints.
         let has_rule_between = |lo: f64, hi: f64| -> bool {
-            let a = lo.min(hi) - 2.0;
-            let b = lo.max(hi) + 2.0;
+            if hi < lo - 2.0 {
+                return false;
+            }
+            let a = lo - 2.0;
+            let b = hi + 2.0;
             h_rules.iter().any(|&ry| ry >= a && ry <= b)
         };
 
@@ -311,7 +375,7 @@ impl FurnitureLines {
                         return;
                     }
                     on_page += 1;
-                    let text = truncate_text(text, &mut self.margins_truncated);
+                    let text = truncate_text(text, MAX_MARGIN_TEXT_CHARS, &mut self.margins_truncated);
                     let y0 = clamp_finite(line.y0 / page.height, 0.0, 1.0);
                     let y1 = clamp_finite(line.y1 / page.height, y0, 1.0);
                     let size_ratio = clamp_finite(line.size() / body, 0.0001, 10.0);
@@ -338,7 +402,8 @@ impl FurnitureLines {
         }
     }
 
-    /// The file's contents: a header line, a line per removed line, a line per margin line, an end line.
+    /// The file's contents: a header line, a line per removed line, opt-in margin lines
+    /// bounded by [`MAX_JSONL_BYTES`] (removed lines take priority), and an end line.
     pub fn to_jsonl(&self) -> String {
         let mut s = format!("{{\"type\":\"header\",\"schema\":\"{SCHEMA}\"}}\n");
         for l in &self.lines {
@@ -346,29 +411,40 @@ impl FurnitureLines {
             json_ascii(&l.text, &mut s);
             s.push_str("}\n");
         }
-        for m in &self.margins {
-            let y0 = clamp_finite(m.y0, 0.0, 1.0);
-            let y1 = clamp_finite(m.y1, y0, 1.0);
-            let size_ratio = clamp_finite(m.size_ratio, 0.0001, 10.0);
-            let gap_ratio = clamp_finite(m.gap_ratio, 0.0, 99.9999);
-            s.push_str(&format!(
-                "{{\"type\":\"margin\",\"page\":{},\"edge\":\"{}\",\"y0\":{y0:.4},\"y1\":{y1:.4},\"sizeRatio\":{size_ratio:.4},\"gapRatio\":{gap_ratio:.4},\"ruleSep\":{},\"text\":",
-                m.page,
-                m.edge.as_str(),
-                m.rule_sep
-            ));
-            json_ascii(&m.text, &mut s);
-            s.push_str("}\n");
+        let mut margins_written = 0usize;
+        let mut margins_truncated = self.margins_truncated;
+        if !self.margins.is_empty() {
+            // Reserve worst-case bytes for the closing end line so total length stays <= MAX_JSONL_BYTES.
+            const MAX_END_BYTES: usize = 128;
+            let mut rec = String::new();
+            for m in &self.margins {
+                let (y0, y1, size_ratio, gap_ratio) = clamp_margin_fields(m);
+                rec.clear();
+                rec.push_str(&format!(
+                    "{{\"type\":\"margin\",\"page\":{},\"edge\":\"{}\",\"y0\":{y0:.4},\"y1\":{y1:.4},\"sizeRatio\":{size_ratio:.4},\"gapRatio\":{gap_ratio:.4},\"ruleSep\":{},\"text\":",
+                    m.page,
+                    m.edge.as_str(),
+                    m.rule_sep
+                ));
+                json_ascii(&m.text, &mut rec);
+                rec.push_str("}\n");
+                if s.len().saturating_add(rec.len()).saturating_add(MAX_END_BYTES) > MAX_JSONL_BYTES {
+                    margins_truncated = true;
+                    break;
+                }
+                s.push_str(&rec);
+                margins_written += 1;
+            }
         }
-        if self.margins.is_empty() && !self.margins_truncated {
+        if margins_written == 0 && !margins_truncated {
             s.push_str(&format!("{{\"type\":\"end\",\"lines\":{},\"truncated\":{}}}\n", self.lines.len(), self.truncated));
         } else {
             s.push_str(&format!(
                 "{{\"type\":\"end\",\"lines\":{},\"truncated\":{},\"margins\":{},\"marginsTruncated\":{}}}\n",
                 self.lines.len(),
                 self.truncated,
-                self.margins.len(),
-                self.margins_truncated
+                margins_written,
+                margins_truncated
             ));
         }
         s
@@ -423,12 +499,12 @@ mod tests {
     }
 
     #[test]
-    fn margin_jsonl_is_ascii_and_clamps_non_finite() {
+    fn margin_jsonl_is_ascii_normalizes_neg_zero_and_clamps_non_finite() {
         let mut f = FurnitureLines::default();
         f.margins.push(MarginLine {
             page: 1,
             edge: Edge::Top,
-            y0: f64::NAN,
+            y0: -0.0,
             y1: f64::INFINITY,
             size_ratio: f64::NEG_INFINITY,
             gap_ratio: f64::INFINITY,
@@ -437,11 +513,36 @@ mod tests {
         });
         let jsonl = f.to_jsonl();
         assert!(jsonl.is_ascii());
+        assert!(!jsonl.contains("-0.0000"), "{jsonl}");
         assert_eq!(
             jsonl,
             "{\"type\":\"header\",\"schema\":\"doppler-furniture/1\"}\n\
-             {\"type\":\"margin\",\"page\":1,\"edge\":\"top\",\"y0\":0.0000,\"y1\":0.0000,\"sizeRatio\":0.0001,\"gapRatio\":0.0000,\"ruleSep\":true,\"text\":\"Soci\\u00e9t\\u00e9 \\u003cheader\\u003e\"}\n\
+             {\"type\":\"margin\",\"page\":1,\"edge\":\"top\",\"y0\":0.0000,\"y1\":1.0000,\"sizeRatio\":0.0001,\"gapRatio\":99.9999,\"ruleSep\":true,\"text\":\"Soci\\u00e9t\\u00e9 \\u003cheader\\u003e\"}\n\
              {\"type\":\"end\",\"lines\":0,\"truncated\":false,\"margins\":1,\"marginsTruncated\":false}\n"
         );
+    }
+
+    #[test]
+    fn margin_jsonl_enforces_byte_ceiling_and_prioritizes_lines() {
+        let mut f = FurnitureLines::default();
+        f.lines.push(FurnitureLine { page: 1, edge: Edge::Top, text: "Kept removed header".into() });
+        // 200 supplementary chars escape to 2400 bytes each; ~6000 records would exceed 12 MiB.
+        let heavy: String = "\u{1d538}".repeat(MAX_MARGIN_TEXT_CHARS);
+        for p in 1..=6000u32 {
+            f.margins.push(MarginLine {
+                page: p,
+                edge: Edge::Top,
+                y0: 0.04,
+                y1: 0.06,
+                size_ratio: 0.9,
+                gap_ratio: 2.0,
+                rule_sep: false,
+                text: heavy.clone(),
+            });
+        }
+        let jsonl = f.to_jsonl();
+        assert!(jsonl.len() <= MAX_JSONL_BYTES, "len={}", jsonl.len());
+        assert!(jsonl.contains("\"type\":\"line\",\"page\":1,\"edge\":\"top\",\"text\":\"Kept removed header\""));
+        assert!(jsonl.contains("\"marginsTruncated\":true"));
     }
 }

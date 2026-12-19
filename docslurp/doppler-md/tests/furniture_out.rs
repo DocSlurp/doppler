@@ -320,6 +320,10 @@ impl Drop for Scratch {
 /// A PDF of `pages` pages (Helvetica, WinAnsi), each with the running header `head` (PDF
 /// string syntax), a heading, a paragraph and its page number at the foot.
 fn pdf(head: &str, pages: usize) -> Vec<u8> {
+    pdf_with_body(head, pages, "")
+}
+
+fn pdf_with_body(head: &str, pages: usize, body: &str) -> Vec<u8> {
     let mut objects: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         String::new(),
@@ -331,6 +335,7 @@ fn pdf(head: &str, pages: usize) -> Vec<u8> {
         c += &format!("BT /F1 18 Tf 72 720 Td (Section {}) Tj ET\n", i + 1);
         c += &format!("BT /F1 11 Tf 72 690 Td (These are the notes of page {} of the handbook.) Tj ET\n", i + 1);
         c += &format!("BT /F1 9 Tf 300 40 Td ({}) Tj ET\n", i + 1);
+        c += body;
         let content = objects.len() + 1;
         objects.push(format!("<< /Length {} >>\nstream\n{c}endstream", c.len()));
         kids.push(objects.len() + 1);
@@ -788,6 +793,18 @@ fn an_unreadable_facts_descriptor_is_refused() {
     assert_eq!(std::fs::read(&out).unwrap(), b"kept\n");
 }
 
+fn converted_margins(pages: &[String], win: Window, o: Options, p: &Params) -> (Vec<String>, Report) {
+    let mut conv = Converter::with(p, o, win);
+    conv.collect_furniture_margins();
+    let mut parser = Parser::new();
+    let mut out = Vec::new();
+    let text = format!("<doc>\n{}</doc>\n", pages.concat());
+    parser.push(&text, &mut |pg| conv.push(pg, &mut |_, md| out.push(md)));
+    let parse = parser.finish(&mut |pg| conv.push(pg, &mut |_, md| out.push(md)));
+    let report = conv.finish(parse, &mut |_, md| out.push(md));
+    (out, report)
+}
+
 fn sized_line(x0: f64, y: f64, size: f64, t: &str) -> String {
     format!(
         "<line><word xMin=\"{x0}\" yMin=\"{}\" xMax=\"{}\" yMax=\"{y}\" fontName=\"F\" fontSize=\"{size}\" baseline=\"{}\">{}</word></line>\n",
@@ -803,7 +820,7 @@ fn h_rule(x0: f64, x1: f64, y: f64) -> String {
 }
 
 #[test]
-fn single_page_margin_header_and_footer_emit_geometry() {
+fn single_page_margin_header_and_footer_require_opt_in_and_emit_geometry() {
     let mut pg = String::from("<page width=\"612\" height=\"792\">\n<flow>\n<block>\n");
     pg += &sized_line(72.0, 38.0, 9.0, "MVIDIA Quarterly Export Bulletin");
     for k in 0..8 {
@@ -813,8 +830,20 @@ fn single_page_margin_header_and_footer_emit_geometry() {
     pg += "</block>\n</flow>\n</page>\n";
 
     let pages = vec![pg];
-    let (md, report) = converted(&pages, Window::default(), Options::default(), true);
+    // Without opt-in (default collect_furniture): zero margin records, wire-compatible end line.
     let (plain, plain_report) = converted(&pages, Window::default(), Options::default(), false);
+    let (default_md, default_report) = converted(&pages, Window::default(), Options::default(), true);
+    assert_eq!(default_md, plain);
+    let default_f = lines(&default_report);
+    assert!(default_f.margins.is_empty());
+    assert!(!default_f.margins_truncated);
+    assert_eq!(
+        default_f.to_jsonl(),
+        "{\"type\":\"header\",\"schema\":\"doppler-furniture/1\"}\n{\"type\":\"end\",\"lines\":0,\"truncated\":false}\n"
+    );
+
+    // With opt-in (collect_furniture_margins): emits margin geometry, Markdown & report unchanged.
+    let (md, report) = converted_margins(&pages, Window::default(), Options::default(), &Params::default());
     assert_eq!(md, plain);
     assert_eq!(report.to_json(), plain_report.to_json());
 
@@ -867,7 +896,7 @@ fn rule_separator_requires_wide_horizontal_rule() {
     pg += &sized_line(72.0, 756.0, 9.0, "1 Footnote text directly under short rule.");
     pg += "</block>\n</flow>\n</page>\n";
 
-    let (_, report) = converted(&[pg], Window::default(), Options::default(), true);
+    let (_, report) = converted_margins(&[pg], Window::default(), Options::default(), &Params::default());
     let f = lines(&report);
     assert_eq!(f.margins.len(), 1, "margins={:?}", f.margins);
     assert_eq!(f.margins[0].edge, Edge::Top);
@@ -877,13 +906,14 @@ fn rule_separator_requires_wide_horizontal_rule() {
 
 #[test]
 fn dense_page_and_large_titles_emit_no_margins() {
+    let p = Params::default();
     // Dense text starting near y=24 with uniform spacing (no gap): 0 margins.
     let mut dense = String::from("<page width=\"612\" height=\"792\">\n<flow>\n<block>\n");
     for k in 0..50 {
         dense += &sized_line(50.0, 24.0 + 12.0 * k as f64, 10.0, &format!("Dense text line {k} without margin gap."));
     }
     dense += "</block>\n</flow>\n</page>\n";
-    let (_, report) = converted(&[dense], Window::default(), Options::default(), true);
+    let (_, report) = converted_margins(&[dense], Window::default(), Options::default(), &p);
     assert!(lines(&report).margins.is_empty());
 
     // Large title at top (16pt vs 10pt body => sizeRatio 1.6 > 1.25): 0 margins.
@@ -893,7 +923,7 @@ fn dense_page_and_large_titles_emit_no_margins() {
         titled += &sized_line(72.0, 140.0 + 14.0 * k as f64, 10.0, &format!("Body prose line {k} explaining policy."));
     }
     titled += "</block>\n</flow>\n</page>\n";
-    let (_, report) = converted(&[titled], Window::default(), Options::default(), true);
+    let (_, report) = converted_margins(&[titled], Window::default(), Options::default(), &p);
     assert!(lines(&report).margins.is_empty());
 }
 
@@ -911,7 +941,7 @@ fn first_gap_stops_peeling_and_multi_line_cluster_groups_together() {
     }
     pg += "</block>\n</flow>\n</page>\n";
 
-    let (_, report) = converted(&[pg], Window::default(), Options::default(), true);
+    let (_, report) = converted_margins(&[pg], Window::default(), Options::default(), &Params::default());
     let texts: Vec<&str> = lines(&report).margins.iter().map(|m| m.text.as_str()).collect();
     assert_eq!(texts, vec!["Journal of Synthetic GPU Logistics", "Vol. 14, Issue 3 (2025)"]);
 }
@@ -930,10 +960,146 @@ fn margin_caps_are_enforced_independently() {
     }
     pg += "</block>\n</flow>\n</page>\n";
 
-    let (_, report) = converted(&[pg], Window::default(), Options::default(), true);
+    let (_, report) = converted_margins(&[pg], Window::default(), Options::default(), &Params::default());
     let f = lines(&report);
     assert_eq!(f.margins.len(), MAX_PAGE_LINES);
     assert!(f.margins_truncated);
     assert!(!f.truncated);
     assert!(f.to_jsonl().ends_with("\"margins\":8,\"marginsTruncated\":true}\n"));
+}
+
+#[test]
+fn off_page_inverted_and_overlapping_geometry_is_rejected() {
+    // Off-page text, inverted box, off-page wide rule, and overlapping rows with a rule inside overlap:
+    // none should emit a false margin line.
+    let mut pg = String::from("<page width=\"612\" height=\"792\">\n");
+    // Off-page wide rule (x0=-500..100 => clipped width only 100pt < 50% of 612)
+    pg += &h_rule(-500.0, 100.0, 48.0);
+    // Wide rule sitting inside vertically overlapping rows (row 0 y=30..50, row 1 y=40..55 => hi < lo - 2)
+    pg += &h_rule(40.0, 560.0, 44.0);
+    pg += "<flow>\n<block>\n";
+    // Entirely above page
+    pg += "<line><word xMin=\"72\" yMin=\"-40\" xMax=\"200\" yMax=\"-30\" fontName=\"F\" fontSize=\"9\" baseline=\"-32\">Above page</word></line>\n";
+    // Inverted x box (x1 < x0)
+    pg += "<line><word xMin=\"200\" yMin=\"20\" xMax=\"100\" yMax=\"30\" fontName=\"F\" fontSize=\"9\" baseline=\"28\">Inverted X</word></line>\n";
+    // Row 0 and Row 1 overlapping vertically (y0=30..50 and y0=40..55, gap = 40 - 50 = -10 < -2)
+    pg += "<line><word xMin=\"72\" yMin=\"30\" xMax=\"250\" yMax=\"50\" fontName=\"F\" fontSize=\"10\" baseline=\"48\">Overlap top row</word></line>\n";
+    pg += "<line><word xMin=\"72\" yMin=\"40\" xMax=\"250\" yMax=\"55\" fontName=\"F\" fontSize=\"10\" baseline=\"53\">Overlap second row</word></line>\n";
+    for k in 0..8 {
+        pg += &sized_line(72.0, 65.0 + 12.0 * k as f64, 10.0, &format!("Body line {k} right below overlap."));
+    }
+    pg += "</block>\n</flow>\n</page>\n";
+
+    let (_, report) = converted_margins(&[pg], Window::default(), Options::default(), &Params::default());
+    let f = lines(&report);
+    assert!(f.margins.is_empty(), "unexpected margins: {:?}", f.margins);
+}
+
+#[test]
+fn scan_caps_and_degraded_pages_signal_margins_truncated() {
+    use doppler_md::furniture_lines::{MAX_MARGIN_SCAN_LINES, MAX_MARGIN_SCAN_RULES};
+    let p = Params::default();
+
+    // 2000 lines: within scan cap -> emits top margin, margins_truncated = false
+    let build_lines_page = |total: usize| {
+        let mut pg = String::from("<page width=\"612\" height=\"792\">\n<flow>\n<block>\n");
+        pg += &sized_line(72.0, 34.0, 9.0, "Top Running Header");
+        for k in 1..total {
+            // Multiple lines per visual row so rows fit on page while line count hits cap
+            let y = 120.0 + 12.0 * ((k / 50) as f64);
+            let x = 20.0 + 10.0 * ((k % 50) as f64);
+            pg += &sized_line(x, y, 8.0, "w");
+        }
+        pg += "</block>\n</flow>\n</page>\n";
+        pg
+    };
+    let (_, rep_ok) = converted_margins(&[build_lines_page(MAX_MARGIN_SCAN_LINES)], Window::default(), Options::default(), &p);
+    assert!(!lines(&rep_ok).margins_truncated);
+    assert_eq!(lines(&rep_ok).margins.len(), 1);
+
+    let (_, rep_over) = converted_margins(&[build_lines_page(MAX_MARGIN_SCAN_LINES + 1)], Window::default(), Options::default(), &p);
+    assert!(lines(&rep_over).margins_truncated);
+    assert!(lines(&rep_over).margins.is_empty());
+
+    // 512 vs 513 rules: 512 succeeds with ruleSep; 513 sets margins_truncated = true
+    let build_rules_page = |n_rules: usize| {
+        let mut pg = String::from("<page width=\"612\" height=\"792\">\n");
+        pg += &h_rule(72.0, 540.0, 48.0);
+        for k in 1..n_rules {
+            pg += &h_rule(72.0, 90.0, 200.0 + 0.5 * k as f64);
+        }
+        pg += "<flow>\n<block>\n";
+        pg += &sized_line(72.0, 44.0, 9.0, "Rule Separated Header");
+        for k in 0..8 {
+            pg += &sized_line(72.0, 60.0 + 12.0 * k as f64, 10.0, &format!("Body line {k} closely below rule."));
+        }
+        pg += "</block>\n</flow>\n</page>\n";
+        pg
+    };
+    let (_, rep_r_ok) = converted_margins(&[build_rules_page(MAX_MARGIN_SCAN_RULES)], Window::default(), Options::default(), &p);
+    assert!(!lines(&rep_r_ok).margins_truncated);
+    assert_eq!(lines(&rep_r_ok).margins.len(), 1);
+    assert!(lines(&rep_r_ok).margins[0].rule_sep);
+
+    let (_, rep_r_over) = converted_margins(&[build_rules_page(MAX_MARGIN_SCAN_RULES + 1)], Window::default(), Options::default(), &p);
+    assert!(lines(&rep_r_over).margins_truncated);
+    assert!(lines(&rep_r_over).margins.is_empty());
+
+    // Degraded page (max_page_lines exceeded): sets margins_truncated = true
+    let tight = Params { max_page_lines: 3.0, ..Params::default() };
+    let mut pg = String::from("<page width=\"612\" height=\"792\">\n<flow>\n<block>\n");
+    pg += &sized_line(72.0, 34.0, 9.0, "Header on Degraded Page");
+    for k in 0..6 {
+        pg += &sized_line(72.0, 140.0 + 14.0 * k as f64, 10.0, &format!("Body line {k}."));
+    }
+    pg += "</block>\n</flow>\n</page>\n";
+    let (_, rep_deg) = converted_margins(&[pg], Window::default(), Options::default(), &tight);
+    assert!(!rep_deg.degraded.is_empty());
+    assert!(lines(&rep_deg).margins_truncated);
+    assert!(lines(&rep_deg).margins.is_empty());
+}
+
+#[test]
+fn furniture_margins_flag_needs_furniture_out_or_jsonl() {
+    let dir = Scratch::new("margins-flag");
+    let input = dir.path("a.pdf");
+    std::fs::write(&input, pdf("Head", 1)).unwrap();
+    let r = Command::new(PDFTOMARKDOWN)
+        .args(["--furniture-margins"])
+        .arg(&input)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("--furniture-margins"));
+}
+
+#[test]
+fn streaming_margin_annotations_preserve_markdown() {
+    let Some(exe) = need_pdftotext() else { return };
+    let dir = Scratch::new("margin-stream");
+    let input = dir.path("bulletin.pdf");
+    let body: String = (0..8)
+        .map(|i| format!("BT /F1 11 Tf 72 {} Td (MVIDIA GPU shipment number {i} is in transit.) Tj ET\n", 660 - 14 * i))
+        .collect();
+    let header = "MVIDIA Export Bulletin";
+    std::fs::write(&input, pdf_with_body(header, 1, &body)).unwrap();
+    let stream = |flags: &[&str]| {
+        let output = run(&exe, &[&input], flags);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>()
+    };
+    let plain = stream(&["--jsonl", "--stream"]);
+    let annotated = stream(&["--jsonl", "--stream", "--furniture-margins"]);
+    assert!(plain.iter().all(|r| r["type"] != "margin"));
+    assert!(plain.last().unwrap().get("margins_truncated").is_none());
+    let md = |rows: &[Value]| rows.iter().filter(|r| r["type"] == "md")
+        .map(|r| r["data"]["text"].as_str().unwrap()).collect::<String>();
+    assert_eq!(md(&plain), md(&annotated));
+    assert!(md(&plain).contains(header));
+    let top = annotated.iter().find(|r| r["type"] == "margin" && r["data"]["edge"] == "top").unwrap();
+    assert_eq!(top["target"]["pages"], serde_json::json!([1]));
+    assert_eq!(top["data"]["text"], header);
+    assert_eq!(annotated.last().unwrap()["margins_truncated"], false);
 }
