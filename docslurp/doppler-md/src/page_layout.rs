@@ -257,6 +257,9 @@ impl PageLayout {
                     .then_some(Tail { block, ..t })
             });
         }
+        if p.margin_labels {
+            join_wrapped_headings(&mut blocks, p);
+        }
         if p.ruled_header_spans {
             join_band_headers(&mut blocks, body);
         }
@@ -1309,6 +1312,247 @@ fn table_title(it: &Paragraph, tab: &PlacedTable, p: &Params) -> bool {
     grid[0].iter().any(|c| !strip(c).is_empty() && data_cell(strip(c)))
 }
 
+// Repeated years are ambiguous until the quarter sequence, year rollovers and
+// independent body width agree. Read the printed labels in order, including
+// adjacent quarters which the header gutters put in a single cell.
+fn quarterly_header(a: &PlacedTable, b: &PlacedTable) -> Option<Table> {
+    use crate::tables::{HeadCell, compound_header};
+    let [title, years, periods] = a.table.rows.as_slice() else { return None };
+    let n = b.table.cols.len();
+    if !(8..=64).contains(&n) || title.len() > 64 || years.len() > 64 || periods.len() > 64 {
+        return None;
+    }
+    let mut titles = title.iter().enumerate().filter(|(_, v)| !v.is_empty());
+    let (idx, label) = titles.next()?;
+    if titles.next().is_some() || label.len() > 128 {
+        return None;
+    }
+    let quarters: Vec<_> = periods.iter().flat_map(|s| s.split_whitespace()).take(n + 1).collect();
+    if quarters.len() < 5 || quarters.len() + 2 > n {
+        return None;
+    }
+    let start = n - quarters.len();
+    let mid = |(a, b): (f64, f64)| (a + b) / 2.;
+    let left = mid(b.table.cols[start]);
+    let right = mid(b.table.cols[n - 1]);
+    let pitch = (right - left) / (quarters.len() - 1) as f64;
+    if pitch <= 0.
+        || (mid(*a.table.cols.get(idx)?) - (left + right) / 2.).abs() > pitch
+        || b.table.cols[start..]
+            .iter()
+            .enumerate()
+            .any(|(i, &c)| (mid(c) - left - i as f64 * pitch).abs() > 0.45 * pitch)
+    {
+        return None;
+    }
+    let mut labels = years.iter().flat_map(|s| s.split_whitespace());
+    let stub = labels.next()?;
+    if !stub.chars().all(char::is_alphabetic) || stub.len() > 32 {
+        return None;
+    }
+    let mut head = vec![vec![], vec![], vec![]];
+    let cell = |text: &str, col, colspan, rowspan| HeadCell { text: text.into(), col, colspan, rowspan };
+    head[0].push(cell(stub, 0, 1, 3));
+    head[0].push(cell("", 1, 1, 3));
+    let mut year = || {
+        let s = labels.next()?;
+        (s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit())).then_some(s)
+    };
+    let mut annual = None;
+    for k in 2..start {
+        let y = year()?;
+        let value = y.parse::<u32>().ok()?;
+        if annual.is_some_and(|prev| value != prev + 1) {
+            return None;
+        }
+        annual = Some(value);
+        head[0].push(cell(y, k, 1, 3));
+    }
+    head[0].push(cell(label, start, quarters.len(), 1));
+    let mut last = None;
+    let mut previous = None;
+    for (i, &s) in quarters.iter().enumerate() {
+        let q = match s {
+            "Q1" => 1,
+            "Q2" => 2,
+            "Q3" => 3,
+            "Q4" => 4,
+            _ => return None,
+        };
+        if previous.is_some_and(|p| q != p % 4 + 1) {
+            return None;
+        }
+        if i == 0 || q == 1 {
+            let y = year()?;
+            let value = y.parse::<u32>().ok()?;
+            if last.is_some_and(|prev| value != prev + 1) {
+                return None;
+            }
+            last = Some(value);
+            head[1].push(cell(y, start + i, 0, 1));
+        }
+        head[1].last_mut()?.colspan += 1;
+        head[2].push(cell(s, start + i, 1, 1));
+        previous = Some(q);
+    }
+    if labels.next().is_some() {
+        return None;
+    }
+    let mut rows = vec![compound_header(&head, n)];
+    rows.extend(b.table.rows.iter().cloned());
+    Some(Table { rows, head, cols: b.table.cols.clone(), header_row: true, ..Table::default() })
+}
+
+// A narrow side heading can wrap over several consecutive lines. Keep
+// source lines for link resolution and stop at a style or spacing change.
+fn join_wrapped_headings(blocks: &mut Vec<Block>, p: &Params) {
+    fn line(block: &Block) -> Option<(u8, &Line)> {
+        if let Block::Text { heading: level @ 1.., list: false, caption: false, src, size, .. } = block
+            && *size > 0.
+            && src.len() == 1
+            && src[0].x1 - src[0].x0 < 12. * size
+        {
+            return Some((*level, &src[0]));
+        }
+        None
+    }
+    let compatible = |a: &Block, b: &Block| -> Option<bool> {
+        let (ha, l) = line(a)?;
+        let (hb, r) = line(b)?;
+        let (w, v) = (l.words.last()?, r.words.first()?);
+        Some(
+            ha == hb
+                && (w.text.ends_with(char::is_alphabetic) || w.text.ends_with(','))
+                && v.text.starts_with(char::is_alphabetic)
+                && w.bold == v.bold
+                && w.italic == v.italic
+                && w.color == v.color
+                && (l.x0 - r.x0).abs() < 1.
+                && (l.size() - r.size()).abs() < 0.1
+                && (1.0..=1.3).contains(&((r.base() - l.base()) / l.size())),
+        )
+    };
+    // Read up to six lines down the same margin. The other column may
+    // interrupt each pair in baseline order. Leave those lines in order.
+    let mut input = std::collections::VecDeque::from(std::mem::take(blocks));
+    while let Some(mut first) = input.pop_front() {
+        let mut positions = Vec::new();
+        let mut prev = &first;
+        let mut i = 0;
+        let mut interrupted = false;
+        while positions.len() < 5 {
+            let Some(next) = input.get(i) else { break };
+            if compatible(prev, next) != Some(true) {
+                let Some(lower) = input.get(i + 1) else { break };
+                if compatible(prev, lower) != Some(true) {
+                    break;
+                }
+                let (Some((_, l)), Some((_, r))) = (line(prev), line(lower)) else { break };
+                let Block::Text { src, list: false, .. } = next else { break };
+                let [side] = src.as_slice() else { break };
+                if side.x0 <= l.x1.max(r.x1) + l.size() || side.base() <= l.base() || side.base() >= r.base() {
+                    break;
+                }
+                interrupted = true;
+                i += 1;
+            }
+            positions.push(i);
+            prev = &input[i];
+            i += 1;
+        }
+        if (interrupted || positions.len() >= 2)
+            && let Block::Text { text, lines, src, .. } = &mut first
+        {
+            for (removed, pos) in positions.into_iter().enumerate() {
+                if let Some(Block::Text { src: more, .. }) = input.remove(pos - removed) {
+                    src.extend(more);
+                }
+            }
+            *lines = src.len();
+            *text = crate::prose::join_lines(src, p);
+        }
+        blocks.push(first);
+    }
+}
+
+// In a numbered period grid, the description may extend into the first
+// measure or wrap above the values. Require all remaining measures to be
+// numeric before moving any words back into the description.
+fn quarterly_labels(rows: &mut Vec<Vec<String>>) {
+    let number = |s: &str| s.parse::<f64>().is_ok_and(f64::is_finite);
+    let words = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphabetic() || c == ' ');
+    let mut output: Vec<Vec<String>> = Vec::with_capacity(rows.len());
+    for mut row in std::mem::take(rows) {
+        if row.len() >= 8 && row[3..].iter().all(|s| number(s)) {
+            if row[0].is_empty()
+                && words(&row[1])
+                && number(&row[2])
+                && let Some(prev) = output.last()
+                && prev.len() == row.len()
+                && prev[0].parse::<u32>().is_ok()
+                && prev[1].ends_with(" and")
+                && words(&prev[2])
+                && prev[2].starts_with(char::is_lowercase)
+                && prev[3..].iter().all(String::is_empty)
+            {
+                let prev = output.pop().unwrap();
+                row[0].clone_from(&prev[0]);
+                row[1] = format!("{} {} {}", prev[1], prev[2], row[1]);
+            } else if row[0].parse::<u32>().is_ok()
+                && row[1].ends_with(" and")
+                && let Some((prefix, value)) = row[2].rsplit_once(' ')
+                && words(prefix)
+                && prefix.starts_with(char::is_lowercase)
+                && number(value)
+            {
+                let label = format!("{} {}", row[1], prefix);
+                row[2] = value.to_string();
+                row[1] = label;
+            }
+        }
+        output.push(row);
+    }
+    *rows = output;
+}
+
+// A row of dotted placeholders can interrupt an otherwise continuous
+// quarterly grid. Require a matching placeholder for every measure and
+// consecutive line numbers on both sides.
+fn quarterly_continuation(blocks: &[Block], body: f64) -> Option<Vec<String>> {
+    let [Block::Table(a), Block::Text { text, lines: 1, .. }, Block::Table(b)] = blocks else { return None };
+    let n = a.table.cols.len();
+    if a.table.head.len() != 3
+        || !a.table.head[2].iter().all(|c| matches!(c.text.as_str(), "Q1" | "Q2" | "Q3" | "Q4"))
+        || n < 8
+        || !crate::tables::tracks_match(&a.table.cols, &b.table.cols)
+        || !(-1.0..=3.5 * body.max(1.)).contains(&(b.y0 - a.y1))
+        || b.header.is_some()
+        || !b.table.head.is_empty()
+        || b.ruled
+        || text.len() > 4096
+        || b.table.rows.iter().any(|r| r.len() != n)
+    {
+        return None;
+    }
+    let parts: Vec<_> = text.split_whitespace().collect();
+    if parts.len() < n {
+        return None;
+    }
+    let split = parts.len() - (n - 2);
+    if !parts[split..].iter().all(|s| s.len() >= 3 && s.bytes().all(|b| b == b'.')) {
+        return None;
+    }
+    let id = parts[0].parse::<u32>().ok()?;
+    if a.table.rows.last()?.first()?.parse::<u32>().ok()?.checked_add(1)? != id
+        || b.table.rows.first()?.first()?.parse::<u32>().ok()? != id.checked_add(1)?
+    {
+        return None;
+    }
+    let mut row = vec![parts[0].into(), parts[1..split].join(" ")];
+    row.extend(parts[split..].iter().map(|v| v.to_string()));
+    Some(row)
+}
+
 /// A header drawn between rules (a short ruled table whose first row holds no number,
 /// [`Table::band_header`]) whose body was read from its gutters as a table of its own right
 /// under the lower rule, at least twice as long: one table. Each header column goes to the body
@@ -1324,6 +1568,22 @@ fn join_band_headers(blocks: &mut Vec<Block>, body: f64) {
         };
         if let Some(t) = joined {
             blocks.splice(i..i + 2, [Block::Table(t)]);
+            if i + 3 <= blocks.len()
+                && let Some(row) = quarterly_continuation(&blocks[i..i + 3], body)
+            {
+                let Block::Table(next) = blocks.remove(i + 2) else { unreachable!() };
+                blocks.remove(i + 1);
+                let Block::Table(first) = &mut blocks[i] else { unreachable!() };
+                let grid = Rc::make_mut(&mut first.table);
+                grid.rows.push(row);
+                grid.rows.extend(next.table.rows.iter().cloned());
+                first.y1 = next.y1;
+            }
+            if let Block::Table(t) = &mut blocks[i]
+                && t.table.head.len() == 3
+            {
+                quarterly_labels(&mut Rc::make_mut(&mut t.table).rows);
+            }
         }
         i += 1;
     }
@@ -1342,12 +1602,48 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
         || tb.rows.len() < 3
         || tb.rows.len() < 2 * ha.rows.len()
         || ha.cols.len() < 2
-        || ha.cols.len() > tb.cols.len()
         || ha.rows.iter().any(|r| r.len() != ha.cols.len())
         || tb.rows.iter().any(|r| r.len() != tb.cols.len())
-        // as many columns, or nearly: a header covers its body's columns
-        || 4 * ha.cols.len() < 3 * tb.cols.len()
     {
+        return None;
+    }
+    // right under the header's lower rule, across the same width
+    let gap = b.y0 - a.y1;
+    if !(-1.0..=2.5 * body.max(1.0)).contains(&gap) || b.x0 > a.x1 || a.x0 > b.x1 {
+        return None;
+    }
+    if !ha.head.is_empty() {
+        if !crate::tables::tracks_match(&ha.cols, &tb.cols) {
+            return None;
+        }
+        let mut table = ha.as_ref().clone();
+        table.cols = tb.cols.clone();
+        table.band_header = false;
+        table.rows.extend(tb.rows.iter().cloned());
+        return Some(PlacedTable {
+            table: Rc::new(table),
+            x0: a.x0.min(b.x0),
+            x1: a.x1.max(b.x1),
+            y0: a.y0,
+            y1: b.y1,
+            header: None,
+            ruled: false,
+            quality: None,
+        });
+    }
+    if let Some(table) = quarterly_header(a, b) {
+        return Some(PlacedTable {
+            table: Rc::new(table),
+            x0: a.x0.min(b.x0),
+            x1: a.x1.max(b.x1),
+            y0: a.y0,
+            y1: b.y1,
+            header: None,
+            ruled: false,
+            quality: None,
+        });
+    }
+    if ha.cols.len() > tb.cols.len() || 4 * ha.cols.len() < 3 * tb.cols.len() {
         return None;
     }
     // past its first row, a header holds the stacked lines of its labels (no digit, filling
@@ -1374,11 +1670,6 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
         stacked || numbers || (label_row && labels == 1)
     });
     if !headerlike {
-        return None;
-    }
-    // right under the header's lower rule, across the same width
-    let gap = b.y0 - a.y1;
-    if !(-1.0..=2.5 * body.max(1.0)).contains(&gap) || b.x0 > a.x1 || a.x0 > b.x1 {
         return None;
     }
     let mut map: Vec<usize> = Vec::with_capacity(ha.cols.len());
@@ -1451,4 +1742,156 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
         ruled: b.ruled,
         quality: None,
     })
+}
+
+#[cfg(test)]
+mod grouped_label_tests {
+    use super::*;
+
+    #[test]
+    fn quarter_rollovers_define_partial_years() {
+        let placed = |table| PlacedTable {
+            table: Rc::new(table),
+            x0: 0.,
+            x1: 200.,
+            y0: 0.,
+            y1: 20.,
+            header: None,
+            ruled: false,
+            quality: None,
+        };
+        let body = placed(Table {
+            cols: (0..10).map(|i| (20. * i as f64, 20. * i as f64 + 10.)).collect(),
+            ..Table::default()
+        });
+        let header = |years: &str, periods: &str| {
+            placed(Table {
+                cols: vec![(120., 130.)],
+                rows: vec![vec!["GPU shipments".into()], vec![years.into()], vec![periods.into()]],
+                ..Table::default()
+            })
+        };
+        let years = "Line 2024 2025 2025 2026";
+        let periods = "Q3 Q4 Q1 Q2 Q3 Q4";
+        let t = quarterly_header(&header(years, periods), &body).unwrap();
+        assert_eq!(t.rows[0][3], "2025");
+        assert_eq!(t.rows[0][4], "GPU shipments / 2025 / Q3");
+        assert_eq!(t.rows[0][6], "GPU shipments / 2026 / Q1");
+        assert_eq!(t.head[0][0].rowspan, 3);
+        assert_eq!(t.head[1][0].colspan, 2);
+        assert_eq!(t.head[1][1].colspan, 4);
+        assert!(quarterly_header(&header(years, "Q3 Q4 Q1 Q3 Q3 Q4"), &body).is_none());
+        assert!(quarterly_header(&header("Line 2024 2025 2025 2027", periods), &body).is_none());
+        assert!(quarterly_header(&header(years, "Q3 Q4 Q1 Q2 Q3"), &body).is_none());
+    }
+
+    #[test]
+    fn period_labels_require_numeric_evidence() {
+        let mut rows = [
+            ["1", "Orders and", "bulk", "", "", "", "", ""],
+            ["", "orders", "3", "4", "5", "6", "7", "8"],
+            ["2", "Gloves and", "jackets 5", "4", "5", "6", "7", "8"],
+            ["4", "Sales", "USD 100", "4", "5", "6", "7", "8"],
+            ["5", "Revenue", "est 5", "4", "5", "6", "7", "8"],
+            ["3", "Keep", "code 7", "unknown", "5", "6", "7", "8"],
+        ]
+        .map(|r| r.map(String::from).to_vec())
+        .to_vec();
+        quarterly_labels(&mut rows);
+        assert_eq!(&rows[0][..3], ["1", "Orders and bulk orders", "3"]);
+        assert_eq!(&rows[1][..3], ["2", "Gloves and jackets", "5"]);
+        assert_eq!(rows[2][2], "USD 100");
+        assert_eq!(rows[3][2], "est 5");
+        assert_eq!(rows[4][2], "code 7");
+    }
+
+    #[test]
+    fn dotted_continuation_requires_a_complete_numbered_row() {
+        let table = |id: &str, quarterly: bool| {
+            let mut t = Table { cols: vec![(0., 10.); 8], rows: vec![vec![id.to_owned(); 8]], ..Table::default() };
+            if quarterly {
+                t.head =
+                    vec![vec![], vec![], vec![crate::tables::HeadCell { text: "Q1".into(), ..Default::default() }]];
+            }
+            Block::Table(PlacedTable {
+                table: Rc::new(t),
+                x0: 0.,
+                x1: 100.,
+                y0: 0.,
+                y1: 20.,
+                header: None,
+                ruled: false,
+                quality: None,
+            })
+        };
+        let row = |id: &str, n| Block::Text {
+            text: format!("{id} GPU orders{}", " ...".repeat(n)),
+            heading: 0,
+            list: false,
+            caption: false,
+            small: false,
+            lines: 1,
+            size: 0.,
+            src: vec![],
+        };
+        let parts = |id, n| {
+            let mut b = table("16", false);
+            if let Block::Table(ref mut placed) = b {
+                placed.y0 = 32.;
+            }
+            [table("14", true), row(id, n), b]
+        };
+        let mut shifted = parts("15", 6);
+        if let Block::Table(b) = &mut shifted[2] {
+            Rc::make_mut(&mut b.table).cols[3] = (200., 210.);
+        }
+        assert!(quarterly_continuation(&shifted, 10.).is_none());
+        let mut distant = parts("15", 6);
+        if let Block::Table(b) = &mut distant[2] {
+            b.y0 = 200.;
+        }
+        assert!(quarterly_continuation(&distant, 10.).is_none());
+        assert_eq!(quarterly_continuation(&parts("15", 6), 10.).unwrap()[1], "GPU orders");
+        assert!(quarterly_continuation(&parts("15", 5), 10.).is_none());
+        assert!(quarterly_continuation(&parts("16", 6), 10.).is_none());
+    }
+
+    #[test]
+    fn margin_label_stays_before_the_intervening_column() {
+        let block = |x: i32, y: i32, s: &str| {
+            let xml = format!(
+                r#"<page width="612" height="792"><line><word xMin="{x}" xMax="{}" yMin="{y}" yMax="{}" fontSize="14" baseline="{}">{s}</word></line></page>"#,
+                x + 90,
+                y + 14,
+                y + 11
+            );
+            Block::Text {
+                text: s.into(),
+                heading: 2,
+                list: false,
+                caption: false,
+                small: false,
+                lines: 1,
+                size: 14.,
+                src: crate::model::parse(&xml).remove(0).lines,
+            }
+        };
+        for x in [40, 220] {
+            let mut blocks =
+                vec![block(40, 100, "Shipping"), block(x, 108, "Requirement"), block(40, 116, "manifests")];
+            join_wrapped_headings(&mut blocks, &Params::default());
+            if x == 40 {
+                assert_eq!(blocks.len(), 3);
+            } else {
+                assert_eq!(blocks.len(), 2);
+                assert!(matches!(&blocks[0],Block::Text{text,lines:2,..} if text=="Shipping manifests"));
+                assert!(matches!(&blocks[1],Block::Text{text,..} if text=="Requirement"));
+            }
+        }
+        let mut blocks =
+            vec![block(40, 100, "Bulk"), block(40, 116, "GPU"), block(40, 132, "orders"), block(40, 170, "Shipping")];
+        join_wrapped_headings(&mut blocks, &Params::default());
+        assert_eq!(blocks.len(), 2);
+        assert!(matches!(&blocks[0],Block::Text{text,lines:3,..} if text=="Bulk GPU orders"));
+    }
 }

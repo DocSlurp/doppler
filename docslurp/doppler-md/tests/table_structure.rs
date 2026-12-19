@@ -165,3 +165,122 @@ fn all_new_parameters_off_restore_the_old_output() {
         assert_ne!(old, new, "{name}: the fixture exercises a change");
     }
 }
+
+#[test]
+fn continuous_divider_preserves_group_labels() {
+    // Row-by-row strokes, including a full divider between the parent and leaf bands.
+    let mut xml = String::from("<doc><page width=\"612\" height=\"792\">");
+    for y in [100, 120, 140, 160, 180] {
+        xml.push_str(&format!(r##"<rule xMin="72" yMin="{y}" xMax="472" yMax="{}" color="#000000"/>"##, y + 1));
+        if y == 180 {
+            break;
+        }
+        for x in [72, 172, 272, 372, 472] {
+            if y == 100 && (x == 172 || x == 372) {
+                continue;
+            }
+            xml.push_str(&format!(
+                r##"<rule xMin="{x}" yMin="{y}" xMax="{}" yMax="{}" color="#000000"/>"##,
+                x + 1,
+                y + 20
+            ));
+        }
+    }
+    for (y, cells) in [
+        (100, vec![(135, "Bulk"), (178, "GPUs"), (345, "Jackets")]),
+        (120, vec![(80, "Count"), (180, "Cost"), (280, "Count"), (380, "Cost")]),
+        (140, vec![(80, "10"), (180, "50"), (280, "20"), (380, "80")]),
+        (160, vec![(80, "12"), (180, "60"), (280, "22"), (380, "88")]),
+    ] {
+        for (x, text) in cells {
+            xml.push_str(&format!(r##"<line xMin="{x}" yMin="{a}" xMax="{b}" yMax="{c}"><word xMin="{x}" yMin="{a}" xMax="{b}" yMax="{c}" fontSize="10" baseline="{c}" spaceAfter="1">{text}</word></line>"##,a=y+4,b=x+40,c=y+14));
+        }
+    }
+    xml.push_str("</page></doc>");
+    let render = |input: &str, tables| {
+        to_markdown_report_with(input, &Params::default(), &Options { tables, ..Options::default() }).0.join("")
+    };
+    let md = render(&xml, TableFormat::Gfm);
+    assert!(md.contains("| Bulk GPUs / Count | Bulk GPUs / Cost | Jackets / Count | Jackets / Cost |"), "{md}");
+    assert_eq!(&table(&md)[2..], &["| 10 | 50 | 20 | 80 |", "| 12 | 60 | 22 | 88 |"]);
+    let html = render(&xml, TableFormat::Html);
+    assert!(html.contains(r#"<thead><tr><th colspan="2">Bulk GPUs</th><th colspan="2">Jackets</th></tr>"#), "{html}");
+    let long = "X".repeat(129);
+    let oversized = xml.replace("Jackets", &long);
+    assert_eq!(render(&oversized, TableFormat::Gfm).matches(&long).count(), 1);
+    let broken = xml.replace("xMin=\"172\" yMin=\"140\" xMax=\"173\"", "xMin=\"192\" yMin=\"140\" xMax=\"193\"");
+    assert!(!render(&broken, TableFormat::Gfm).contains("Bulk GPUs / Count"));
+    assert!(render(&broken, TableFormat::Gfm).contains("Bulk GPUs"));
+    let truncated = xml.replace("<page ", "<page rulesTruncated=\"1\" ");
+    assert!(!render(&truncated, TableFormat::Gfm).contains("Bulk GPUs / Count"));
+    let separated = xml.replace("xMin=\"135\"", "xMin=\"80\"").replace("xMax=\"175\"", "xMax=\"120\"");
+    assert!(!render(&separated, TableFormat::Gfm).contains("Bulk GPUs / Count"));
+}
+
+#[test]
+fn horizontal_rules_group_repeated_leaf_labels() {
+    // A narrow header above a long unruled body. Small changes to the body
+    // size can make layout discover the header and body separately.
+    let mut xml = String::from(r#"<page width="612" height="792">"#);
+    for y in [100, 118, 136, 413] {
+        xml += &format!(r##"<rule xMin="40" yMin="{y}" xMax="390" yMax="{}" color="#000000"/>"##, y as f64 + 0.5);
+    }
+    let mut word = |x: i32, y: i32, width: i32, text: &str| {
+        xml += &format!(
+            r#"<line><word xMin="{x}" yMin="{}" xMax="{}" yMax="{}" baseline="{y}" fontSize="9" fontName="Arial">{text}</word></line>"#,
+            y - 7,
+            x + width,
+            y + 2
+        );
+    };
+    for (x, w, s) in [(70, 40, "Ordering"), (185, 27, "Metric"), (215, 14, "mm"), (295, 35, "Imperial"), (333, 9, "in")]
+    {
+        word(x, 112, w, s);
+    }
+    for (x, w, s) in [
+        (46, 18, "Part"),
+        (67, 30, "number"),
+        (111, 12, "Oil"),
+        (131, 7, "C"),
+        (165, 6, "A"),
+        (200, 6, "B"),
+        (235, 6, "C"),
+        (275, 6, "A"),
+        (320, 6, "B"),
+        (365, 6, "C"),
+    ] {
+        word(x, 130, w, s);
+    }
+    word(126, 127, 4, "◦");
+    for k in 0..21 {
+        for (x, w, s) in [
+            (46, 50, "GPU-X"),
+            (125, 13, "20"),
+            (160, 11, "35"),
+            (195, 11, "55"),
+            (230, 11, "30"),
+            (270, 11, "12"),
+            (315, 11, "32"),
+            (360, 11, "11"),
+        ] {
+            word(x, 148 + k * 13, w, s);
+        }
+    }
+    xml += "</page>";
+    let render = |s: &str, fmt| {
+        to_markdown_report_with(s, &Params::default(), &Options { tables: fmt, ..Options::default() }).0.join("")
+    };
+    let md = render(&xml, TableFormat::Gfm);
+    assert!(md.contains("| Ordering / Part number | Ordering / Oil °C | Metric mm / A | Metric mm / B | Metric mm / C | Imperial in / A | Imperial in / B | Imperial in / C |"),"{md}");
+    assert_eq!(table(&md).len(), 23);
+    let html = render(&xml, TableFormat::Html);
+    assert_eq!(html.matches("<table>").count(), 1);
+    assert!(
+        html.contains(r#"<th colspan="2">Ordering</th><th colspan="3">Metric mm</th><th colspan="3">Imperial in</th>"#),
+        "{html}"
+    );
+    let truncated = xml.replacen("<page ", "<page rulesTruncated=\"1\" ", 1);
+    assert!(!render(&truncated, TableFormat::Gfm).contains("Metric mm / A"));
+    let shifted = xml.replace("xMin=\"200\"", "xMin=\"216\"").replacen("xMax=\"206\"", "xMax=\"222\"", 1);
+    assert!(!render(&shifted, TableFormat::Gfm).contains("Metric mm / A"));
+}

@@ -2784,6 +2784,7 @@ fn ruled_header(
     hs: &[(f64, f64, f64)],
     x0: f64,
     x1: f64,
+    full_divider: bool,
     p: &Params,
     budget: &mut Budget,
 ) -> Option<Option<(Vec<Vec<HeadCell>>, f64)>> {
@@ -2823,6 +2824,12 @@ fn ruled_header(
         if !across(ys[k], budget)? {
             depth = k + 1;
         }
+    }
+    if full_divider {
+        if depth != 0 || !across(ys[0], budget)? {
+            return Some(None);
+        }
+        depth = 2;
     }
     if depth == 0 || depth >= nb || !across(ys[depth], budget)? {
         return Some(None);
@@ -3070,6 +3077,265 @@ fn keep_head(head: Vec<Vec<HeadCell>>, keep: &[usize]) -> Vec<Vec<HeadCell>> {
                 .collect()
         })
         .collect()
+}
+
+/// A continuous horizontal divider can separate two header tiers. Require a coarser
+/// partition above it and the same finer partition in the leaf and body bands.
+/// Check this before individual boxed regions can claim fragments of the body.
+fn grouped_grid(
+    page: &Page,
+    ids: &[usize],
+    margin_ids: &[usize],
+    g: &Group,
+    v: &[VRule],
+    hs: &[(f64, f64, f64)],
+    p: &Params,
+    budget: &mut Budget,
+) -> Option<Option<RuledTable>> {
+    let ys = &g.ys;
+    if ys.len() < 5 || v.is_empty() {
+        return Some(None);
+    }
+    let (x0, x1, y0, y1) = (g.x0, g.x1, ys[0], *ys.last()?);
+    let lo = v.partition_point(|r| r.0 < x0 - 1.0);
+    let hi = v.partition_point(|r| r.0 <= x1 + 1.0).max(lo);
+    let rules = &v[lo..hi];
+    if !budget.scan(rules.len().saturating_mul(2)) {
+        return None;
+    }
+    let cuts = |a: f64, b: f64| {
+        let mut xs = Vec::new();
+        for &(x, top, bottom) in rules {
+            if top <= a + 1.0 && bottom >= b - 1.0 && xs.last().is_none_or(|&prev| x - prev > 2.0) {
+                xs.push(x);
+            }
+        }
+        xs
+    };
+    let upper = cuts(y0, ys[1]);
+    let edges = cuts(ys[1], ys[2]);
+    if page.rules_truncated == Some(true)
+        || upper.len() < 3
+        || upper.len() >= edges.len()
+        || edges.len() > 65
+        || upper[0] > x0 + 1.0
+        || upper[upper.len() - 1] < x1 - 1.0
+        || edges[0] > x0 + 1.0
+        || edges[edges.len() - 1] < x1 - 1.0
+        || upper.iter().any(|x| !edges.iter().any(|y| (x - y).abs() <= 1.0))
+        || (ys.len() - 1) * (edges.len() - 1) > 1024
+    {
+        return Some(None);
+    }
+    if !budget.scan(rules.len().saturating_mul(ys.len() - 3)) {
+        return None;
+    }
+    for pair in ys[2..].windows(2) {
+        let body = cuts(pair[0], pair[1]);
+        if body.len() != edges.len() || body.iter().zip(&edges).any(|(x, y)| (x - y).abs() > 1.0) {
+            return Some(None);
+        }
+    }
+    if !budget.scan(ids.len() + margin_ids.len()) {
+        return None;
+    }
+    let members: Vec<_> = ids
+        .iter()
+        .chain(margin_ids)
+        .copied()
+        .filter(|&i| {
+            let l = &page.lines[i];
+            x0 - 1.0 <= l.x0 && l.x1 <= x1 + 1.0 && y0 - 1.0 <= l.y0 && l.y1 <= y1 + 1.0
+        })
+        .collect();
+    if !budget.spend(lines_work(&page.lines, &members)) {
+        return None;
+    }
+    let rows = visual_rows(page, &members, p);
+    if rows.len() != ys.len() - 1
+        || rows.iter().zip(ys.windows(2)).any(|(r, b)| r.base <= b[0] + 1.0 || r.base >= b[1] - 1.0)
+    {
+        return Some(None);
+    }
+    let cols: Vec<_> = edges.windows(2).map(|w| (w[0], w[1])).collect();
+    let Some((head, _)) = ruled_header(&rows, ys, &cols, v, hs, x0, x1, true, p, budget)? else { return Some(None) };
+    if head.len() != 2
+        || head[0].len() != upper.len() - 1
+        || head[0].iter().any(|c| c.colspan > 1 && c.text.len() > 128)
+        || head[1].len() != cols.len()
+        || head.iter().flatten().any(|c| !c.text.chars().any(char::is_alphabetic))
+    {
+        return Some(None);
+    }
+    if !budget.spend(rows.len() * cols.len() + row_words(&rows)) {
+        return None;
+    }
+    // A missing stroke between independent labels is not a parent. Require a
+    // single centred phrase over each group, without a column-sized word gap.
+    let mut phrases = vec![Vec::new(); upper.len() - 1];
+    for w in rows[0].all_words() {
+        let k = upper.partition_point(|&x| x <= (w.x0 + w.x1) / 2.0).saturating_sub(1);
+        if k >= phrases.len() || w.x0 < upper[k] - 1.0 || w.x1 > upper[k + 1] + 1.0 {
+            return Some(None);
+        }
+        phrases[k].push(w);
+    }
+    for (k, words) in phrases.iter_mut().enumerate() {
+        if words.is_empty() {
+            return Some(None);
+        }
+        words.sort_by(|a, b| fcmp(a.x0, b.x0));
+        let offset = (words[0].x0 + words.last()?.x1 - upper[k] - upper[k + 1]) / 2.0;
+        if head[0][k].colspan > 1
+            && (offset.abs() > 0.12 * (upper[k + 1] - upper[k])
+                || words.windows(2).any(|w| w[1].x0 - w[0].x1 > w[0].size))
+        {
+            return Some(None);
+        }
+    }
+    let mut grid = vec![compound_header(&head, cols.len())];
+    let lookup = ColumnLookup::new(&cols);
+    for r in &rows[2..] {
+        let mut cells = vec![Vec::new(); cols.len()];
+        for w in r.all_words() {
+            let k = lookup.column((w.x0 + w.x1) / 2.0);
+            if w.x0 < cols[k].0 - 1.0 || w.x1 > cols[k].1 + 1.0 {
+                return Some(None);
+            }
+            cells[k].push(w.clone());
+        }
+        grid.push(cells.into_iter().map(line_text).collect());
+    }
+    let table = Table {
+        rows: grid,
+        cols,
+        head,
+        header_row: true,
+        spans: None,
+        sparse: false,
+        band_header: false,
+        prose: Vec::new(),
+    };
+    Some(Some((members, table, (x0, y0, x1, y1))))
+}
+
+/// Two complete bands above a sparse grid. Preserve phrases before the
+/// gutter reader can join neighbouring unit labels or split a parent.
+/// The whitespace between parents must match a leaf gap, in order.
+fn spaced_header(rows: &[Row], ys: &[f64]) -> Option<(Vec<Vec<HeadCell>>, Vec<(f64, f64)>)> {
+    if !(3..=4).contains(&ys.len())
+        || rows.len() < 2
+        || rows[0].base <= ys[0]
+        || rows[0].base >= ys[1]
+        || rows[1].base <= ys[1]
+        || rows[1].base >= ys[2]
+        || rows.get(2).is_some_and(|r| r.base <= ys[2])
+    {
+        return None;
+    }
+    let phrases = |row: &Row| {
+        let mut words: Vec<_> = row.all_words().take(129).collect();
+        if words.len() > 128 || !row.wraps.is_empty() {
+            return None;
+        }
+        words.sort_by(|a, b| fcmp(a.x0, b.x0));
+        let mut spans: Vec<(f64, f64, String)> = Vec::new();
+        for (i, &w) in words.iter().enumerate() {
+            if w.text.is_empty() || w.text.len() > 96 || has_digit(&w.text) {
+                return None;
+            }
+            // A raised math circle attached to a temperature unit.
+            let text_value = if w.text.as_ref() == "◦"
+                && words.get(i + 1).is_some_and(|u| {
+                    matches!(u.text.as_ref(), "C" | "F") && u.base > w.base && u.x0 - w.x1 < 0.15 * u.size
+                }) {
+                "°"
+            } else {
+                &w.text
+            };
+            if let Some((_, end, text)) = spans.last_mut()
+                && w.x0 - *end < 0.65 * row.size
+            {
+                if w.x0 < *end - 1. {
+                    return None;
+                }
+                if w.x0 - *end > 0.15 * row.size {
+                    text.push(' ');
+                }
+                text.push_str(text_value);
+                *end = w.x1;
+            } else {
+                spans.push((w.x0, w.x1, text_value.to_string()));
+            }
+        }
+        Some(spans)
+    };
+    let upper = phrases(&rows[0])?;
+    let lower = phrases(&rows[1])?;
+    let n = lower.len();
+    if !(6..=64).contains(&n)
+        || upper.len() < 3
+        || upper.len() + 2 > n
+        || upper.iter().chain(&lower).any(|c| !c.2.chars().any(char::is_alphabetic) || c.2.len() > 96)
+    {
+        return None;
+    }
+    // When every parent is centred over its children, their widths need
+    // not be similar. Accept this partition only if it covers all leaves.
+    // Otherwise use the gaps for right-aligned units.
+    let mut first = 0;
+    let centered: Option<Vec<usize>> = upper
+        .iter()
+        .map(|&(a, b, _)| {
+            let end = (first..n).find(|&last| ((lower[first].0 + lower[last].1) - (a + b)).abs() <= 2.)? + 1;
+            first = end;
+            Some(end)
+        })
+        .collect();
+    let centered = centered.filter(|ends| ends.last() == Some(&n));
+    let mut start = 0;
+    let mut top = Vec::new();
+    for (i, (x0, x1, text)) in upper.iter().enumerate() {
+        let end = if let Some(next) = upper.get(i + 1) {
+            let cut = (x1 + next.0) / 2.;
+            let k = if let Some(ends) = &centered {
+                ends[i]
+            } else {
+                (1..n).min_by(|&a, &b| {
+                    let d = |j: usize| ((lower[j - 1].1 + lower[j].0) / 2. - cut).abs();
+                    fcmp(d(a), d(b))
+                })?
+            };
+            if lower[k - 1].1 > next.0 + 1. || lower[k].0 < x1 - 1. {
+                return None;
+            }
+            k
+        } else {
+            n
+        };
+        if end <= start {
+            return None;
+        }
+        if *x1 < lower[start].0 || *x0 > lower[end - 1].1 {
+            return None;
+        }
+        top.push(HeadCell { text: text.clone(), col: start, colspan: end - start, rowspan: 1 });
+        start = end;
+    }
+    if top.iter().filter(|c| c.colspan > 1).count() < 2 {
+        return None;
+    }
+    let cols = lower.iter().map(|c| (c.0, c.1)).collect();
+    let leaves = lower
+        .into_iter()
+        .enumerate()
+        .map(|(col, (_, _, text))| HeadCell { col, text, colspan: 1, rowspan: 1 })
+        .collect();
+    Some((vec![top, leaves], cols))
+}
+
+pub(crate) fn tracks_match(labels: &[(f64, f64)], body: &[(f64, f64)]) -> bool {
+    labels.len() == body.len() && labels.iter().zip(body).all(|(&(a, b), &(x, y))| a <= y + 1. && b >= x - 1.)
 }
 
 /// Tables outlined by vector rules (doppler -rules): [(members, grid, bbox)].
@@ -3493,6 +3759,18 @@ pub fn ruled_tables(
     let finite_bases = order.iter().all(|&i| lines[i].base().is_finite());
     let mut used = vec![false; lines.len()];
     let mut in_members = vec![false; lines.len()];
+    if p.ruled_header_spans {
+        for g in &split {
+            if let Some(t) = grouped_grid(page, ids, margin_ids, g, &v, &strokes, p, budget)?
+                && !t.0.iter().any(|&i| used[i])
+            {
+                for &i in &t.0 {
+                    used[i] = true;
+                }
+                out.push(t);
+            }
+        }
+    }
     if p.box_cell_tables {
         out.extend(crate::box_cells::box_cell_tables(page, ids, body, p, format, &mut used, budget)?);
     }
@@ -3692,6 +3970,7 @@ pub fn ruled_tables(
             };
             // per span: its top and the grid rows it gave (a header band may give several)
             let mut given: Vec<(f64, usize)> = Vec::new();
+            let lookup = ColumnLookup::new(&cols);
             for (a, b) in spans {
                 let before = grid.len();
                 // every row is tested for every band, and each word is placed by a scan of the
@@ -3722,6 +4001,27 @@ pub fn ruled_tables(
                     let mut cells: Vec<Vec<Word>> = vec![Vec::new(); cols.len()];
                     for r in group {
                         for c in &r.cells {
+                            // Without a reliable span, keep an unbroken first-band label
+                            // together at its printed centre. Never bridge a drawn divider.
+                            if p.ruled_header_spans
+                                && a == ys[0]
+                                && c.words.len() > 1
+                                && c.words.iter().all(|w| w.text.chars().all(char::is_alphabetic))
+                                && c.words.windows(2).all(|w| {
+                                    let gap = w[1].x0 - w[0].x1;
+                                    gap >= -0.5 && gap <= 0.45 * w[0].size
+                                })
+                            {
+                                let lo = v.partition_point(|r| r.0 < c.x0);
+                                let hi = v.partition_point(|r| r.0 <= c.x1).max(lo);
+                                if !budget.scan(hi - lo) {
+                                    return None;
+                                }
+                                if !v[lo..hi].iter().any(|&(_, top, bottom)| top < r.base && bottom > r.base) {
+                                    cells[lookup.column((c.x0 + c.x1) / 2.0)].extend(c.words.iter().cloned());
+                                    continue;
+                                }
+                            }
                             for w in &c.words {
                                 let mid = (w.x0 + w.x1) / 2.0;
                                 // a word across an inner rule (a header cell spanning columns) goes
@@ -3731,7 +4031,14 @@ pub fn ruled_tables(
                                     .iter()
                                     .position(|&(ca, cb)| quarter > 1.0 && pmin(w.x1, cb) - pmax(w.x0, ca) >= quarter)
                                     .or_else(|| cols.iter().position(|&(ca, cb)| ca - 1.0 <= mid && mid <= cb + 1.0))
-                                    .unwrap_or(cols.len() - 1);
+                                    .unwrap_or_else(|| {
+                                        if p.ruled_header_spans && a == ys[0] && w.text.chars().any(char::is_alphabetic)
+                                        {
+                                            lookup.column(mid)
+                                        } else {
+                                            cols.len() - 1
+                                        }
+                                    });
                                 cells[k].push(w.clone());
                             }
                         }
@@ -3779,7 +4086,7 @@ pub fn ruled_tables(
             // a multi-level header over the top bands: one compound row in its place
             let mut head = Vec::new();
             if !extended && p.ruled_header_spans {
-                let hb = ruled_header(&rows, ys, &cols, &v, &hs, x0, x1, p, budget)?;
+                let hb = ruled_header(&rows, ys, &cols, &v, &hs, x0, x1, false, p, budget)?;
                 // the grid rows of the header bands (above the rule closing the header)
                 let header_rows = |bottom: f64| given.iter().filter(|g| g.0 < bottom - 1.0).map(|g| g.1).sum::<usize>();
                 if let Some((h, bottom)) = hb
@@ -3858,7 +4165,7 @@ pub fn ruled_tables(
             // a multi-level header over the top bands: the body below it is read from the
             // columns, the header from the bands
             let hb = if p.ruled_header_spans && !cols.is_empty() {
-                ruled_header(&rows, ys, &cols, &v, &hs, x0, x1, p, budget)?
+                ruled_header(&rows, ys, &cols, &v, &hs, x0, x1, false, p, budget)?
             } else {
                 None
             };
@@ -3891,6 +4198,45 @@ pub fn ruled_tables(
         if p.ruled_header_spans && !extended && ys.len() <= 4 && grid.rows.len() <= 6 && grid.head.is_empty() {
             grid.band_header =
                 grid.rows.first().is_some_and(|r| r.iter().all(|c| !c.bytes().any(|b| b.is_ascii_digit())));
+        }
+        if p.ruled_header_spans
+            && !crossing_v
+            && grid.head.is_empty()
+            && page.rules_truncated != Some(true)
+            && rows.len() == grid.rows.len()
+            && (grid.band_header || rows.len() >= 5)
+            && let Some((head, labels)) = spaced_header(&rows, ys)
+            && (rows.len() == 2 || (rows.len() >= 5 && tracks_match(&labels, &grid.cols)))
+        {
+            // When the lower rule ended the candidate, require a complete
+            // aligned data row immediately below it before changing the header.
+            // The later join also checks the full body's column intervals.
+            let matches = |r: &Row| {
+                r.cells.len() == labels.len()
+                    && r.cells.iter().zip(&labels).all(|(c, &(a, b))| c.x0 <= b + 1. && c.x1 >= a - 1.)
+            };
+            let aligned = if rows.len() == 2 {
+                let lo = by_mid.partition_point(|r| r.0 <= y1);
+                let hi = by_mid.partition_point(|r| r.0 <= y1 + 2.5 * body).max(lo);
+                if !budget.scan(hi - lo) {
+                    return None;
+                }
+                let ids: Vec<_> = by_mid[lo..hi].iter().filter_map(|&(_, i)| inside(i).then_some(i)).collect();
+                if !budget.spend(lines_work(lines, &ids)) {
+                    return None;
+                }
+                visual_rows(page, &ids, p).first().is_some_and(matches)
+            } else {
+                matches(&rows[2])
+            };
+            if aligned {
+                grid.rows.splice(..2, [compound_header(&head, labels.len())]);
+                grid.header_row = true;
+                grid.head = head;
+                if rows.len() == 2 {
+                    grid.cols = labels;
+                }
+            }
         }
         for &i in &members {
             used[i] = true;
@@ -4532,5 +4878,58 @@ mod structure_tests {
             &["Cleans the outlet grille.", "Done once every spring."],
         ]);
         assert!(!prose_columns(&sentences));
+    }
+}
+
+#[cfg(test)]
+mod review_geometry_tests {
+    use super::*;
+
+    fn word(x: i32, y: i32, width: i32, text: &str) -> String {
+        format!(
+            r#"<line><word xMin="{x}" xMax="{}" yMin="{}" yMax="{y}" baseline="{y}" fontSize="9">{text}</word></line>"#,
+            x + width,
+            y - 8
+        )
+    }
+
+    #[test]
+    fn centered_parents_can_have_unequal_widths() {
+        let mut xml = String::from(r#"<page width="180" height="120">"#);
+        for (x, w, t) in [(24, 12, "A"), (60, 60, "Shipping"), (132, 16, "B")] {
+            xml += &word(x, 20, w, t);
+        }
+        for i in 0..8 {
+            xml += &word(8 + 20 * i, 40, 4, "X");
+        }
+        xml += "</page>";
+        let page = crate::model::parse(&xml).remove(0);
+        let rows = visual_rows(&page, &(0..page.lines.len()).collect::<Vec<_>>(), &Params::default());
+        let (head, _) = spaced_header(&rows, &[5., 25., 45.]).unwrap();
+        assert_eq!(head[0].iter().map(|c| c.colspan).collect::<Vec<_>>(), [3, 3, 2]);
+    }
+
+    #[test]
+    fn enclosed_margin_value_is_not_dropped() {
+        let mut xml = String::from(r#"<page width="220" height="120">"#);
+        for (x, t) in [(40, "Bulk"), (140, "Units")] {
+            xml += &word(x, 15, 20, t);
+        }
+        for (y, labels) in [(35, ["A", "B", "C", "D"]), (55, ["1", "2", "3", "4"]), (75, ["5", "6", "7", "8"])] {
+            for (i, t) in labels.iter().enumerate() {
+                xml += &word(i as i32 * 50 + 10, y, 10, t);
+            }
+        }
+        xml += "</page>";
+        let page = crate::model::parse(&xml).remove(0);
+        let ids = (0..page.lines.len()).filter(|&i| i != 7).collect::<Vec<_>>();
+        let ys = vec![0., 20., 40., 60., 80.];
+        let hs = ys.iter().map(|&y| (0., 200., y)).collect::<Vec<_>>();
+        let v = [(0., 0., 80.), (50., 20., 80.), (100., 0., 80.), (150., 20., 80.), (200., 0., 80.)];
+        let g = Group { x0: 0., x1: 200., ys };
+        let (_, table, _) = grouped_grid(&page, &ids, &[7], &g, &v, &hs, &Params::default(), &mut Budget::new(100000.))
+            .unwrap()
+            .unwrap();
+        assert_eq!(table.rows[1], ["1", "2", "3", "4"]);
     }
 }
