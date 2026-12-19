@@ -1609,6 +1609,25 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
     if !(-1.0..=2.5 * body.max(1.0)).contains(&gap) || b.x0 > a.x1 || a.x0 > b.x1 {
         return None;
     }
+    if !ha.head.is_empty() {
+        if !crate::tables::tracks_match(&ha.cols, &tb.cols) {
+            return None;
+        }
+        let mut table = ha.as_ref().clone();
+        table.cols = tb.cols.clone();
+        table.band_header = false;
+        table.rows.extend(tb.rows.iter().cloned());
+        return Some(PlacedTable {
+            table: Rc::new(table),
+            x0: a.x0.min(b.x0),
+            x1: a.x1.max(b.x1),
+            y0: a.y0,
+            y1: b.y1,
+            header: None,
+            ruled: false,
+            quality: None,
+        });
+    }
     if let Some(table) = quarterly_header(a, b) {
         return Some(PlacedTable {
             table: Rc::new(table),

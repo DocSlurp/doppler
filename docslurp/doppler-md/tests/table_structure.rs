@@ -213,3 +213,71 @@ fn continuous_divider_preserves_group_labels() {
     let separated = xml.replace("xMin=\"135\"", "xMin=\"80\"").replace("xMax=\"175\"", "xMax=\"120\"");
     assert!(!render(&separated, TableFormat::Gfm).contains("Bulk GPUs / Count"));
 }
+
+#[test]
+fn horizontal_rules_group_repeated_leaf_labels() {
+    // A narrow header above a long unruled body. Small changes to the body
+    // size can make layout discover the header and body separately.
+    let mut xml = String::from(r#"<page width="612" height="792">"#);
+    for y in [100, 118, 136, 413] {
+        xml += &format!(r##"<rule xMin="40" yMin="{y}" xMax="390" yMax="{}" color="#000000"/>"##, y as f64 + 0.5);
+    }
+    let mut word = |x: i32, y: i32, width: i32, text: &str| {
+        xml += &format!(
+            r#"<line><word xMin="{x}" yMin="{}" xMax="{}" yMax="{}" baseline="{y}" fontSize="9" fontName="Arial">{text}</word></line>"#,
+            y - 7,
+            x + width,
+            y + 2
+        );
+    };
+    for (x, w, s) in [(70, 40, "Ordering"), (185, 27, "Metric"), (215, 14, "mm"), (295, 35, "Imperial"), (333, 9, "in")]
+    {
+        word(x, 112, w, s);
+    }
+    for (x, w, s) in [
+        (46, 18, "Part"),
+        (67, 30, "number"),
+        (111, 12, "Oil"),
+        (131, 7, "C"),
+        (165, 6, "A"),
+        (200, 6, "B"),
+        (235, 6, "C"),
+        (275, 6, "A"),
+        (320, 6, "B"),
+        (365, 6, "C"),
+    ] {
+        word(x, 130, w, s);
+    }
+    word(126, 127, 4, "◦");
+    for k in 0..21 {
+        for (x, w, s) in [
+            (46, 50, "GPU-X"),
+            (125, 13, "20"),
+            (160, 11, "35"),
+            (195, 11, "55"),
+            (230, 11, "30"),
+            (270, 11, "12"),
+            (315, 11, "32"),
+            (360, 11, "11"),
+        ] {
+            word(x, 148 + k * 13, w, s);
+        }
+    }
+    xml += "</page>";
+    let render = |s: &str, fmt| {
+        to_markdown_report_with(s, &Params::default(), &Options { tables: fmt, ..Options::default() }).0.join("")
+    };
+    let md = render(&xml, TableFormat::Gfm);
+    assert!(md.contains("| Ordering / Part number | Ordering / Oil °C | Metric mm / A | Metric mm / B | Metric mm / C | Imperial in / A | Imperial in / B | Imperial in / C |"),"{md}");
+    assert_eq!(table(&md).len(), 23);
+    let html = render(&xml, TableFormat::Html);
+    assert_eq!(html.matches("<table>").count(), 1);
+    assert!(
+        html.contains(r#"<th colspan="2">Ordering</th><th colspan="3">Metric mm</th><th colspan="3">Imperial in</th>"#),
+        "{html}"
+    );
+    let truncated = xml.replacen("<page ", "<page rulesTruncated=\"1\" ", 1);
+    assert!(!render(&truncated, TableFormat::Gfm).contains("Metric mm / A"));
+    let shifted = xml.replace("xMin=\"200\"", "xMin=\"216\"").replacen("xMax=\"206\"", "xMax=\"222\"", 1);
+    assert!(!render(&shifted, TableFormat::Gfm).contains("Metric mm / A"));
+}

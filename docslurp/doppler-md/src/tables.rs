@@ -3216,6 +3216,108 @@ fn grouped_grid(
     Some(Some((members, table, (x0, y0, x1, y1))))
 }
 
+/// Two complete bands above a sparse grid. Preserve phrases before the
+/// gutter reader can join neighbouring unit labels or split a parent.
+/// The whitespace between parents must match a leaf gap, in order.
+fn spaced_header(rows: &[Row], ys: &[f64]) -> Option<(Vec<Vec<HeadCell>>, Vec<(f64, f64)>)> {
+    if !(3..=4).contains(&ys.len())
+        || rows.len() < 2
+        || rows[0].base <= ys[0]
+        || rows[0].base >= ys[1]
+        || rows[1].base <= ys[1]
+        || rows[1].base >= ys[2]
+        || rows.get(2).is_some_and(|r| r.base <= ys[2])
+    {
+        return None;
+    }
+    let phrases = |row: &Row| {
+        let mut words: Vec<_> = row.all_words().take(129).collect();
+        if words.len() > 128 || !row.wraps.is_empty() {
+            return None;
+        }
+        words.sort_by(|a, b| fcmp(a.x0, b.x0));
+        let mut spans: Vec<(f64, f64, String)> = Vec::new();
+        for (i, &w) in words.iter().enumerate() {
+            if w.text.is_empty() || w.text.len() > 96 || has_digit(&w.text) {
+                return None;
+            }
+            // A raised math circle attached to a temperature unit.
+            let text_value = if w.text.as_ref() == "◦"
+                && words.get(i + 1).is_some_and(|u| {
+                    matches!(u.text.as_ref(), "C" | "F") && u.base > w.base && u.x0 - w.x1 < 0.15 * u.size
+                }) {
+                "°"
+            } else {
+                &w.text
+            };
+            if let Some((_, end, text)) = spans.last_mut()
+                && w.x0 - *end < 0.65 * row.size
+            {
+                if w.x0 < *end - 1. {
+                    return None;
+                }
+                if w.x0 - *end > 0.15 * row.size {
+                    text.push(' ');
+                }
+                text.push_str(text_value);
+                *end = w.x1;
+            } else {
+                spans.push((w.x0, w.x1, text_value.to_string()));
+            }
+        }
+        Some(spans)
+    };
+    let upper = phrases(&rows[0])?;
+    let lower = phrases(&rows[1])?;
+    let n = lower.len();
+    if !(6..=64).contains(&n)
+        || upper.len() < 3
+        || upper.len() + 2 > n
+        || upper.iter().chain(&lower).any(|c| !c.2.chars().any(char::is_alphabetic) || c.2.len() > 96)
+    {
+        return None;
+    }
+    let mut start = 0;
+    let mut top = Vec::new();
+    for (i, (x0, x1, text)) in upper.iter().enumerate() {
+        let end = if let Some(next) = upper.get(i + 1) {
+            let cut = (x1 + next.0) / 2.;
+            let k = (1..n).min_by(|&a, &b| {
+                let d = |j: usize| ((lower[j - 1].1 + lower[j].0) / 2. - cut).abs();
+                fcmp(d(a), d(b))
+            })?;
+            if lower[k - 1].1 > next.0 + 1. || lower[k].0 < x1 - 1. {
+                return None;
+            }
+            k
+        } else {
+            n
+        };
+        if end <= start {
+            return None;
+        }
+        if *x1 < lower[start].0 || *x0 > lower[end - 1].1 {
+            return None;
+        }
+        top.push(HeadCell { text: text.clone(), col: start, colspan: end - start, rowspan: 1 });
+        start = end;
+    }
+    if top.iter().filter(|c| c.colspan > 1).count() < 2 {
+        return None;
+    }
+    let cols = lower.iter().map(|c| (c.0, c.1)).collect();
+    let leaves = lower
+        .into_iter()
+        .enumerate()
+        .map(|(col, (_, _, text))| HeadCell { col, text, colspan: 1, rowspan: 1 })
+        .collect();
+    Some((vec![top, leaves], cols))
+}
+
+pub(crate) fn tracks_match(labels: &[(f64, f64)], body: &[(f64, f64)]) -> bool {
+    labels.len() == body.len() && labels.iter().zip(body).all(|(&(a, b), &(x, y))| a <= y + 1. && b >= x - 1.)
+}
+
 /// Tables outlined by vector rules (doppler -rules): [(members, grid, bbox)].
 pub fn ruled_tables(
     page: &Page,
@@ -4076,6 +4178,45 @@ pub fn ruled_tables(
         if p.ruled_header_spans && !extended && ys.len() <= 4 && grid.rows.len() <= 6 && grid.head.is_empty() {
             grid.band_header =
                 grid.rows.first().is_some_and(|r| r.iter().all(|c| !c.bytes().any(|b| b.is_ascii_digit())));
+        }
+        if p.ruled_header_spans
+            && !crossing_v
+            && grid.head.is_empty()
+            && page.rules_truncated != Some(true)
+            && rows.len() == grid.rows.len()
+            && (grid.band_header || rows.len() >= 5)
+            && let Some((head, labels)) = spaced_header(&rows, ys)
+            && (rows.len() == 2 || (rows.len() >= 5 && tracks_match(&labels, &grid.cols)))
+        {
+            // When the lower rule ended the candidate, require a complete
+            // aligned data row immediately below it before changing the header.
+            // The later join also checks the full body's column intervals.
+            let matches = |r: &Row| {
+                r.cells.len() == labels.len()
+                    && r.cells.iter().zip(&labels).all(|(c, &(a, b))| c.x0 <= b + 1. && c.x1 >= a - 1.)
+            };
+            let aligned = if rows.len() == 2 {
+                let lo = by_mid.partition_point(|r| r.0 <= y1);
+                let hi = by_mid.partition_point(|r| r.0 <= y1 + 2.5 * body).max(lo);
+                if !budget.scan(hi - lo) {
+                    return None;
+                }
+                let ids: Vec<_> = by_mid[lo..hi].iter().filter_map(|&(_, i)| inside(i).then_some(i)).collect();
+                if !budget.spend(lines_work(lines, &ids)) {
+                    return None;
+                }
+                visual_rows(page, &ids, p).first().is_some_and(matches)
+            } else {
+                matches(&rows[2])
+            };
+            if aligned {
+                grid.rows.splice(..2, [compound_header(&head, labels.len())]);
+                grid.header_row = true;
+                grid.head = head;
+                if rows.len() == 2 {
+                    grid.cols = labels;
+                }
+            }
         }
         for &i in &members {
             used[i] = true;
