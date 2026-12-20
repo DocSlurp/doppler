@@ -117,6 +117,11 @@ pub fn visual_rows_of(lines: &[Rc<Line>], ids: &[usize], p: &Params) -> Vec<Row>
     grouped_rows(lines, ids, p, false)
 }
 
+/// [`visual_rows`] with printed leader dots dropped from the rows.
+pub(crate) fn rows_with_leaders(lines: &[Rc<Line>], ids: &[usize], p: &Params) -> Vec<Row> {
+    grouped_rows(lines, ids, p, true)
+}
+
 fn grouped_rows(lines: &[Rc<Line>], ids: &[usize], p: &Params, infer_gutters: bool) -> Vec<Row> {
     let mut sorted: Vec<usize> = ids.to_vec();
     sorted.sort_by(|&a, &b| fcmp(lines[a].base(), lines[b].base()));

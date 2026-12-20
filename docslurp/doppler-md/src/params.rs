@@ -263,6 +263,9 @@ params! {
     /// a drawn cell holding only a currency sign, `%` or `)` joins the amount cell beside it,
     /// and a drawn column of empty cells joins the column beside it
     sign_tracks: flag = true,
+    /// read statements of amounts (a label column beside columns of amounts set flush right,
+    /// labels wrapping and standing alone, headers spanning columns) from the amounts' edges
+    amount_tables: flag = true,
     /// tables right under one another with the same columns, the lower one starting with a
     /// data row, are one table (a section label, a subtotal rule or a row gap cut it)
     table_fragments: flag = true,

@@ -174,6 +174,30 @@ impl PageLayout {
             })
             .collect();
         let mut ruled = Vec::new();
+        // statements of amounts first: their lines are then no one else's
+        let mut ids = ids;
+        if p.amount_tables && p.tables {
+            let found = crate::amounts::amount_tables(page, &ids, p, budget)?;
+            if !found.is_empty() {
+                let taken: HashSet<usize> = found.iter().flat_map(|t| t.0.iter().copied()).collect();
+                ids.retain(|i| !taken.contains(i));
+                let tables = found.into_iter().map(|(members, table, (x0, y0, x1, y1))| {
+                    let table = Rc::new(PlacedTable {
+                        table: Rc::new(table),
+                        x0,
+                        x1,
+                        y0,
+                        y1,
+                        header: None,
+                        ruled: false,
+                        script_rows: None,
+                        quality: None,
+                    });
+                    (members, Elem { line: None, table: Some(Placed::Table(table)), x0, x1, y0, y1 })
+                });
+                elements = replace_members(elements, tables);
+            }
+        }
         if p.rules && p.tables {
             let margin_ids: Vec<_> = (0..page.lines.len()).filter(|i| drop[*i] && !labelled.contains(i)).collect();
             let tables = ruled_tables(page, &ids, &margin_ids, body, p, format, budget)?

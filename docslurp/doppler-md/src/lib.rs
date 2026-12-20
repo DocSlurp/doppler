@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod amounts;
 mod annots;
 mod box_cells;
 mod entities;
