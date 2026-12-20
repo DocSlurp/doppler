@@ -1146,6 +1146,102 @@ pub(crate) fn infer_header_levels(t: &mut Table) {
     t.header_row = true;
 }
 
+/// One cell of a drawn grid: its first and last row, then its first and last column.
+pub(crate) type CellRect = (usize, usize, usize, usize);
+
+/// Fold the mark columns of a drawn grid. A currency sign, or the `%` or `)` closing an amount,
+/// drawn in a cell of its own beside the amount (rows without the mark draw one cell over both):
+/// the two columns are one, and so is a column whose own cells are all empty with the column
+/// beside it. Cells, texts (and `display`, their decorated copies) and the column count are
+/// updated; returns the column edges removed, each an index among the edges left at that step
+/// (edge `c` opens column `c`). `None` when the budget runs out.
+pub(crate) fn fold_mark_tracks(
+    rects: &mut Vec<CellRect>,
+    texts: &mut Vec<String>,
+    mut display: Option<&mut Vec<String>>,
+    nc: &mut usize,
+    nr: usize,
+    budget: &mut Budget,
+) -> Option<Vec<usize>> {
+    let mut removed = Vec::new();
+    while *nc > 2 {
+        let n = *nc;
+        if !budget.spend(rects.len().saturating_mul(2 * n) + n * nr) {
+            return None;
+        }
+        let mut owner = vec![usize::MAX; n * nr];
+        for (i, q) in rects.iter().enumerate() {
+            for r in q.0..=q.1 {
+                for c in q.2..=q.3 {
+                    owner[r * n + c] = i;
+                }
+            }
+        }
+        let mut fold: Option<(usize, bool, Vec<(usize, usize)>)> = None;
+        'tracks: for c in 0..n {
+            for after in [true, false] {
+                if (after && c + 1 >= n) || (!after && c == 0) {
+                    continue;
+                }
+                let beside = if after { c + 1 } else { c - 1 };
+                let (mut marks, mut pairs, mut ok) = (0, Vec::new(), true);
+                for (i, q) in rects.iter().enumerate() {
+                    if q.2 > c || q.3 < c {
+                        continue;
+                    }
+                    if q.2 < c || q.3 > c {
+                        // a cell over this column reaches over the one beside it too
+                        ok &= q.2 <= beside && q.3 >= beside;
+                    } else {
+                        let t = strip(&texts[i]);
+                        let mark = if after { sign_cell(t) } else { closing_cell(t) };
+                        let j = owner[q.0 * n + beside];
+                        ok &= j != usize::MAX && (t.is_empty() || mark) && {
+                            let w = rects[j];
+                            w.0 == q.0
+                                && w.1 == q.1
+                                && (if after { w.2 == beside } else { w.3 == beside })
+                                && !(mark && texts[j].is_empty())
+                        };
+                        marks += usize::from(mark);
+                        pairs.push((i, j));
+                    }
+                    if !ok {
+                        break;
+                    }
+                }
+                // (an empty column folds into the one after it, the last into the one before)
+                if ok && !pairs.is_empty() && (marks > 0 || after || c + 1 == n) {
+                    fold = Some((c, after, pairs));
+                    break 'tracks;
+                }
+            }
+        }
+        let Some((c, after, pairs)) = fold else { break };
+        let mut dead = vec![false; rects.len()];
+        for (i, j) in pairs {
+            dead[i] = true;
+            for grid in [Some(&mut *texts), display.as_deref_mut()].into_iter().flatten() {
+                let mark = std::mem::take(&mut grid[i]);
+                grid[j] = if after { format!("{mark}{}", grid[j]) } else { format!("{}{mark}", grid[j]) };
+            }
+        }
+        let shift = |t: usize| if t > c || (!after && t == c) { t - 1 } else { t };
+        let mut keep = dead.iter().map(|d| !d);
+        rects.retain(|_| keep.next().unwrap());
+        for grid in [Some(&mut *texts), display.as_deref_mut()].into_iter().flatten() {
+            let mut keep = dead.iter().map(|d| !d);
+            grid.retain(|_| keep.next().unwrap());
+        }
+        for q in rects.iter_mut() {
+            *q = (q.0, q.1, shift(q.2), shift(q.3));
+        }
+        removed.push(if after { c + 1 } else { c });
+        *nc -= 1;
+    }
+    Some(removed)
+}
+
 /// An amount, a percentage or a dash standing for none: a table value, not a label or a year.
 fn amount_cell(t: &str) -> bool {
     let t = strip(t);
@@ -5071,7 +5167,7 @@ fn ruled_cells(
         }
     }
     let mut owner = vec![usize::MAX; nc * nr];
-    let mut rects = Vec::new();
+    let mut rects: Vec<CellRect> = Vec::new();
     for i in 0..nc * nr {
         if owner[i] != usize::MAX {
             continue;
@@ -5194,6 +5290,15 @@ fn ruled_cells(
             || !filled(&|q| q.3 == nc - 1)
         {
             return Ok(None);
+        }
+    }
+    let (mut xs, mut nc) = (xs, nc);
+    if p.sign_tracks {
+        let Some(folded) = fold_mark_tracks(&mut rects, &mut texts, display.as_mut(), &mut nc, nr, budget) else {
+            return Err(());
+        };
+        for edge in folded {
+            xs.remove(edge);
         }
     }
     let rtl = rows_rtl(std::iter::once(texts.as_slice()));
