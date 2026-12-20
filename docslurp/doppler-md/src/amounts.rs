@@ -516,7 +516,13 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
                     }
                     // alone on its line and wider than a column stands apart from the next, it is
                     // over them all, wherever the page centred it
-                    if over.len() == 1 && stub.is_empty() && n >= 2 && l - f + 1 < n && cx1 - cx0 > 1.3 * width {
+                    if ruled.is_none()
+                        && over.len() == 1
+                        && stub.is_empty()
+                        && n >= 2
+                        && l - f + 1 < n
+                        && cx1 - cx0 > 1.3 * width
+                    {
                         (f, l) = (0, n - 1);
                     }
                     level.push(HeadCell { text: text.clone(), col: f + 1, colspan: l - f + 1, rowspan: 1 });

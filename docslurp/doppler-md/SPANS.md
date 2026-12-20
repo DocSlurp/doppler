@@ -100,7 +100,7 @@ parameter, on by default, and each declines to the earlier output when its evide
   more are the columns; each line ending in amounts is a row. A label line with no amounts
   joins the row under it when that row's label goes on from it in lower case, and is a section
   row otherwise. Header lines above are read upward: each label takes the columns it is nearest
-  and centred over, a rule under one label gives its columns outright, and a lone label wider
+  and centred over, a rule under one label gives its columns outright, and a lone unruled label wider
   than a column pitch spans them all. The reader needs two columns, two full rows, worded
   labels and evidence of a statement (a label standing alone among the rows, or a currency
   sign). It declines beside other text on the same lines, for digits grouped by spaces, for
@@ -114,8 +114,9 @@ parameter, on by default, and each declines to the earlier output when its evide
   column without marks keeps its place.
 - **HTML clean-up of text-read grids** (`even_header_spans`). Signs and closing marks the
   gutters cut off join their amounts (`$6,188`, `21.0%`), amounts set apart inside a cell
-  close up (`$ 43,006` to `$43,006`), two amount columns under one header label that no row
-  fills both of become one, a label wrapped above its amounts joins its row, and header labels
+  close up (`$ 43,006` to `$43,006`), two nearby amount columns under one label become one
+  when no row fills both and a closing bracket or percent sign suggests a shifted edge.
+  A label wrapped above its amounts joins its row, and header labels
   stacked on several lines (`December 31,` over `2025`) become one header row.
 
 The shape of a table is always decided on its plain cells. Superscript and subscript markup

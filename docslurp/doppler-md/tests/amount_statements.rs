@@ -20,7 +20,7 @@ fn row(label: &str, amounts: &[&str], signs: bool, y: usize) -> String {
         out += &word(w, x, y);
         x += w.len() * 5 + 3;
     }
-    for (amount, edge) in amounts.iter().zip([330, 420]) {
+    for (amount, edge) in amounts.iter().zip([330, 420, 510, 600]) {
         let hang = if amount.ends_with(')') { 5 } else { 0 };
         if signs {
             // (some producers set zero-width spaces around the sign)
@@ -79,4 +79,18 @@ fn a_plain_table_of_numbers_is_left_to_the_other_readers() {
     page += "</page>";
     let p = Params { amount_tables: false, ..Params::default() };
     assert_eq!(html(&page, &p), html(&page, &Params::default()));
+}
+
+#[test]
+fn a_wide_label_respects_its_underline() {
+    let mut page = String::from(r#"<page width="700" height="700">"#);
+    page += &format!("<block><line>{}</line></block>", word("Quarterly shipment totals", 295, 84));
+    page += r##"<rule xMin="290" xMax="435" yMin="86" yMax="87" color="#000000"/>"##;
+    page += &row("", &["2026", "2025", "2024", "2023"], false, 100);
+    page += &row("Revenue:", &[], false, 116);
+    page += &row("GPU orders", &["120", "140", "160", "180"], true, 130);
+    page += &row("Jackets", &["110", "130", "150", "170"], true, 148);
+    page += "</page>";
+    let md = html(&page, &Params::default());
+    assert!(md.contains(r#"colspan="2">Quarterly shipment totals</th>"#), "{md}");
 }

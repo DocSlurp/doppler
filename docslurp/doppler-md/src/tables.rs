@@ -1540,7 +1540,14 @@ pub(crate) fn merge_split_amount_columns(t: &mut Table, display: &mut Option<Gri
         let cells = || t.head.iter().flatten();
         let body = &t.rows[1..];
         let filled = |j: usize| body.iter().filter(|r| !strip(&r[j]).is_empty()).count();
-        let merge = cells().any(|c| c.col == k && c.colspan == 2 && !c.text.is_empty())
+        // Sparse debit and credit columns can alternate too. Require a nearby track
+        // and a closing mark that could have shifted the right edge.
+        let (left, right) = (t.cols[k], t.cols[k + 1]);
+        // Statement tracks touch even across wide gutters. Compare their right
+        // edges directly, allowing up to two typical printed marks (18 pt).
+        let merge = (right.1 - left.1).abs() <= 18.0
+            && cells().any(|c| c.col == k && c.colspan == 2 && !c.text.is_empty())
+            && body.iter().any(|r| r[k..=k + 1].iter().any(|v| strip(v).ends_with([')', '%'])))
             && !cells().any(|c| c.col == k + 1)
             && !cells().any(|c| c.col == k && c.colspan == 1 && !c.text.is_empty())
             && filled(k) > 0
@@ -1618,12 +1625,21 @@ pub(crate) fn fold_label_wraps(t: &mut Table, titled: bool, display: &mut Option
         if wraps {
             if let Some(d) = display {
                 d[i][0] = join(&d[i - 1], &d[i]);
-                d.remove(i - 1);
+                d[i - 1].clear();
             }
             t.rows[i][0] = join(&t.rows[i - 1], &t.rows[i]);
-            t.rows.remove(i - 1);
+            // Mark the consumed row and skip it. A joined label starts with the
+            // non-lowercase prefix, so it cannot take a second prefix.
+            t.rows[i - 1].clear();
+            i = i.saturating_sub(2);
+        } else {
+            i -= 1;
         }
-        i -= 1;
+    }
+    // All input rows had n >= 2 cells. Compact both grids once.
+    t.rows.retain(|r| !r.is_empty());
+    if let Some(d) = display {
+        d.retain(|r| !r.is_empty());
     }
 }
 
@@ -6214,6 +6230,18 @@ mod even_header_tests {
         ]);
         t.head = head;
         t.header_row = true;
+        t.cols[3] = (280., 291.);
+        let mut sparse = t.clone();
+        sparse.head[0][2].text = "Debit / Credit".into();
+        sparse.rows[2][3] = "58".into();
+        let before = sparse.rows.clone();
+        merge_split_amount_columns(&mut sparse, &mut None);
+        assert_eq!(sparse.rows, before);
+        let mut distant = t.clone();
+        distant.cols[3] = (280., 380.);
+        let before = distant.rows.clone();
+        merge_split_amount_columns(&mut distant, &mut None);
+        assert_eq!(distant.rows, before);
         let mut wide = t.clone();
         merge_split_amount_columns(&mut t, &mut None);
         assert_eq!(t.rows[2], ["Returns", "(45)", "(58)"]);
