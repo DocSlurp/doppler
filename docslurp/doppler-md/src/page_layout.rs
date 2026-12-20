@@ -1667,45 +1667,42 @@ fn value_cell(t: &str) -> bool {
 /// not line up, or anything else between the two leaves them apart.
 fn join_table_fragments(blocks: &mut Vec<Block>, body: f64) {
     let body = body.max(1.0);
-    let mut i = 0;
-    while i < blocks.len() {
-        let Block::Table(a) = &blocks[i] else {
-            i += 1;
-            continue;
-        };
-        let mut j = i + 1;
-        while j < blocks.len() && j - i <= 3 && fragment_label(&blocks[j], a, body) {
-            j += 1;
+    let mut input = std::mem::take(blocks).into_iter();
+    while let Some(mut block) = input.next() {
+        if let Block::Table(a) = &mut block {
+            // Validate the upper grid once. Each appended fragment has the same width.
+            if a.table.rows.iter().all(|r| r.len() == a.table.cols.len()) {
+                loop {
+                    let remaining = input.as_slice();
+                    let count = remaining.iter().take(3).take_while(|b| fragment_label(b, a, body)).count();
+                    let Some(Block::Table(b)) = remaining.get(count) else { break };
+                    if !fragments_fit(a, &remaining[..count], b, body) {
+                        break;
+                    }
+                    let between: Vec<Block> = input.by_ref().take(count).collect();
+                    let Some(Block::Table(b)) = input.next() else { unreachable!("checked above") };
+                    let n = a.table.cols.len();
+                    let labels: Vec<Vec<String>> = between.iter().map(|x| fragment_row(x, n)).collect();
+                    if a.script_rows.is_some() || b.script_rows.is_some() {
+                        let rows = a.script_rows.get_or_insert_with(|| a.table.rows.clone());
+                        rows.extend(labels.iter().cloned());
+                        rows.extend(b.script_rows.clone().unwrap_or_else(|| b.table.rows.clone()));
+                    }
+                    let table = Rc::make_mut(&mut a.table);
+                    table.rows.extend(labels);
+                    table.rows.extend(b.table.rows.iter().cloned());
+                    for k in 0..n {
+                        table.cols[k] =
+                            (table.cols[k].0.min(b.table.cols[k].0), table.cols[k].1.max(b.table.cols[k].1));
+                    }
+                    table.band_header = false;
+                    a.x0 = a.x0.min(b.x0);
+                    a.x1 = a.x1.max(b.x1);
+                    a.y1 = b.y1;
+                }
+            }
         }
-        let fits = matches!(blocks.get(j), Some(Block::Table(b)) if fragments_fit(a, &blocks[i + 1..j], b, body));
-        if !fits {
-            i += 1;
-            continue;
-        }
-        // the lower piece's rows move into the upper one, which is not copied again for each
-        // piece of a long chain
-        let mut rest = blocks.drain(i + 1..=j);
-        let between: Vec<Block> = rest.by_ref().take(j - i - 1).collect();
-        let Some(Block::Table(b)) = rest.next() else { unreachable!("the block checked above") };
-        drop(rest);
-        let Block::Table(a) = &mut blocks[i] else { unreachable!("the block checked above") };
-        let n = a.table.cols.len();
-        let labels: Vec<Vec<String>> = between.iter().map(|x| fragment_row(x, n)).collect();
-        if a.script_rows.is_some() || b.script_rows.is_some() {
-            let rows = a.script_rows.get_or_insert_with(|| a.table.rows.clone());
-            rows.extend(labels.iter().cloned());
-            rows.extend(b.script_rows.clone().unwrap_or_else(|| b.table.rows.clone()));
-        }
-        let table = Rc::make_mut(&mut a.table);
-        table.rows.extend(labels);
-        table.rows.extend(b.table.rows.iter().cloned());
-        for k in 0..n {
-            table.cols[k] = (table.cols[k].0.min(b.table.cols[k].0), table.cols[k].1.max(b.table.cols[k].1));
-        }
-        table.band_header = false;
-        a.x0 = a.x0.min(b.x0);
-        a.x1 = a.x1.max(b.x1);
-        a.y1 = b.y1;
+        blocks.push(block);
     }
 }
 
@@ -1717,6 +1714,7 @@ fn fragment_label(block: &Block, a: &PlacedTable, body: f64) -> bool {
     // running on past the first column is text of the page, not a label of that column. (A bold
     // line of the body's size, `EQUITY`, is what a statement's section label looks like.)
     *size == 0.0
+        && !crate::tables::caption_line(text)
         && *lines <= 2
         && !src.is_empty()
         && char_len(text) <= 120
@@ -1739,7 +1737,7 @@ fn fragments_fit(a: &PlacedTable, between: &[Block], b: &PlacedTable, body: f64)
         || !tb.prose.is_empty()
         || ta.rows.is_empty()
         || tb.rows.is_empty()
-        || ta.rows.iter().chain(&tb.rows).any(|r| r.len() != n)
+        || tb.rows.iter().any(|r| r.len() != n)
     {
         return false;
     }

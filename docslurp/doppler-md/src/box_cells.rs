@@ -468,8 +468,20 @@ fn grid_of(
     if table.rows.len() < 2 || table.rows[0].len() < 2 || numbered_list(&table.rows, p) {
         return Some(None);
     }
-    // (folded to single cells, the plain grid says it all and the header readers can still join it)
-    if format == TableFormat::Html && rects.iter().any(|q| q.0 != q.1 || q.2 != q.3) {
+    // Ignore a thin blank strip only beside a column of repeated amounts.
+    let data_column = |k: usize| table.rows.iter().filter(|r| crate::tables::numeric(&r[k])).take(2).count() == 2;
+    let missing_column = |c: &(f64, f64)| {
+        let k = table.cols.partition_point(|x| x.0 < c.0);
+        if table.cols.get(k) == Some(c) {
+            return false;
+        }
+        c.1 - c.0 > 1.5 * body || !((k > 0 && data_column(k - 1)) || (k < table.cols.len() && data_column(k)))
+    };
+    if format == TableFormat::Html
+        && (table.rows.len() != nr + usize::from(head_row.is_some())
+            || (table.cols.len() != nc && cols.iter().any(missing_column))
+            || rects.iter().any(|q| q.0 != q.1 || q.2 != q.3))
+    {
         table.spans = Some(spans_html(head_row.as_deref(), &rects, &cell_text, nr, budget)?);
     }
     for &i in &members {

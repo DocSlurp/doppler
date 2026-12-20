@@ -306,3 +306,19 @@ fn the_pass_charges_the_page_budget() {
     let (_, report) = to_markdown_report(&page(&b), &p);
     assert_eq!(report.degraded, vec![(0, Degraded::PageRules)]);
 }
+
+#[test]
+fn blank_data_columns_survive_but_thin_spacers_do_not() {
+    for (width, expected) in [(100., "<td>GPUs</td><td></td><td>45</td>"), (8., "<td>GPUs</td><td>45</td>")] {
+        let mut b = String::new();
+        for (y, label, amount) in [(100., "Jackets", "90"), (116., "GPUs", "45"), (132., "Total", "135")] {
+            b += &cell(50., 150., y, y + 16., &[(y + 3., label)]);
+            b += &cell(150., 150. + width, y, y + 16., &[]);
+            b += &cell(150. + width, 350., y, y + 16., &[(y + 3., amount)]);
+        }
+        let out = html(&b);
+        assert!(out.contains(expected), "{out}");
+        let text = html(&b.replace(">45<", ">East<").replace(">90<", ">West<").replace(">135<", ">All<"));
+        assert!(text.contains("<td>GPUs</td><td></td><td>East</td>"), "{text}");
+    }
+}

@@ -74,11 +74,10 @@ fn parse(row: &Row) -> Parsed {
     let mut i = words.len();
     while i > 0 {
         let mut j = i;
-        let mut tail = String::new();
         while j > 0 && closer(bare(&words[j - 1].text)) {
-            tail.insert_str(0, bare(&words[j - 1].text));
             j -= 1;
         }
+        let tail = &words[j..i];
         if j == 0 || !amount(bare(&words[j - 1].text)) {
             break;
         }
@@ -101,7 +100,9 @@ fn parse(row: &Row) -> Parsed {
             x0 = words[j - 1].x0;
             j -= 1;
         }
-        text.push_str(&tail);
+        for suffix in tail {
+            text.push_str(bare(&suffix.text));
+        }
         values.push(Value {
             text,
             x0,
@@ -261,6 +262,8 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
     let amounts = |k: usize| matches!(items[k].kind, Kind::Values(..)) && !items[k].years;
     let mut out = Vec::new();
     let mut k = 0;
+    // The initial page charge covers the first pass over each row.
+    let mut scanned_until = 0;
     while k < rows.len() {
         if !amounts(k) {
             k += 1;
@@ -277,6 +280,11 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
         let mut edge = right(k);
         let mut beside = false;
         while end < rows.len() && near(end - 1, end) && end - last <= 5 {
+            // A wide label can split a run early, making the next candidate revisit its tail.
+            if end < scanned_until && !budget.spend(1 + rows[end].cells.len() + parsed[end].values.len()) {
+                return None;
+            }
+            scanned_until = scanned_until.max(end + 1);
             if rows[end].cells.iter().any(|c| c.x0 > edge + size) {
                 beside = true;
             } else {

@@ -979,7 +979,7 @@ fn fold_sign_columns(grid: &mut Grid) {
             any = true;
             sign_cell(t)
         });
-        if !any || !only_signs || grid.iter().any(|r| !r[k].is_empty() && r[k + 1].is_empty()) {
+        if !any || !only_signs || grid.iter().any(|r| !r[k].is_empty() && !marked_value(&r[k + 1])) {
             continue;
         }
         for r in grid.iter_mut() {
@@ -1077,7 +1077,7 @@ pub(crate) fn infer_header_levels(t: &mut Table, display: &mut Option<Grid>) {
         let body = &rows[b..];
         let signs = body.iter().filter(|r| sign_cell(&r[k])).count();
         let fold = signs > 0
-            && body.iter().all(|r| r[k].is_empty() || (sign_cell(&r[k]) && !r[k + 1].is_empty()))
+            && body.iter().all(|r| r[k].is_empty() || (sign_cell(&r[k]) && marked_value(&r[k + 1])))
             && rows[..b].iter().all(|r| r[k].is_empty() || r[k + 1].is_empty());
         if fold {
             for grid in [Some(&mut rows), shown.as_mut()].into_iter().flatten() {
@@ -1309,7 +1309,10 @@ fn amount_cell(t: &str) -> bool {
 /// standing for none. A sign beside words (`$ | Canada`) is a cell of its own.
 fn marked_value(t: &str) -> bool {
     let t = strip(t);
-    matches!(t, "-" | "\u{2014}" | "\u{2013}")
+    // A dash standing for zero can share its cell with the next currency sign.
+    let mut parts = t.split_whitespace();
+    (matches!(parts.next(), Some("-" | "—" | "–"))
+        && parts.all(|part| sign_cell(part) || matches!(part, "-" | "—" | "–")))
         || (t.bytes().any(|b| b.is_ascii_digit()) && !t.chars().any(char::is_alphabetic))
 }
 
@@ -1546,6 +1549,7 @@ pub(crate) fn fold_label_wraps(t: &mut Table, titled: bool, display: &mut Option
         let label: Vec<&str> = above.iter().map(|c| strip(c)).filter(|c| !c.is_empty()).collect();
         let text = label.join(" ");
         let wraps = !strip(&above[0]).is_empty()
+            && label.len() < n
             && (i > first + 1 || above[1..].iter().all(|c| strip(c).is_empty()))
             && lower(&row[0])
             && !lower(&above[0])
@@ -1747,6 +1751,10 @@ fn spanned_header_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Option<
         }
     }
     let width = cols[n - 1].1 - cols[0].0;
+    // Each header fragment is compared with its siblings, even if several share a column.
+    if rows[..limit].iter().any(|r| r.cells.len() > 128) {
+        return None;
+    }
     // (row, first column, columns, text)
     let mut spanners: Vec<(usize, usize, usize, String)> = Vec::new();
     let home: Vec<Vec<usize>> =
@@ -2053,7 +2061,7 @@ pub(crate) fn not_table_content(grid: &Grid) -> bool {
 }
 
 /// A caption line: "Table 3", "TABLE II", "Tab. 2" or "Figure 1" (with a number) opening it.
-fn caption_line(t: &str) -> bool {
+pub(crate) fn caption_line(t: &str) -> bool {
     let mut it = strip(t).split_whitespace();
     let (Some(a), Some(b)) = (it.next(), it.next()) else { return false };
     let word = matches!(a.trim_end_matches('.'), "Table" | "TABLE" | "Tab" | "Figure" | "FIGURE" | "Fig");
@@ -5543,6 +5551,7 @@ fn header_lattice_body(
         last = y;
     }
     rules.retain(|r| r.1 >= 0.5 * width);
+    let truncated = rules.len() > 62;
     rules.truncate(62);
     // each band holds text, all of it inside the table; the body ends at the first empty band
     if !budget.scan(members.len()) {
@@ -5576,6 +5585,9 @@ fn header_lattice_body(
     // a divider that stops short of the width where others cross it whole has a cell running on
     // under it: the body is proven only down to the last whole divider
     let whole = |r: &(f64, f64)| r.1 >= 0.98 * width;
+    if (truncated || kept < rules.len()) && !rules[..kept].iter().any(whole) {
+        return Some(None);
+    }
     if kept > 0 && !whole(&rules[kept - 1]) && rules[..kept].iter().any(whole) {
         kept = rules[..kept].iter().rposition(whole).map_or(0, |i| i + 1);
         body_ids.truncate(ends[kept - 1]);
@@ -6013,6 +6025,21 @@ mod leader_fallback_tests {
 #[cfg(test)]
 mod even_header_tests {
     use super::*;
+
+    #[test]
+    fn labels_beside_signs_and_repeated_headers_keep_their_cells() {
+        assert!(marked_value("— $ —"));
+        assert!(!marked_value("— Canada"));
+        let mut labels = table(&[&["$", "Canada"], &["€", "France"]]).rows;
+        let before = labels.clone();
+        fold_sign_columns(&mut labels);
+        assert_eq!(labels, before);
+        let rows: &[&[&str]] =
+            &[&["Item", "Count", "Cost"], &["GPUs", "5", "90"], &["Item", "Count", "Cost"], &["jackets", "4", "30"]];
+        let mut t = table(rows);
+        fold_label_wraps(&mut t, false, &mut None);
+        assert_eq!(t.rows, table(rows).rows);
+    }
 
     fn table(rows: &[&[&str]]) -> Table {
         let rows: Grid = rows.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect();
