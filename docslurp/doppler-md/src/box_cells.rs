@@ -404,7 +404,7 @@ fn grid_of(
         grid[ra][ca] = t.clone();
         cell_text.push(t);
     }
-    // currency signs and closing marks boxed apart from their amounts, and empty spacer columns
+    // currency signs and closing marks boxed apart from their amounts, leaving empty drawn columns intact
     let (mut rects, mut nc2, mut xs2) = (rects, nc, xs.clone());
     if p.sign_tracks && head.is_none() {
         for edge in crate::tables::fold_mark_tracks(&mut rects, &mut cell_text, None, &mut nc2, nr, budget)? {

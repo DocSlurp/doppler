@@ -261,7 +261,7 @@ params! {
     /// when the labels above divide the columns below evenly (`Year Ended` over `2025 | 2024`)
     even_header_spans: flag = true,
     /// a drawn cell holding only a currency sign, `%` or `)` joins the amount cell beside it,
-    /// and a drawn column of empty cells joins the column beside it
+    /// while an entirely empty drawn column stays separate
     sign_tracks: flag = true,
     /// read statements of amounts (a label column beside columns of amounts set flush right,
     /// labels wrapping and standing alone, headers spanning columns) from the amounts' edges

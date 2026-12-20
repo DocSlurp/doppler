@@ -1186,8 +1186,8 @@ pub(crate) type CellRect = (usize, usize, usize, usize);
 
 /// Fold the mark columns of a drawn grid. A currency sign, or the `%` or `)` closing an amount,
 /// drawn in a cell of its own beside the amount (rows without the mark draw one cell over both):
-/// the two columns are one, and so is a column whose own cells are all empty with the column
-/// beside it. Cells, texts (and `display`, their decorated copies) and the column count are
+/// the two columns are one. A drawn column with no marks retains its own geometry,
+/// even beside numeric cells. Cells, texts (and `display`, their decorated copies) and the column count are
 /// updated; returns the column edges removed, each an index among the edges left at that step
 /// (edge `c` opens column `c`). `None` when the budget runs out.
 pub(crate) fn fold_mark_tracks(
@@ -1199,8 +1199,6 @@ pub(crate) fn fold_mark_tracks(
     budget: &mut Budget,
 ) -> Option<Vec<usize>> {
     let mut removed = Vec::new();
-    // (a grid without amounts keeps its columns, empty ones too)
-    let amounts = texts.iter().any(|t| amount_cell(t));
     while *nc > 2 {
         let n = *nc;
         if !budget.spend(rects.len().saturating_mul(2 * n) + n * nr) {
@@ -1247,8 +1245,7 @@ pub(crate) fn fold_mark_tracks(
                         break;
                     }
                 }
-                // (an empty column folds into the one after it, the last into the one before)
-                if ok && !pairs.is_empty() && (marks > 0 || (amounts && (after || c + 1 == n))) {
+                if ok && marks > 0 {
                     fold = Some((c, after, pairs));
                     break 'tracks;
                 }
