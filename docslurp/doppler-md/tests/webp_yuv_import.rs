@@ -38,14 +38,7 @@ fn digest(bytes: &[u8]) -> String {
 
 fn cases() -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let shapes: [(u32, u32, u32, bool); 6] = [
-        (1, 1, 0, false),
-        (33, 17, 9, false),
-        (255, 129, 30, true),
-        (320, 200, 0, true),
-        (301, 297, 60, false),
-        (640, 480, 12, true),
-    ];
+    let shapes: [(u32, u32, u32, bool); 6] = [(1, 1, 0, false), (33, 17, 9, false), (255, 129, 30, true), (320, 200, 0, true), (301, 297, 60, false), (640, 480, 12, true)];
     for (w, h, noise, grey) in shapes {
         let rgb = picture(w, h, noise, grey);
         let modes: [(&str, Raster, Effort); 5] = [

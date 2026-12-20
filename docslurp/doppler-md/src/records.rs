@@ -27,8 +27,8 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::model::{
-    self, Annot, Attrs, CopyClass, ImageAttrs, MAX_PAGE_IMAGES, Page, PageOpen, ParseReport, ParseState, ScanInfo,
-    ScanKind, WordAttrs,
+    self, Annot, Attrs, CopyClass, ImageAttrs, MAX_PAGE_IMAGES, Page, PageOpen, ParseReport, ParseState, ScanInfo, ScanKind,
+    WordAttrs,
 };
 use crate::pyc::py_float;
 

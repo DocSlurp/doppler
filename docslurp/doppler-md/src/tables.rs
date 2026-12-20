@@ -1017,7 +1017,7 @@ pub(crate) fn infer_header_levels(t: &mut Table) {
         _ => return,
     }
     let n = rows[0].len();
-    if n < 3 || rows.len() < 4 || rows.iter().any(|r| r.len() != n) || t.cols.len() != n {
+    if !(3..=64).contains(&n) || rows.len() < 4 || rows.iter().any(|r| r.len() != n) || t.cols.len() != n {
         return;
     }
     let value = |c: &String| numeric(c) && !year_label(c);
@@ -1258,7 +1258,8 @@ fn year_label(t: &str) -> bool {
 fn spanned_header_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Option<Table> {
     const MAX_HEADER: usize = 5;
     let n = cols.len();
-    if n < 3 || rows.len() < 4 {
+    // each label is weighed against each column and each other label of its row
+    if !(3..=64).contains(&n) || rows.len() < 4 {
         {
             return None;
         }
@@ -5038,6 +5039,10 @@ fn header_lattice_body(
     rules.retain(|r| r.1 >= 0.5 * width);
     rules.truncate(62);
     // each band holds text, all of it inside the table; the body ends at the first empty band
+    if !budget.scan(members.len()) {
+        return None;
+    }
+    let have: std::collections::HashSet<usize> = members.iter().copied().collect();
     let mut body_ids: Vec<usize> = Vec::new();
     let mut bottom = y1;
     let mut kept = 0;
@@ -5056,7 +5061,7 @@ fn header_lattice_body(
             break;
         }
         // the candidate may already hold lines under its last rule
-        body_ids.extend(ids.into_iter().filter(|i| !members.contains(i)));
+        body_ids.extend(ids.into_iter().filter(|i| !have.contains(i)));
         bottom = y;
         kept += 1;
     }
