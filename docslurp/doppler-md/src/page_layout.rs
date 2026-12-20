@@ -21,6 +21,8 @@ use crate::tables::{Table, find_tables_within, grid_html, grid_markdown_with, ru
 #[derive(Clone, Debug)]
 pub(crate) struct PlacedTable {
     pub table: Rc<Table>,
+    /// Optional display grid, never used to decide which tables join.
+    pub script_rows: Option<crate::tables::Grid>,
     pub x0: f64,
     pub x1: f64,
     pub y0: f64,
@@ -186,6 +188,7 @@ impl PageLayout {
                         y1,
                         header: None,
                         ruled: true,
+                        script_rows: None,
                         quality: None,
                     });
                     ruled.push(table.clone());
@@ -893,7 +896,17 @@ fn assign_region(
             if repeats_panel_labels(&grid, y0, ruled, budget)? {
                 continue;
             }
-            let table = PlacedTable { table: Rc::new(grid), x0, x1, y0, y1, header: None, ruled: false, quality: None };
+            let table = PlacedTable {
+                table: Rc::new(grid),
+                x0,
+                x1,
+                y0,
+                y1,
+                header: None,
+                ruled: false,
+                script_rows: None,
+                quality: None,
+            };
             // Gutter tables sort at x=0 on a tied top edge, while title tests use their
             // actual extent. These placements no longer participate in region splitting.
             let placement = Elem { line: None, table: Some(Placed::Table(Rc::new(table))), x0: 0.0, x1, y0, y1: y0 };
@@ -1015,6 +1028,9 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool,
             let one = match block {
                 Block::Rendered(parts) => return parts.to_vec(),
                 Block::Table(mut t) => {
+                    if let Some(rows) = t.script_rows.take() {
+                        Rc::make_mut(&mut t.table).rows = rows;
+                    }
                     if tables == TableFormat::Html && t.header.is_none() && t.table.even_spans {
                         crate::tables::infer_header_levels(Rc::make_mut(&mut t.table));
                     }
@@ -1638,6 +1654,7 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
             y1: b.y1,
             header: None,
             ruled: false,
+            script_rows: None,
             quality: None,
         });
     }
@@ -1650,6 +1667,7 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
             y1: b.y1,
             header: None,
             ruled: false,
+            script_rows: None,
             quality: None,
         });
     }
@@ -1750,6 +1768,7 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
         y1: b.y1,
         header: None,
         ruled: b.ruled,
+        script_rows: None,
         quality: None,
     })
 }
@@ -1768,6 +1787,7 @@ mod grouped_label_tests {
             y1: 20.,
             header: None,
             ruled: false,
+            script_rows: None,
             quality: None,
         };
         let body = placed(Table {
@@ -1831,6 +1851,7 @@ mod grouped_label_tests {
                 y1: 20.,
                 header: None,
                 ruled: false,
+                script_rows: None,
                 quality: None,
             })
         };

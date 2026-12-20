@@ -42,8 +42,11 @@ fn continuation(text: &str) -> bool {
         || (text.starts_with("table ") && (text.ends_with("(continued)") || text.ends_with("(cont.)")))
 }
 
+pub(crate) fn continuation_label(text: &str) -> bool {
+    text.len() <= 100 && continuation(text)
+}
 fn continuation_block(block: &Block) -> bool {
-    matches!(block, Block::Text { text, lines: 1, .. } if text.len() <= 100 && continuation(text))
+    matches!(block, Block::Text { text, lines: 1, .. } if continuation_label(text))
 }
 
 fn continuation_header(table: &PlacedTable) -> bool {
@@ -216,6 +219,22 @@ fn compatible(a: &PlacedTable, b: &PlacedTable, edge_cue: bool, budget: &mut Bud
     Some(JoinPlan { skip_rows: skip, columns, widen_anchor })
 }
 
+impl JoinPlan {
+    fn append(&self, left: &mut crate::tables::Grid, right: crate::tables::Grid, a: usize, b: usize) {
+        let rows = right.into_iter().skip(self.skip_rows);
+        if self.widen_anchor {
+            for row in left.iter_mut() {
+                *row = pad(std::mem::take(row), &self.columns, b);
+            }
+            left.extend(rows);
+        } else if a != b {
+            left.extend(rows.map(|row| pad(row, &self.columns, a)));
+        } else {
+            left.extend(rows);
+        }
+    }
+}
+
 impl TableJoiner {
     pub fn new(max_pages: usize) -> Self {
         Self { pages: Vec::new(), tail: 0, max_pages, reports: Vec::new(), dropped: 0 }
@@ -240,24 +259,21 @@ impl TableJoiner {
             let same_table_at_end = tail == Some(head);
             let Block::Table(table) = page.layout.blocks.remove(head) else { unreachable!() };
             let Block::Table(anchor) = &mut self.pages[0].layout.blocks[self.tail] else { unreachable!() };
+            let display = table.script_rows;
             let table = Rc::unwrap_or_clone(table.table);
             let anchor_grid = Rc::make_mut(&mut anchor.table);
-            let rows = table.rows.into_iter().skip(plan.skip_rows);
+            // Apply the same plan to display cells only after deciding on plain cells.
+            if anchor.script_rows.is_some() || display.is_some() {
+                let left = anchor.script_rows.get_or_insert_with(|| anchor_grid.rows.clone());
+                let right = display.unwrap_or_else(|| table.rows.clone());
+                plan.append(left, right, anchor_grid.cols.len(), table.cols.len());
+            }
+            plan.append(&mut anchor_grid.rows, table.rows, anchor_grid.cols.len(), table.cols.len());
             if plan.widen_anchor {
                 let width = table.cols.len();
-                for row in &mut anchor_grid.rows {
-                    *row = pad(std::mem::take(row), &plan.columns, width);
-                }
                 anchor.header = anchor.header.take().map(|h| pad(h, &plan.columns, width));
                 anchor_grid.cols = table.cols;
-                anchor_grid.rows.extend(rows);
-            } else if anchor_grid.cols.len() != table.cols.len() {
-                let width = anchor_grid.cols.len();
-                anchor_grid.rows.extend(rows.map(|r| pad(r, &plan.columns, width)));
-            } else {
-                anchor_grid.rows.extend(rows);
             }
-
             let previous = self.pages.last_mut().unwrap();
             if previous.layout.blocks.last().is_some_and(continuation_block) {
                 previous.layout.blocks.pop();
