@@ -1302,6 +1302,14 @@ fn spanned_header_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Option<
                     && !r.cells.iter().enumerate().any(|(cj, o)| cj != ci && (x - mid(o)).abs() < d)
             };
             let k0 = home[i][ci];
+            // a line of a column's own label: inside the column and set as its text is
+            let (ca, cb) = cols[k0];
+            if c.x0 >= ca - 1.0
+                && c.x1 <= cb + 1.0
+                && ((c.x0 - ca).abs() <= 2.0 || (c.x1 - cb).abs() <= 2.0 || (m - centre(k0, k0)).abs() <= 2.0)
+            {
+                continue;
+            }
             let Some(anchor) =
                 [Some(k0), k0.checked_sub(1), (k0 + 1 < n).then_some(k0 + 1)].into_iter().flatten().find(|&k| mine(k))
             else {
@@ -4574,7 +4582,9 @@ pub fn ruled_tables(
                 g.head = keep_head(head, &keep);
                 g
             } else {
-                let mut g = build_grid(&rows, &cols, p);
+                // the ruled header readers below read this grid's top rows themselves
+                let (full, stacked) = build_grid_full(&rows, &cols, p);
+                let mut g = keep_filled(full, &cols, stacked);
                 // horizontal rules only: the gutter table's header repairs apply too
                 if !crossing_v {
                     let size = median(rows.iter().filter(|r| r.multi).map(|r| r.size).collect());
@@ -4727,11 +4737,13 @@ fn ruled_cells(
     }
     let mut h = Vec::new();
     let mut v = Vec::new();
+    let mut shaded = false;
     for q in page.rules.iter().chain(extra) {
         charge!(1);
         if q.boxed {
             // A fill is not an edge. The caller's bands are checked against the stroked lattice
             // below, so a row that only shading separates still declines.
+            shaded = true;
             continue;
         }
         // cp_slice counts the full string for each of the three channels.
@@ -4937,6 +4949,21 @@ fn ruled_cells(
     }
     for text in &texts {
         charge!(text.len());
+    }
+    if shaded {
+        // Beside fills (a chart's bars, a legend), an outer row or column without text is a
+        // division of the drawing: the grid reading keeps such a page as it was.
+        charge!(rects.len().saturating_mul(4));
+        let filled = |hit: &dyn Fn(&(usize, usize, usize, usize)) -> bool| {
+            rects.iter().zip(&texts).any(|(q, t)| hit(q) && !t.is_empty())
+        };
+        if !filled(&|q| q.0 == 0)
+            || !filled(&|q| q.1 == nr - 1)
+            || !filled(&|q| q.2 == 0)
+            || !filled(&|q| q.3 == nc - 1)
+        {
+            return Ok(None);
+        }
     }
     let rtl = rows_rtl(std::iter::once(texts.as_slice()));
     let head_rows = if rects.iter().any(|q| q.0 < head_rows && q.1 >= head_rows) { 0 } else { head_rows.min(nr - 1) };
@@ -5170,7 +5197,7 @@ mod span_tests {
             let mut p = Params::default();
             p.scripts = scripts;
             let mut budget = Budget::new(100_000.);
-            let html = ruled_html(&page, &[0, 1, 2], (0., 0., 300., 300.), &p, &mut budget).unwrap().unwrap();
+            let html = ruled_html(&page, &[0, 1, 2], (0., 0., 300., 300.), &[], &p, &mut budget).unwrap().unwrap();
             (html, budget.used)
         };
         let (on, work) = render(true);
@@ -5205,10 +5232,73 @@ mod span_tests {
         assert!(budget.used < 10_000);
         let mut tiny = Budget::new(1.);
         assert!(ruled_html(&page, &[], (0., 0., 300., 300.), &[], &Params::default(), &mut tiny).is_err());
-        page.rules[0].boxed = true;
+        // a fill is not an edge: it is skipped and the work goes on
+        page.rules.push(Rule { x0: 0., y0: 0., x1: 300., y1: 100., color: "#dddddd".into(), boxed: true });
         let mut tiny = Budget::new(1.);
-        assert_eq!(ruled_html(&page, &[], (0., 0., 300., 300.), &[], &Params::default(), &mut tiny), Ok(None));
-        assert_eq!(tiny.used, 1);
+        assert!(ruled_html(&page, &[], (0., 0., 300., 300.), &[], &Params::default(), &mut tiny).is_err());
+        // beside a fill, outer rows and columns without text are a drawing's divisions
+        let mut ample = Budget::new(100_000.);
+        assert_eq!(ruled_html(&page, &[], (0., 0., 300., 300.), &[], &Params::default(), &mut ample), Ok(None));
+    }
+
+    #[test]
+    fn shaded_cells_keep_their_spans() {
+        let mut page = fixture();
+        page.rules.push(Rule { x0: 0., y0: 0., x1: 300., y1: 100., color: "#dddddd".into(), boxed: true });
+        for (x, y, text) in [(20., 20., "Bulk GPUs"), (220., 20., "Count"), (20., 220., "Jackets"), (220., 220., "12")]
+        {
+            let word = Word {
+                x0: x,
+                y0: y,
+                x1: x + 60.,
+                y1: y + 10.,
+                text: text.into(),
+                bold: false,
+                italic: false,
+                math_font: false,
+                size: 10.,
+                base: y + 8.,
+                space: true,
+                color: "#000000".into(),
+                rot: 0,
+                invisible: false,
+                shown: None,
+                glyphs: Default::default(),
+                link: None,
+            };
+            page.lines.push(Rc::new(Line::new(vec![word], 0, 0)));
+        }
+        let html =
+            ruled_html(&page, &[0, 1, 2, 3], (0., 0., 300., 300.), &[], &Params::default(), &mut Budget::new(100_000.))
+                .unwrap()
+                .unwrap();
+        assert!(html.contains("<td rowspan=\"2\" colspan=\"2\">Bulk GPUs</td>"), "{html}");
+    }
+
+    #[test]
+    fn a_row_only_shading_separates_declines() {
+        let page = fixture();
+        let p = Params::default();
+        let mut budget = Budget::new(100_000.);
+        // every band the caller found is a stroked division of the fixture
+        assert!(
+            ruled_html(&page, &[], (0., 0., 300., 300.), &[0., 100., 200., 300.], &p, &mut budget).unwrap().is_some()
+        );
+        // 150 is an edge of shading alone: merging across it would erase a row
+        assert_eq!(ruled_html(&page, &[], (0., 0., 300., 300.), &[0., 150., 300.], &p, &mut budget), Ok(None));
+    }
+
+    #[test]
+    fn head_rows_are_written_in_thead() {
+        let page = fixture();
+        let mut budget = Budget::new(100_000.);
+        let (html, anchors, xs) =
+            ruled_cells(&page, &[], (0., 0., 300., 300.), &[], &[], 2, &Params::default(), &mut budget)
+                .unwrap()
+                .unwrap();
+        // the merged cell covers both header rows; a header row cut by a span would not be a thead
+        assert!(html.contains("<thead>") && html.contains("<th rowspan=\"2\" colspan=\"2\">"), "{html}");
+        assert_eq!((anchors.len(), anchors[0].len(), xs.len()), (3, 3, 4));
     }
     #[test]
     fn oversized_color_exhausts_budget_before_luminance_scan() {
@@ -5428,6 +5518,89 @@ mod leader_fallback_tests {
         assert!(fused_amounts(&vec![row(&["Revenue", "490,998 458,610", "(77,587)"])]));
         assert!(!fused_amounts(&vec![row(&["57,000 58,000", "31", "68"])]));
         assert!(!fused_amounts(&vec![row(&["Revenue", "2005 (2)", "7"])]));
+    }
+}
+
+#[cfg(test)]
+mod even_header_tests {
+    use super::*;
+
+    fn table(rows: &[&[&str]]) -> Table {
+        let rows: Grid = rows.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect();
+        let cols = (0..rows[0].len()).map(|k| (100. * k as f64, 100. * k as f64 + 80.)).collect();
+        Table { rows, cols, ..Table::default() }
+    }
+
+    #[test]
+    fn labels_that_divide_the_columns_evenly_span_their_shares() {
+        let mut t = table(&[
+            &["", "", "Bulk GPUs", "", "Leather jackets"],
+            &["", "Count", "Cost", "Count", "Cost"],
+            &["Q1", "4,000", "$91.2", "12", "$0.4"],
+            &["Q2", "6,500", "$148.0", "40", "$1.3"],
+        ]);
+        infer_header_levels(&mut t);
+        assert_eq!(t.head.len(), 2);
+        assert_eq!(t.head[0][1], HeadCell { text: "Bulk GPUs".into(), col: 1, colspan: 2, rowspan: 1 });
+        assert_eq!(t.head[0][2], HeadCell { text: "Leather jackets".into(), col: 3, colspan: 2, rowspan: 1 });
+        assert_eq!(t.rows[0][1], "Bulk GPUs / Count");
+        assert_eq!(t.rows.len(), 3);
+    }
+
+    #[test]
+    fn a_lone_label_and_a_cut_unit_note_span_the_value_columns() {
+        let mut t = table(&[
+            &["", "", "Year Ended December 31", ""],
+            &["", "2026", "2025", "2024"],
+            &["", "(In", "thousands)", ""],
+            &["Export licences", "$1,200", "$", "$640"],
+            &["Shipping manifests", "310", "", "198"],
+        ]);
+        t.rows[3][2] = "$".into();
+        infer_header_levels(&mut t);
+        assert_eq!(t.head[0][1].colspan, 3);
+        assert_eq!(t.head[2][1], HeadCell { text: "(In thousands)".into(), col: 1, colspan: 3, rowspan: 1 });
+    }
+
+    #[test]
+    fn a_sign_column_folds_into_the_amounts_after_it() {
+        let mut t = table(&[
+            &["", "", "Fiscal year", "", ""],
+            &["", "", "2026", "", "2025"],
+            &["Handbook fines", "$", "88", "$", "71"],
+            &["Jacket allowance", "", "9", "", "6"],
+        ]);
+        infer_header_levels(&mut t);
+        assert_eq!(t.rows[1], ["Handbook fines", "$88", "$71"]);
+        assert_eq!(t.head[0][1].colspan, 2);
+    }
+
+    #[test]
+    fn undecidable_headers_are_left_alone() {
+        // a lone label over columns that also name the first column may cover only some of them
+        let rows: &[&[&str]] = &[
+            &["", "", "Units held at customs", "", ""],
+            &["Region", "Cleared", "Week 1", "Week 2", "Total"],
+            &["MVIDIA Cloud", "5.5", "7.5", "9.5", "22.5"],
+            &["MVIDIA Retail", "1.5", "2.5", "3.5", "7.5"],
+        ];
+        let mut t = table(rows);
+        infer_header_levels(&mut t);
+        assert!(t.head.is_empty() && t.rows.len() == 4);
+        // three labels cannot divide four columns
+        let mut t = table(&[
+            &["", "A", "B", "C", ""],
+            &["", "w", "x", "y", "z"],
+            &["r1", "1.5", "2.5", "3.5", "4.5"],
+            &["r2", "5.5", "6.5", "7.5", "8.5"],
+        ]);
+        infer_header_levels(&mut t);
+        assert!(t.head.is_empty());
+        // more than 64 columns is not looked at
+        let wide: Vec<&str> = std::iter::repeat_n("", 70).collect();
+        let mut t = table(&[&wide, &wide, &wide, &wide]);
+        infer_header_levels(&mut t);
+        assert!(t.head.is_empty());
     }
 }
 
