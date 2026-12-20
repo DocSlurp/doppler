@@ -225,7 +225,7 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
     }
     let near = |a: usize, b: usize| {
         let gap = rows[b].base - rows[a].last;
-        gap > 0.0 && gap <= 2.6 * pmax(pmax(rows[a].size, rows[b].size), 1.0)
+        gap > 0.0 && gap <= 3.6 * pmax(pmax(rows[a].size, rows[b].size), 1.0)
     };
     let extent = |k: usize| {
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -271,6 +271,7 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
             end += 1;
         }
         if beside {
+            if std::env::var_os("DMD_TRACE").is_some() { eprintln!("TRACE region rows {start}..{end} BESIDE"); }
             k = end;
             continue;
         }
@@ -321,6 +322,7 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
         let spaced = lines.iter().any(|&i| {
             parsed[i].values.windows(2).any(|w| w[1].col != usize::MAX && w[0].col != usize::MAX && w[1].num - w[0].x1 < 0.6 * size && w[1].num == w[1].x0)
         });
+        if std::env::var_os("DMD_TRACE").is_some() { eprintln!("TRACE region rows {start}..{stop} (last {last}, end {end}) lines={} used={} full={full} worded={worded} split={split} statement={statement} spaced={spaced}", lines.len(), used.len()); }
         if used.len() < 2
             || lines.len() < 2
             || full < 2
@@ -423,7 +425,9 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
                     } else {
                         loop {
                             let off = (content[f].0 + content[l].1) / 2.0 - centre;
-                            if f == l || off.abs() <= pmax(0.9 * size, 0.08 * (content[l].1 - content[f].0)) {
+                            // (alone on its line, a label over all the columns need not be centred on their text)
+                            let slack = if over.len() == 1 && l - f + 1 == n { 0.15 } else { 0.08 };
+                            if f == l || off.abs() <= pmax(0.9 * size, slack * (content[l].1 - content[f].0)) {
                                 break;
                             }
                             if off > 0.0 {
@@ -475,7 +479,16 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
             rows[top].cells.iter().map(|c| c.y0).fold(f64::INFINITY, pmin),
             rows[stop - 1].cells.iter().map(|c| c.y1).fold(f64::NEG_INFINITY, pmax),
         );
-        if page.rules.iter().any(|q| q.x1 - q.x0 <= 1.5 && q.y1 - q.y0 > 0.8 * size && q.x0 > x0 && q.x1 < x1 && q.y1 > y0 && q.y0 < y1)
+        if std::env::var_os("DMD_TRACE").is_some() { eprintln!("TRACE vrules head={} {:?}", head.len(), page.rules.iter().filter(|q| q.x1 - q.x0 <= 1.5 && q.y1 - q.y0 > 0.8 * size && q.x0 > x0 && q.x1 < x1 && q.y1 > y0 && q.y0 < y1).take(6).map(|q| (q.x0 as i64, q.y0 as i64, q.x1 as i64, q.y1 as i64, q.boxed, q.color.clone())).collect::<Vec<_>>()); }
+        if page.rules.iter().any(|q| {
+            q.x1 - q.x0 <= 1.5
+                && q.y1 - q.y0 > 0.8 * size
+                && q.x0 > x0
+                && q.x1 < x1
+                && q.y1 > y0
+                && q.y0 < y1
+                && crate::tables::luminance(&q.color) <= 0.8
+        })
         {
             continue;
         }
