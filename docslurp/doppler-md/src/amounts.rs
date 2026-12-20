@@ -11,8 +11,13 @@ use crate::params::Params;
 use crate::pyc::{fcmp, median, pmax, pmin, strip};
 use crate::tables::{HeadCell, Row, RuledTable, Table, compound_header, line_text, rows_with_leaders};
 
+/// A word without the zero-width characters some producers set around a sign or an amount.
+fn bare(t: &str) -> &str {
+    t.trim_matches(['\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}'])
+}
+
 fn sign(t: &str) -> bool {
-    matches!(t, "$" | "\u{20ac}" | "\u{a3}" | "\u{a5}" | "US$" | "C$" | "A$")
+    matches!(bare(t), "$" | "\u{20ac}" | "\u{a3}" | "\u{a5}" | "US$" | "C$" | "A$")
 }
 
 fn dash(t: &str) -> bool {
@@ -70,28 +75,29 @@ fn parse(row: &Row) -> Parsed {
     while i > 0 {
         let mut j = i;
         let mut tail = String::new();
-        while j > 0 && closer(&words[j - 1].text) {
-            tail.insert_str(0, &words[j - 1].text);
+        while j > 0 && closer(bare(&words[j - 1].text)) {
+            tail.insert_str(0, bare(&words[j - 1].text));
             j -= 1;
         }
-        if j == 0 || !amount(&words[j - 1].text) {
+        if j == 0 || !amount(bare(&words[j - 1].text)) {
             break;
         }
         let w = &words[j - 1];
+        let shown = bare(&w.text);
         j -= 1;
         let size = pmax(w.size, 1.0);
-        let hang = if w.text.ends_with('%') {
+        let hang = if shown.ends_with('%') {
             0.95 * size
-        } else if w.text.ends_with(')') {
+        } else if shown.ends_with(')') {
             0.45 * size
         } else {
             0.0
         };
-        let core = w.text.trim_end_matches(['%', ')']);
-        let mut text = w.text.to_string();
+        let core = shown.trim_end_matches(['%', ')']);
+        let mut text = shown.to_string();
         let mut x0 = w.x0;
         if j > 0 && sign(&words[j - 1].text) {
-            text.insert_str(0, &words[j - 1].text);
+            text.insert_str(0, bare(&words[j - 1].text));
             x0 = words[j - 1].x0;
             j -= 1;
         }
@@ -103,7 +109,7 @@ fn parse(row: &Row) -> Parsed {
             x1: w.x1,
             hang,
             dash: dash(core),
-            year: year(&w.text),
+            year: year(shown),
             start: j,
             col: usize::MAX,
         });
@@ -186,7 +192,7 @@ const MAX_COLUMNS: usize = 40;
 /// The tables of amounts among the lines `ids`: (member lines, table, bounding box) each.
 pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut Budget) -> Option<Vec<RuledTable>> {
     let words: usize = ids.iter().map(|&i| 1 + page.lines[i].words.len()).sum();
-    if !budget.spend(6 * words + page.rules.len()) {
+    if !budget.spend(2 * words) {
         return None;
     }
     let rows = rows_with_leaders(&page.lines, ids, p);
@@ -492,6 +498,11 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
                                 f += 1;
                             }
                         }
+                    }
+                    // alone on its line and wider than a column stands apart from the next, it is
+                    // over them all, wherever the page centred it
+                    if over.len() == 1 && stub.is_empty() && n >= 2 && l - f + 1 < n && cx1 - cx0 > 1.3 * width {
+                        (f, l) = (0, n - 1);
                     }
                     level.push(HeadCell { text: text.clone(), col: f + 1, colspan: l - f + 1, rowspan: 1 });
                 }

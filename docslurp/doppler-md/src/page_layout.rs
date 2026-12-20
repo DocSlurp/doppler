@@ -1062,6 +1062,7 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool,
                     });
                     if tables == TableFormat::Html && t.table.even_spans {
                         let table = Rc::make_mut(&mut t.table);
+                        crate::tables::tighten_amounts(table, &mut t.header, &mut display);
                         crate::tables::tidy_amount_columns(table, &mut t.header, &mut display);
                         crate::tables::fold_label_wraps(table, t.header.is_some(), &mut display);
                         if t.header.is_none() {

@@ -952,9 +952,12 @@ pub fn head_html(head: &[Vec<HeadCell>], rows: &Grid) -> String {
 /// (member line ids, table, bbox x0 y0 x1 y1)
 pub type RuledTable = (Vec<usize>, Table, (f64, f64, f64, f64));
 
+/// Characters without width or ink that some producers set around a sign or an amount.
+const ZERO_WIDTH: [char; 5] = ['\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}'];
+
 /// A currency sign standing alone in its cell, before an amount in the next column.
 fn sign_cell(t: &str) -> bool {
-    matches!(strip(t), "$" | "\u{20ac}" | "\u{a3}" | "\u{a5}" | "US$" | "C$" | "A$")
+    matches!(strip(t).trim_matches(ZERO_WIDTH), "$" | "\u{20ac}" | "\u{a3}" | "\u{a5}" | "US$" | "C$" | "A$")
 }
 
 /// A column of nothing but currency signs (`$` set flush left in its cell, a gutter before the
@@ -1196,6 +1199,8 @@ pub(crate) fn fold_mark_tracks(
     budget: &mut Budget,
 ) -> Option<Vec<usize>> {
     let mut removed = Vec::new();
+    // (a grid without amounts keeps its columns, empty ones too)
+    let amounts = texts.iter().any(|t| amount_cell(t));
     while *nc > 2 {
         let n = *nc;
         if !budget.spend(rects.len().saturating_mul(2 * n) + n * nr) {
@@ -1243,7 +1248,7 @@ pub(crate) fn fold_mark_tracks(
                     }
                 }
                 // (an empty column folds into the one after it, the last into the one before)
-                if ok && !pairs.is_empty() && (marks > 0 || after || c + 1 == n) {
+                if ok && !pairs.is_empty() && (marks > 0 || (amounts && (after || c + 1 == n))) {
                     fold = Some((c, after, pairs));
                     break 'tracks;
                 }
@@ -1314,6 +1319,70 @@ fn marked_value(t: &str) -> bool {
 /// A mark closing an amount from a cell of its own: `%`, or the `)` of a negative.
 fn closing_cell(t: &str) -> bool {
     matches!(strip(t), "%" | ")" | "%)" | ")%")
+}
+
+/// An amount printed with its currency sign, bracket or `%` set apart from its digits (`$ 43,006`,
+/// `18 %`, `( 1,033 )`, `\u{2014} %`), as one token; `None` for anything else, or already tight.
+fn tight_amount(t: &str) -> Option<String> {
+    let t = strip(t);
+    let opens = |c: char| matches!(c, '$' | '(' | '\u{20ac}' | '\u{a3}' | '\u{a5}');
+    let (mut value, mut gap) = (false, false);
+    for c in t.chars() {
+        value |= c.is_ascii_digit() || matches!(c, '\u{2014}' | '\u{2013}');
+        gap |= c == ' ';
+        if !(c.is_ascii_digit() || opens(c) || matches!(c, '%' | ')' | ',' | '.' | '-' | ' ' | '\u{2014}' | '\u{2013}')) {
+            return None;
+        }
+    }
+    if !value || !gap {
+        return None;
+    }
+    let chars: Vec<char> = t.chars().collect();
+    let mut out = String::with_capacity(t.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if c == ' ' && (chars[..i].last().is_some_and(|&a| opens(a)) || matches!(chars.get(i + 1), Some('%' | ')'))) {
+            continue;
+        }
+        out.push(c);
+    }
+    // two numbers in one cell are left as printed
+    (!out.contains(' ')).then_some(out)
+}
+
+/// Close up the amounts of a grid's value columns for HTML output: a sign or a `%` set apart
+/// from its digits inside the cell goes against them, as `tidy_amount_columns` joins the ones
+/// the gutters cut off. The cells shown change with the plain ones.
+pub(crate) fn tighten_amounts(t: &mut Table, header: &mut Option<Vec<String>>, display: &mut Option<Grid>) {
+    if !t.prose.is_empty() {
+        return;
+    }
+    for (i, row) in t.rows.iter_mut().enumerate() {
+        for (k, cell) in row.iter_mut().enumerate().skip(1) {
+            // (zero-width characters set around a sign or an amount are no part of it)
+            let bare = strip(cell).trim_matches(ZERO_WIDTH);
+            if bare.len() != cell.len() && (sign_cell(bare) || amount_cell(bare)) {
+                let bare = bare.to_string();
+                if let Some(shown) = display.as_mut().and_then(|d| d.get_mut(i)).and_then(|r| r.get_mut(k))
+                    && *shown == *cell
+                {
+                    *shown = bare.clone();
+                }
+                *cell = bare;
+            }
+            let Some(tight) = tight_amount(cell) else { continue };
+            if let Some(shown) = display.as_mut().and_then(|d| d.get_mut(i)).and_then(|r| r.get_mut(k)) {
+                if let Some(same) = tight_amount(shown) {
+                    *shown = same;
+                }
+            }
+            *cell = tight;
+        }
+    }
+    for cell in header.iter_mut().flatten().skip(1) {
+        if let Some(tight) = tight_amount(cell) {
+            *cell = tight;
+        }
+    }
 }
 
 /// The columns of a text-read grid as a filing's amounts are meant, for HTML output. A currency
