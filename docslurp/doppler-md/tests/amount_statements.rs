@@ -85,7 +85,11 @@ fn a_plain_table_of_numbers_is_left_to_the_other_readers() {
 fn a_wide_label_respects_its_underline() {
     let mut page = String::from(r#"<page width="700" height="700">"#);
     page += &format!("<block><line>{}</line></block>", word("Quarterly shipment totals", 295, 84));
-    page += r##"<rule xMin="290" xMax="435" yMin="86" yMax="87" color="#000000"/>"##;
+    let rule = |a, b| format!(r##"<rule xMin="{a}" xMax="{b}" yMin="86" yMax="87" color="#000000"/>"##);
+    page += &rule(350, 435);
+    page += &rule(290, 350);
+    page += &rule(320, 360);
+    page += &rule(439, 620);
     page += &row("", &["2026", "2025", "2024", "2023"], false, 100);
     page += &row("Revenue:", &[], false, 116);
     page += &row("GPU orders", &["120", "140", "160", "180"], true, 130);
@@ -93,4 +97,8 @@ fn a_wide_label_respects_its_underline() {
     page += "</page>";
     let md = html(&page, &Params::default());
     assert!(md.contains(r#"colspan="2">Quarterly shipment totals</th>"#), "{md}");
+    // Bridging the four-point gap makes a single underline across all four amounts.
+    let connected = page.replace("</page>", &format!("{}</page>", rule(435, 439)));
+    let md = html(&connected, &Params::default());
+    assert!(md.contains(r#"colspan="4">Quarterly shipment totals</th>"#), "{md}");
 }

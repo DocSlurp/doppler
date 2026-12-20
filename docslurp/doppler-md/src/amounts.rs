@@ -492,9 +492,37 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
                                     .count()
                                     == 1
                         })
-                        .map(|k| (k.x0, k.x1))
                         .next();
-                    if let Some((a, b)) = ruled {
+                    if let Some(rule) = ruled {
+                        let (mut a, mut b) = (rule.x0, rule.x1);
+                        // One underline can be painted in pieces, including overlapping
+                        // copies. Follow only the connected run beneath the lone label.
+                        if over.len() == 1 {
+                            if !budget.scan(page.rules.len()) {
+                                return None;
+                            }
+                            let mut pieces: Vec<_> = page
+                                .rules
+                                .iter()
+                                .filter(|k| !k.boxed && k.y0 == rule.y0 && k.y1 == rule.y1 && k.color == rule.color)
+                                .map(|k| (k.x0, k.x1))
+                                .collect();
+                            if !budget.spend(pieces.len().saturating_mul(1 + pieces.len().max(1).ilog2() as usize)) {
+                                return None;
+                            }
+                            pieces.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
+                            let mut run = None;
+                            for (x0, x1) in pieces {
+                                let (lo, hi) = match run {
+                                    Some((lo, hi)) if x0 <= hi + 0.01 => (lo, pmax(hi, x1)),
+                                    _ => (x0, x1),
+                                };
+                                if lo <= centre && centre <= hi {
+                                    (a, b) = (lo, hi);
+                                }
+                                run = Some((lo, hi));
+                            }
+                        }
                         let inside: Vec<usize> = (f..=l).filter(|&j| a - 1.0 <= mid(j) && mid(j) <= b + 1.0).collect();
                         if let (Some(&a), Some(&b)) = (inside.first(), inside.last()) {
                             (f, l) = (a, b);
