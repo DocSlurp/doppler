@@ -260,6 +260,9 @@ params! {
     /// HTML tables without drawn cells: a header label over several labelled columns spans them
     /// when the labels above divide the columns below evenly (`Year Ended` over `2025 | 2024`)
     even_header_spans: flag = true,
+    /// tables right under one another with the same columns, the lower one starting with a
+    /// data row, are one table (a section label, a subtotal rule or a row gap cut it)
+    table_fragments: flag = true,
     /// the lines of a ruled cell read one by one and joined as a paragraph's lines are
     ruled_cell_lines: flag = true,
     /// a band of one-cell lines side by side on a baseline is a row, not a caption between tables

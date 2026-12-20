@@ -266,6 +266,9 @@ impl PageLayout {
         if p.ruled_header_spans {
             join_band_headers(&mut blocks, body);
         }
+        if p.table_fragments {
+            join_table_fragments(&mut blocks, body);
+        }
         if p.table_header_block && p.table_titles {
             adopt_header_blocks(&mut blocks, p);
         }
@@ -1031,8 +1034,14 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool,
                     if let Some(rows) = t.script_rows.take() {
                         Rc::make_mut(&mut t.table).rows = rows;
                     }
-                    if tables == TableFormat::Html && t.header.is_none() && t.table.even_spans {
-                        crate::tables::infer_header_levels(Rc::make_mut(&mut t.table));
+                    if tables == TableFormat::Html && t.table.even_spans {
+                        let table = Rc::make_mut(&mut t.table);
+                        crate::tables::tidy_amount_columns(table, &mut t.header);
+                        crate::tables::fold_label_wraps(table);
+                        if t.header.is_none() {
+                            crate::tables::infer_header_levels(table);
+                            crate::tables::stack_header(table);
+                        }
                     }
                     render_table(t, tables, math)
                 }
@@ -1613,6 +1622,135 @@ fn join_band_headers(blocks: &mut Vec<Block>, body: f64) {
         }
         i += 1;
     }
+}
+
+/// Whether a cell holds a value: a digit, or a lone dash standing for none.
+fn value_cell(t: &str) -> bool {
+    let t = strip(t);
+    t.bytes().any(|b| b.is_ascii_digit()) || matches!(t, "-" | "\u{2014}" | "\u{2013}")
+}
+
+/// Join a table to the table right under it when both have the same columns and the lower one
+/// starts with a data row: one table that a section label, a subtotal rule or a wider row gap
+/// cut in pieces. Up to three short lines standing in the first column between them (section
+/// labels) become rows of the joined table. A lower piece with its own header, columns that do
+/// not line up, or anything else between the two leaves them apart.
+fn join_table_fragments(blocks: &mut Vec<Block>, body: f64) {
+    let body = body.max(1.0);
+    let mut i = 0;
+    while i < blocks.len() {
+        let Block::Table(a) = &blocks[i] else {
+            i += 1;
+            continue;
+        };
+        let mut j = i + 1;
+        while j < blocks.len() && j - i <= 3 && fragment_label(&blocks[j], a, body) {
+            j += 1;
+        }
+        let joined = match blocks.get(j) {
+            Some(Block::Table(b)) => fragments_join(a, &blocks[i + 1..j], b, body),
+            _ => None,
+        };
+        match joined {
+            Some(t) => {
+                blocks.splice(i..=j, [Block::Table(t)]);
+            }
+            None => i += 1,
+        }
+    }
+}
+
+/// A short text block in the first column right under table `a`: a section label inside a table.
+fn fragment_label(block: &Block, a: &PlacedTable, body: f64) -> bool {
+    let Block::Text { text, list: false, lines, src, .. } = block else { return false };
+    let Some(second) = a.table.cols.get(1) else { return false };
+    *lines <= 2
+        && !src.is_empty()
+        && char_len(text) <= 120
+        && src
+            .iter()
+            .all(|l| l.x0 >= a.x0 - 2.0 * body && l.x0 < second.0 && l.x1 <= a.x1 + body && l.y0 >= a.y1 - body)
+}
+
+fn fragments_join(a: &PlacedTable, between: &[Block], b: &PlacedTable, body: f64) -> Option<PlacedTable> {
+    let (ta, tb) = (&a.table, &b.table);
+    let n = ta.cols.len();
+    if n < 3
+        || tb.cols.len() != n
+        || a.header.is_some()
+        || b.header.is_some()
+        || !tb.head.is_empty()
+        || tb.header_row
+        || ta.spans.is_some()
+        || tb.spans.is_some()
+        || !ta.prose.is_empty()
+        || !tb.prose.is_empty()
+        || ta.rows.is_empty()
+        || tb.rows.is_empty()
+        || ta.rows.iter().chain(&tb.rows).any(|r| r.len() != n)
+    {
+        return None;
+    }
+    let gap = b.y0 - a.y1;
+    if !(-1.0..=(3.0 + 1.6 * between.len() as f64) * body).contains(&gap) {
+        return None;
+    }
+    // the labels between stand above the lower piece
+    if between.iter().any(|x| match x {
+        Block::Text { src, .. } => src.iter().any(|l| l.y1 > b.y0 + body),
+        _ => true,
+    }) {
+        return None;
+    }
+    // every value column over its own column of the other piece, and over no other
+    let overlap = |x: (f64, f64), y: (f64, f64)| (x.1.min(y.1) - x.0.max(y.0)).max(0.0);
+    for k in 1..n {
+        let (x, y) = (ta.cols[k], tb.cols[k]);
+        let narrow = (x.1 - x.0).min(y.1 - y.0).max(1.0);
+        if overlap(x, y) < 0.5 * narrow {
+            return None;
+        }
+        if (k + 1 < n && overlap(x, tb.cols[k + 1]) > 1.0) || overlap(x, tb.cols[k - 1]) > 1.0 && k > 1 {
+            return None;
+        }
+    }
+    // the lower piece starts with data, and the upper one has data or is the header alone
+    if !tb.rows[0].iter().skip(1).any(|c| value_cell(c)) {
+        return None;
+    }
+    let mut table = (**ta).clone();
+    let script = (a.script_rows.is_some() || b.script_rows.is_some()).then(|| {
+        let mut rows = a.script_rows.clone().unwrap_or_else(|| ta.rows.clone());
+        rows.extend(between.iter().map(|x| fragment_row(x, n)));
+        rows.extend(b.script_rows.clone().unwrap_or_else(|| tb.rows.clone()));
+        rows
+    });
+    table.rows.extend(between.iter().map(|x| fragment_row(x, n)));
+    table.rows.extend(tb.rows.iter().cloned());
+    for k in 0..n {
+        table.cols[k] = (table.cols[k].0.min(tb.cols[k].0), table.cols[k].1.max(tb.cols[k].1));
+    }
+    table.band_header = false;
+    Some(PlacedTable {
+        table: Rc::new(table),
+        script_rows: script,
+        x0: a.x0.min(b.x0),
+        x1: a.x1.max(b.x1),
+        y0: a.y0,
+        y1: b.y1,
+        header: None,
+        ruled: a.ruled,
+        quality: a.quality.clone(),
+    })
+}
+
+/// A section label between two pieces of a table as a row of `n` cells.
+fn fragment_row(block: &Block, n: usize) -> Vec<String> {
+    let mut row = vec![String::new(); n];
+    if let Block::Text { text, .. } = block {
+        row[0] = text.clone();
+    }
+    row
 }
 
 fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<PlacedTable> {

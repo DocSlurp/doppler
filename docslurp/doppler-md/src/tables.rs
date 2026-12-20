@@ -1020,7 +1020,7 @@ pub(crate) fn infer_header_levels(t: &mut Table) {
     if !(3..=64).contains(&n) || rows.len() < 4 || rows.iter().any(|r| r.len() != n) || t.cols.len() != n {
         return;
     }
-    let value = |c: &String| numeric(c) && !year_label(c);
+    let value = |c: &String| numeric(c) && !year_label(c) && !c.contains('/');
     let data = |r: &Vec<String>| r[1..].iter().any(value);
     let Some(mut b) = rows.iter().position(data) else { return };
     // a label alone in the first column under the header's first row opens the body
@@ -1143,6 +1143,237 @@ pub(crate) fn infer_header_levels(t: &mut Table) {
     t.rows = grid;
     t.cols = cols;
     t.head = head;
+    t.header_row = true;
+}
+
+/// An amount, a percentage or a dash standing for none: a table value, not a label or a year.
+fn amount_cell(t: &str) -> bool {
+    let t = strip(t);
+    if matches!(t, "-" | "\u{2014}" | "\u{2013}") {
+        return true;
+    }
+    let mut digits = 0;
+    let plain = t.chars().all(|c| {
+        digits += usize::from(c.is_ascii_digit());
+        c.is_ascii_digit()
+            || matches!(
+                c,
+                '$' | '%'
+                    | '('
+                    | ')'
+                    | ','
+                    | '.'
+                    | '-'
+                    | ' '
+                    | '\u{2014}'
+                    | '\u{2013}'
+                    | '\u{20ac}'
+                    | '\u{a3}'
+                    | '\u{a5}'
+            )
+    });
+    plain && digits > 0 && !year_label(t)
+}
+
+/// A mark closing an amount from a cell of its own: `%`, or the `)` of a negative.
+fn closing_cell(t: &str) -> bool {
+    matches!(strip(t), "%" | ")" | "%)" | ")%")
+}
+
+/// The columns of a text-read grid as a filing's amounts are meant, for HTML output. A currency
+/// sign printed flush left of its column and a `%` or `)` printed after its amount are cut off by
+/// the gutters, and a row without the sign may put its amount in the sign's column: such a
+/// column goes into the amounts beside it (`$6,188`, `21.0%`). Two neighbouring columns of
+/// amounts that no row fills both of are one column. Columns left empty are dropped. Only columns
+/// after the first are touched, and only where every row agrees.
+pub(crate) fn tidy_amount_columns(t: &mut Table, header: &mut Option<Vec<String>>) {
+    if t.spans.is_some() || !t.prose.is_empty() || !t.head.is_empty() || t.rows.len() < 2 {
+        return;
+    }
+    let n = t.rows[0].len();
+    if n < 3 || t.rows.iter().any(|r| r.len() != n) || header.as_ref().is_some_and(|h| h.len() != n) {
+        return;
+    }
+    let titled = header.is_some();
+    let mut rows = t.rows.clone();
+    if let Some(h) = header.take() {
+        rows.insert(0, h);
+    }
+    let mut cols = (t.cols.len() == n).then(|| t.cols.clone());
+    let empty = |c: &String| strip(c).is_empty();
+    let mut changed = false;
+    loop {
+        let n = rows[0].len();
+        if n < 3 {
+            break;
+        }
+        // (the column removed, the column its cells went into)
+        let mut fold: Option<(usize, usize)> = None;
+        for k in 1..n {
+            // a sign before its amount, or the amount itself where the row has no sign
+            if k + 1 < n
+                && rows.iter().any(|r| sign_cell(&r[k]))
+                && rows.iter().all(|r| {
+                    empty(&r[k]) || (sign_cell(&r[k]) && !empty(&r[k + 1])) || (!sign_cell(&r[k]) && empty(&r[k + 1]))
+                })
+            {
+                fold = Some((k, k + 1));
+                break;
+            }
+            if k >= 2
+                && rows.iter().any(|r| closing_cell(&r[k]))
+                && rows.iter().all(|r| {
+                    empty(&r[k])
+                        || (closing_cell(&r[k]) && !empty(&r[k - 1]))
+                        || (!closing_cell(&r[k]) && empty(&r[k - 1]))
+                })
+            {
+                fold = Some((k, k - 1));
+                break;
+            }
+            // one column for the rows that carry the sign, one for those that do not
+            let signed = |j: usize| {
+                let mut cells = rows.iter().map(|r| strip(&r[j])).filter(|c| amount_cell(c)).peekable();
+                cells.peek().is_some() && cells.all(|c| c.chars().next().is_some_and(|c| sign_cell(&c.to_string())))
+            };
+            let unsigned = |j: usize| {
+                let mut cells = rows.iter().map(|r| strip(&r[j])).filter(|c| amount_cell(c)).peekable();
+                cells.peek().is_some() && cells.all(|c| !c.chars().next().is_some_and(|c| sign_cell(&c.to_string())))
+            };
+            // or one for the dashes that stand for none, centred, beside the right-aligned amounts
+            let dash = |c: &str| matches!(c, "-" | "\u{2014}" | "\u{2013}");
+            let dashes = |j: usize, want: bool| {
+                let mut cells = rows.iter().map(|r| strip(&r[j])).filter(|c| amount_cell(c)).peekable();
+                cells.peek().is_some() && cells.all(|c| dash(c) == want)
+            };
+            if k + 1 < n
+                && rows.iter().all(|r| empty(&r[k]) || empty(&r[k + 1]))
+                && ((signed(k) && unsigned(k + 1))
+                    || (unsigned(k) && signed(k + 1))
+                    || (dashes(k, true) && dashes(k + 1, false))
+                    || (dashes(k, false) && dashes(k + 1, true)))
+            {
+                fold = Some((k, k + 1));
+                break;
+            }
+            if rows.iter().all(|r| empty(&r[k])) {
+                fold = Some((k, if k + 1 < n { k + 1 } else { k - 1 }));
+                break;
+            }
+        }
+        let Some((k, into)) = fold else { break };
+        for r in rows.iter_mut() {
+            let cell = r.remove(k);
+            let j = if into > k { into - 1 } else { into };
+            let cell = strip(&cell);
+            if cell.is_empty() {
+                continue;
+            }
+            let other = strip(&r[j]).to_string();
+            r[j] = if other.is_empty() {
+                cell.to_string()
+            } else if into > k {
+                format!("{cell}{other}")
+            } else {
+                format!("{other}{cell}")
+            };
+        }
+        if let Some(cols) = &mut cols {
+            let (a, b) = cols[k];
+            let j = if into > k { into - 1 } else { into };
+            cols.remove(k);
+            cols[j] = (cols[j].0.min(a), cols[j].1.max(b));
+        }
+        changed = true;
+    }
+    if titled {
+        *header = Some(rows.remove(0));
+    }
+    if changed {
+        t.rows = rows;
+        if let Some(cols) = cols {
+            t.cols = cols;
+        } else {
+            t.cols.clear();
+        }
+    }
+}
+
+/// Join a row label that wraps above its amounts into its row: a row holding only a label of
+/// three words or more, right above a row whose label starts in lower case and that has amounts
+/// (`Amortization losses recognized as a component of` over `income tax expense | (1,033)`).
+/// Words of the label the gutters carried into the next columns come back into it.
+pub(crate) fn fold_label_wraps(t: &mut Table) {
+    if t.spans.is_some() || !t.prose.is_empty() || !t.head.is_empty() || t.rows.len() < 3 {
+        return;
+    }
+    let n = t.rows[0].len();
+    if n < 2 || t.rows.iter().any(|r| r.len() != n) {
+        return;
+    }
+    let lower = |c: &str| strip(c).chars().next().is_some_and(|c| c.is_lowercase());
+    let mut i = t.rows.len() - 1;
+    while i > 0 {
+        let (above, row) = (&t.rows[i - 1], &t.rows[i]);
+        let label: Vec<&str> = above.iter().map(|c| strip(c)).filter(|c| !c.is_empty()).collect();
+        let text = label.join(" ");
+        let wraps = !strip(&above[0]).is_empty()
+            && lower(&row[0])
+            && !lower(&above[0])
+            && row[1..].iter().any(|c| amount_cell(c))
+            && !above[1..].iter().any(|c| c.bytes().any(|b| b.is_ascii_digit()))
+            && text.split_whitespace().count() >= 3
+            && !text.ends_with(':')
+            && !text.ends_with('.');
+        if wraps {
+            let joined = format!("{text} {}", strip(&row[0]));
+            t.rows[i][0] = joined;
+            t.rows.remove(i - 1);
+        }
+        i -= 1;
+    }
+}
+
+/// The header of a text-read grid whose labels are stacked on several lines (`December 31,` over
+/// `2025`), for HTML output: the rows above the first row of amounts, two to five of them, at most
+/// one naming the first column, become one header row, each column's lines joined top to bottom.
+/// A label alone in the first column under the first row opens the body. Grids that already have
+/// a header are left alone.
+pub(crate) fn stack_header(t: &mut Table) {
+    if t.spans.is_some() || !t.prose.is_empty() || !t.head.is_empty() || t.header_row || t.rows.len() < 4 {
+        return;
+    }
+    let n = t.rows[0].len();
+    if n < 2 || t.rows.iter().any(|r| r.len() != n) {
+        return;
+    }
+    let Some(mut b) = t.rows.iter().position(|r| r[1..].iter().any(|c| amount_cell(c))) else { return };
+    if let Some(section) = (1..b).find(|&i| !t.rows[i][0].is_empty() && t.rows[i][1..].iter().all(String::is_empty)) {
+        b = section;
+    }
+    if !(2..=5).contains(&b) || t.rows.len() < b + 2 {
+        return;
+    }
+    let head = &t.rows[..b];
+    if head.iter().filter(|r| !strip(&r[0]).is_empty()).count() > 1
+        || head.iter().flatten().any(|c| char_len(c) > 60)
+        || head.iter().any(|r| r[1..].iter().all(|c| strip(c).is_empty()) && strip(&r[0]).is_empty())
+    {
+        return;
+    }
+    let merged: Vec<String> = (0..n)
+        .map(|k| head.iter().map(|r| strip(&r[k])).filter(|c| !c.is_empty()).collect::<Vec<_>>().join(" "))
+        .collect();
+    // every value column named, by its own lines: labels that repeat stand under labels
+    // spanning them, which the text alone does not place
+    let repeats = |r: &[String]| {
+        let mut seen = std::collections::HashSet::new();
+        r.iter().map(|c| strip(c)).filter(|c| !c.is_empty()).any(|c| !seen.insert(c))
+    };
+    if merged[1..].iter().any(String::is_empty) || repeats(&merged[1..]) || repeats(&head[b - 1][1..]) {
+        return;
+    }
+    t.rows.splice(..b, [merged]);
     t.header_row = true;
 }
 
