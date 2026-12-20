@@ -2,7 +2,7 @@
 
 use crate::TableFormat;
 use crate::layout::{Budget, SCAN_PER_UNIT, near_any};
-use crate::model::{Line, Page, Word, is_ltr, is_rtl};
+use crate::model::{Line, Page, Rule, Word, is_ltr, is_rtl};
 use crate::params::Params;
 use crate::pyc::{self, char_len, fcmp, median, pmax, pmin, round0, round1, split_count, strip};
 use std::rc::Rc;
@@ -464,6 +464,9 @@ pub fn gutter_columns(rows: &[Row], p: &Params) -> Vec<(f64, f64)> {
 /// header fills. A column whose only text is in the first row, a word space or less from the
 /// header text of the column beside it, is that header cell's other half: join them.
 fn join_split_header_words(t: &mut Table, size: f64, p: &Params) {
+    if !t.head.is_empty() {
+        return;
+    }
     // only a rectangular grid with one interval per column
     if t.rows.len() < 3 || t.rows.iter().any(|r| r.len() != t.cols.len()) {
         return;
@@ -497,6 +500,9 @@ fn join_split_header_words(t: &mut Table, size: f64, p: &Params) {
 /// is cut by the column gutter under it: its words land in both columns. In the first two
 /// rows, the words of one cell that fall in several columns go back together, in the first.
 fn join_spanning_header_cells(t: &mut Table, run: &[Row]) {
+    if !t.head.is_empty() {
+        return;
+    }
     if t.cols.len() < 2 || t.rows.len() < 3 || t.rows.iter().any(|r| r.len() != t.cols.len()) {
         return;
     }
@@ -1061,8 +1067,179 @@ pub fn build_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Table {
     if cols.is_empty() {
         return Table::default();
     }
+    if p.gutter_header_spans
+        && let Some(t) = spanned_header_grid(rows, cols, p)
+    {
+        return t;
+    }
     let (grid, header_row) = build_grid_full(rows, cols, p);
     keep_filled(grid, cols, header_row)
+}
+
+/// A year standing as a column label (`2025`, `2025⁽¹⁾`), not a value.
+fn year_label(t: &str) -> bool {
+    let d: String = strip(t).chars().take_while(char::is_ascii_digit).collect();
+    d.len() == 4 && (d.starts_with("19") || d.starts_with("20")) && strip(t).len() <= d.len() + 6
+}
+
+/// A gutter table whose header has labels set over several columns (`Women` over
+/// `Number | %`): the header as levels, upper labels spanning the columns whose own labels
+/// stand under them, and the body read from the rows below. A label spans the columns it is
+/// the nearest label of in its row, that have a label of their own in the header rows below
+/// and none in its row, trimmed until it is centred over them. `None` when no label spans
+/// (the grid is then built as before), when the header cannot be told from the body, or when
+/// a line as wide as the table (a title) stands in the header.
+fn spanned_header_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Option<Table> {
+    const MAX_HEADER: usize = 5;
+    let n = cols.len();
+    if n < 3 || rows.len() < 4 {
+        { dtrace("shg none #1: if n < 3 || rows.len() < 4 ("); return None; }
+    }
+    let lookup = ColumnLookup::new(cols);
+    let mid = |c: &Line| (c.x0 + c.x1) / 2.0;
+    let centre = |a: usize, b: usize| (cols[a].0 + cols[b].1) / 2.0;
+    let data =
+        |r: &Row| r.cells.iter().any(|c| lookup.column(mid(c)) >= 1 && numeric(c.text()) && !year_label(c.text()));
+    let first_data = rows.iter().position(data);
+    let limit = first_data.unwrap_or(rows.len() - 2).min(MAX_HEADER).min(rows.len() - 2);
+    if limit < 2 {
+        { dtrace("shg none #2: if limit < 2 ("); return None; }
+    }
+    let width = cols[n - 1].1 - cols[0].0;
+    // (row, first column, columns, text)
+    let mut spanners: Vec<(usize, usize, usize, String)> = Vec::new();
+    let home: Vec<Vec<usize>> = rows[..limit].iter().map(|r| r.cells.iter().map(|c| lookup.column(mid(c))).collect()).collect();
+    for i in 0..limit {
+        let r = &rows[i];
+        // a title or a sentence across the table is not a header level
+        if r.cells.len() == 1 && r.cells[0].x1 - r.cells[0].x0 > 0.8 * width {
+            { dtrace("shg none #3: if r.cells.len() == 1 && r.cells[0].x1 - r.cells[0].x0 > 0.8"); return None; }
+        }
+        // the header rows a label's columns keep their own labels in
+        let below = if first_data.is_some() { i + 1..limit.min(i + 3) } else { i + 1..limit.min(i + 2) };
+        let leaf = |k: usize| below.clone().any(|j| home[j].contains(&k));
+        for (ci, c) in r.cells.iter().enumerate() {
+            let m = mid(c);
+            let mine = |k: usize| {
+                let x = centre(k, k);
+                let d = (x - m).abs();
+                leaf(k)
+                    && !home[i].iter().enumerate().any(|(cj, &kj)| cj != ci && kj == k)
+                    && !r.cells.iter().enumerate().any(|(cj, o)| cj != ci && (x - mid(o)).abs() < d)
+            };
+            let k0 = home[i][ci];
+            let Some(anchor) = [Some(k0), k0.checked_sub(1), (k0 + 1 < n).then_some(k0 + 1)]
+                .into_iter()
+                .flatten()
+                .find(|&k| mine(k))
+            else {
+                continue;
+            };
+            let (mut a, mut b) = (anchor, anchor);
+            while a > 0 && mine(a - 1) {
+                a -= 1;
+            }
+            while b + 1 < n && mine(b + 1) {
+                b += 1;
+            }
+            // trim the far end until the label is centred over what is left
+            while b > a {
+                let w = cols[b].1 - cols[a].0;
+                let off = m - centre(a, b);
+                if off.abs() <= pmax(4.0, 0.08 * w) {
+                    break;
+                }
+                if off > 0.0 {
+                    a += 1;
+                } else {
+                    b -= 1;
+                }
+            }
+            if b > a && !r.wraps.iter().any(|(slot, _)| *slot == ci) {
+                spanners.push((i, a, b - a + 1, strip(c.text()).to_string()));
+            }
+        }
+    }
+    dtrace(&format!("shg rows={} n={n} first_data={first_data:?} limit={limit} spanners={spanners:?} top={:?}", rows.len(), rows.iter().take(4).map(|r| r.cells.iter().map(|c| c.text().to_string()).collect::<Vec<_>>()).collect::<Vec<_>>()));
+    let last = spanners.iter().map(|s| s.0).max()?;
+    let b = match first_data {
+        Some(d) if d <= last + 4 => d,
+        Some(_) => return None,
+        None => last + 2,
+    };
+    if b > MAX_HEADER || b + 2 > rows.len() || spanners.iter().any(|s| s.0 + 1 >= b) {
+        { dtrace("shg none #4: if b > MAX_HEADER || b + 2 > rows.len() || spanners.iter().a"); return None; }
+    }
+    // the labels of the columns themselves: the header rows without the spanning cells
+    let mut own: Vec<Row> = Vec::new();
+    for (i, r) in rows[..b].iter().enumerate() {
+        let drop: Vec<usize> = (0..r.cells.len())
+            .filter(|&ci| spanners.iter().any(|s| s.0 == i && home[i][ci] >= s.1.saturating_sub(1) && strip(r.cells[ci].text()) == s.3))
+            .collect();
+        if drop.is_empty() {
+            own.push(r.clone());
+            continue;
+        }
+        if !r.wraps.is_empty() {
+            { dtrace("shg none #5: if !r.wraps.is_empty() ("); return None; }
+        }
+        let mut r = r.clone();
+        r.cells = r.cells.iter().enumerate().filter(|(ci, _)| !drop.contains(ci)).map(|(_, c)| c.clone()).collect();
+        if !r.cells.is_empty() {
+            own.push(r);
+        }
+    }
+    let (labels, _) = build_grid_full(&own, cols, p);
+    let label: Vec<String> = (0..n)
+        .map(|k| labels.iter().map(|r| strip(&r[k])).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" "))
+        .collect();
+    // every spanning label keeps at least two labelled columns under it
+    if spanners.iter().any(|s| (s.1..s.1 + s.2).filter(|&k| !label[k].is_empty()).count() < 2) {
+        { dtrace("shg none #6: if spanners.iter().any(|s| (s.1..s.1 + s.2).filter(|&k| !lab"); return None; }
+    }
+    let mut levels: Vec<usize> = spanners.iter().map(|s| s.0).collect();
+    levels.sort_unstable();
+    levels.dedup();
+    let nlev = levels.len() + 1;
+    let cover = |l: usize, k: usize| spanners.iter().find(|s| s.0 == levels[l] && (s.1..s.1 + s.2).contains(&k));
+    // the first level a column's own label can stand at: under its deepest spanning label
+    let top = |k: usize| (0..levels.len()).rfind(|&l| cover(l, k).is_some()).map_or(0, |l| l + 1);
+    let mut head: Vec<Vec<HeadCell>> = vec![Vec::new(); nlev];
+    for (l, level) in head.iter_mut().enumerate() {
+        let mut k = 0;
+        while k < n {
+            if l < levels.len()
+                && let Some(s) = cover(l, k)
+            {
+                level.push(HeadCell { text: s.3.clone(), col: s.1, colspan: s.2, rowspan: 1 });
+                k = s.1 + s.2;
+                continue;
+            }
+            if top(k) == l {
+                level.push(HeadCell { text: label[k].clone(), col: k, colspan: 1, rowspan: nlev - l });
+            } else if top(k) > l {
+                level.push(HeadCell { text: String::new(), col: k, colspan: 1, rowspan: 1 });
+            }
+            k += 1;
+        }
+    }
+    let (body, _) = build_grid_full(&rows[b..], cols, p);
+    if body.len() < 2 {
+        { dtrace("shg none #7: if body.len() < 2 ("); return None; }
+    }
+    let mut grid = vec![compound_header(&head, n)];
+    grid.extend(body);
+    fold_sign_columns(&mut grid);
+    let keep: Vec<usize> = (0..n).filter(|&i| grid.iter().any(|r| !r[i].is_empty())).collect();
+    if keep.len() < n && spanners.iter().any(|s| keep.iter().filter(|k| (s.1..s.1 + s.2).contains(k)).count() < 2) {
+        { dtrace("shg none #8: if keep.len() < n && spanners.iter().any(|s| keep.iter().fil"); return None; }
+    }
+    let mut t = keep_filled(grid, cols, true);
+    if t.cols.len() != keep.len() {
+        { dtrace("shg none #9: if t.cols.len() != keep.len() ("); return None; }
+    }
+    t.head = keep_head(head, &keep);
+    Some(t)
 }
 
 /// [`build_grid`] before its empty columns are dropped: the grid over every column, and whether
@@ -3421,17 +3598,25 @@ pub fn ruled_tables(
         Some(true)
     };
     // join collinear segments that touch (cell borders drawn cell by cell)
+    let mut edges = bar_ys.clone();
+    edges.sort_by(|a, b| fcmp(*a, *b));
+    let cell_gap = |y: f64| near_any(&edges, y, 0.01);
     h.sort_by(|a, b| fcmp(round0(a.2), round0(b.2)).then(fcmp(a.0, b.0)));
     let mut joined: Vec<(f64, f64, f64)> = Vec::new();
     for (x0, x1, y) in h {
         match joined.last_mut() {
-            Some(j) if (j.2 - y).abs() <= 1.0 && x0 <= j.1 + 2.0 => *j = (j.0, pmax(j.1, x1), j.2),
+            // shaded cells set a few points apart (cell spacing) are still one band's edge
+            Some(j) if (j.2 - y).abs() <= 1.0 && x0 <= j.1 + if cell_gap(y) { 0.6 * body } else { 2.0 } => {
+                *j = (j.0, pmax(j.1, x1), j.2)
+            }
             _ => joined.push((x0, x1, y)),
         }
     }
     let mut h: Vec<(f64, f64, f64)> = joined.into_iter().filter(|h| h.1 - h.0 >= p.rule_min_len * body).collect();
     h.sort_by(|a, b| fcmp(a.2, b.2));
     let mut groups: Vec<Group> = Vec::new();
+    // the x extent of each rule a group took, in the order of its `ys`
+    let mut extents: Vec<Vec<(f64, f64)>> = Vec::new();
     // Groups (in creation order) whose last rule is close enough to take the next one. Rules
     // come in ascending y and a group's last y only moves when it takes a rule, so once
     // `y - last` exceeds the gap it does for every later rule: dropping such groups leaves the
@@ -3566,6 +3751,9 @@ pub fn ruled_tables(
         match hit.map(|gi| &mut groups[gi]) {
             Some(g) => {
                 g.ys.push(y);
+                if let Some(index) = hit {
+                    extents[index].push((x0, x1));
+                }
                 g.x0 = pmin(g.x0, x0);
                 g.x1 = pmax(g.x1, x1);
                 // A complete bottom stroke ends this component even when
@@ -3580,7 +3768,25 @@ pub fn ruled_tables(
             }
             None => {
                 open.push(groups.len());
+                extents.push(vec![(x0, x1)]);
                 groups.push(Group { x0, x1, ys: vec![y] });
+            }
+        }
+    }
+    // A rule much wider than every other rule of its group (a divider across the page over a
+    // table in one text column) is not the table's edge: the table keeps its own rules' extent.
+    for (g, ext) in groups.iter_mut().zip(&extents) {
+        if ext.len() < 4 || g.ys.len() != ext.len() {
+            continue;
+        }
+        for outer in [0, ext.len() - 1] {
+            let rest = || ext.iter().enumerate().filter(move |(i, _)| *i != outer).map(|(_, e)| *e);
+            let (a, b) = rest().fold((f64::INFINITY, f64::NEG_INFINITY), |m, e| (pmin(m.0, e.0), pmax(m.1, e.1)));
+            if ext[outer].1 - ext[outer].0 >= 1.4 * (b - a) && rest().all(|e| e.1 - e.0 >= 0.8 * (b - a)) {
+                g.ys.remove(outer);
+                g.x0 = a;
+                g.x1 = b;
+                break;
             }
         }
     }
@@ -4192,8 +4398,28 @@ pub fn ruled_tables(
         if grid.rows.len() < 2 || grid.rows[0].len() < 2 || numbered_list(&grid.rows, p) {
             continue;
         }
+        dtrace(&format!("ruled candidate x {x0:.1}-{x1:.1} y {y0:.1}-{y1:.1} ys={} closed_grid={closed_grid} crossing_v={crossing_v} extended={extended} rows={} cols={}", ys.len(), grid.rows.len(), grid.rows[0].len()));
+        if format == TableFormat::Html
+            && !extended
+            && p.ruled_body_spans
+            && let Some(((html, rows, xs), ids, bottom)) =
+                header_lattice_body(page, &members, (x0, y0, x1, y1), ys, &v, &strokes, &by_mid, &used, body, p, budget)?
+        {
+            dtrace("header lattice body taken");
+            grid.spans = Some(html);
+            grid.rows = rows;
+            grid.cols = xs.windows(2).map(|w| (w[0], w[1])).collect();
+            grid.head.clear();
+            grid.header_row = false;
+            members.extend(ids);
+            for &i in &members {
+                used[i] = true;
+            }
+            out.push((members, grid, (x0, y0, x1, bottom)));
+            continue;
+        }
         if format == TableFormat::Html && !extended {
-            grid.spans = ruled_html(page, &members, (x0, y0, x1, y1), p, budget).ok()?;
+            grid.spans = ruled_html(page, &members, (x0, y0, x1, y1), ys, p, budget).ok()?;
         }
         if p.ruled_header_spans && !extended && ys.len() <= 4 && grid.rows.len() <= 6 && grid.head.is_empty() {
             grid.band_header =
@@ -4248,13 +4474,39 @@ pub fn ruled_tables(
 
 /// Conservative closed rectangular topology. Partial edges invalidate the entire candidate.
 /// Limits bound both the Cartesian grid and edge/rule comparisons.
+pub(crate) fn dtrace(m: &str) {
+    if std::env::var_os("DMD_TRACE").is_some() {
+        eprintln!("TRACE {m}");
+    }
+}
+
 fn ruled_html(
     page: &Page,
     ids: &[usize],
     bbox: (f64, f64, f64, f64),
+    bands: &[f64],
     p: &Params,
     budget: &mut Budget,
 ) -> Result<Option<String>, ()> {
+    Ok(ruled_cells(page, ids, bbox, bands, &[], 0, p, budget)?.map(|c| c.0))
+}
+
+/// The cells of a closed lattice: the HTML, the anchor grid (a cell's text at its first row and
+/// column) and the column boundaries. `extra` are edges the page does not draw but the caller
+/// has evidence for; the first `head_rows` rows are written as `<thead>`.
+type RuledCells = (String, Grid, Vec<f64>);
+
+#[allow(clippy::too_many_arguments)]
+fn ruled_cells(
+    page: &Page,
+    ids: &[usize],
+    bbox: (f64, f64, f64, f64),
+    bands: &[f64],
+    extra: &[Rule],
+    head_rows: usize,
+    p: &Params,
+    budget: &mut Budget,
+) -> Result<Option<RuledCells>, ()> {
     macro_rules! charge {
         ($n:expr) => {
             if !budget.spend($n) {
@@ -4266,7 +4518,7 @@ fn ruled_html(
         ($e:expr) => {
             match $e {
                 Some(value) => value,
-                None => return Ok(None),
+                None => { crate::tables::dtrace("ruled_html decline applicable"); return Ok(None) }
             }
         };
     }
@@ -4275,15 +4527,16 @@ fn ruled_html(
     }
     let (x0, y0, x1, y1) = bbox;
     if page.rules_truncated == Some(true) || page.rules.len() > 2048 {
-        return Ok(None);
+        { crate::tables::dtrace("ruled_html decline L4278"); return Ok(None) };
     }
     let mut h = Vec::new();
     let mut v = Vec::new();
-    for q in &page.rules {
+    for q in page.rules.iter().chain(extra) {
         charge!(1);
         if q.boxed {
-            // Shading boundaries participate in discovery; do not erase their rows.
-            return Ok(None);
+            // A fill is not an edge. The caller's bands are checked against the stroked lattice
+            // below, so a row that only shading separates still declines.
+            continue;
         }
         // cp_slice counts the full string for each of the three channels.
         charge!(q.color.len().saturating_mul(3));
@@ -4311,8 +4564,18 @@ fn ruled_html(
     let xs = axis(v.iter().map(|q| q.0).chain([x0, x1]).collect());
     let ys = axis(h.iter().map(|q| q.0).chain([y0, y1]).collect());
     let (nc, nr) = (xs.len() - 1, ys.len() - 1);
-    if nc < 2 || nr < 2 || nc > 64 || nr > 64 || nc * nr > 1024 {
+    // Discovery also reads shading edges as row boundaries. Every band it found must be a
+    // stroked division here, or merging across it would erase a row.
+    charge!(bands.len().saturating_mul(ys.len().ilog2() as usize + 1));
+    if bands.iter().any(|b| {
+        let i = ys.partition_point(|y| *y < *b - 1.0);
+        !ys.get(i).is_some_and(|y| (*y - *b).abs() <= 1.0)
+    }) {
+        dtrace("ruled_html decline shading-only band");
         return Ok(None);
+    }
+    if nc < 2 || nr < 2 || nc > 64 || nr > 64 || nc * nr > 1024 {
+        { crate::tables::dtrace("ruled_html decline L4315"); return Ok(None) };
     }
     // Return absent, complete, or ambiguous. Never interpret a broken edge as a merge.
     let edge = |rules: &[(f64, f64, f64)], pos: f64, a: f64, b: f64, budget: &mut Budget| -> Result<Option<bool>, ()> {
@@ -4333,12 +4596,13 @@ fn ruled_html(
         seg.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut end = a;
         for (lo, hi) in seg {
-            if lo > end + 0.5 {
-                return Ok(None);
+            // strokes meet within a stroke's width (up to one point) at corners
+            if lo > end + 1.0 {
+                { crate::tables::dtrace("ruled_html decline L4337"); return Ok(None) };
             }
             end = end.max(hi);
         }
-        Ok(if end < b - 0.5 { None } else { Some(true) })
+        Ok(if end < b - 1.0 { None } else { Some(true) })
     };
     charge!(nc * nr * 4);
     let mut right = vec![false; nc * nr];
@@ -4346,15 +4610,15 @@ fn ruled_html(
     for r in 0..nr {
         for c in 0..nc {
             if r == 0 && !applicable!(edge(&h, ys[0], xs[c], xs[c + 1], budget)?) {
-                return Ok(None);
+                { crate::tables::dtrace("ruled_html decline L4349"); return Ok(None) };
             }
             if c == 0 && !applicable!(edge(&v, xs[0], ys[r], ys[r + 1], budget)?) {
-                return Ok(None);
+                { crate::tables::dtrace("ruled_html decline L4352"); return Ok(None) };
             }
             right[r * nc + c] = applicable!(edge(&v, xs[c + 1], ys[r], ys[r + 1], budget)?);
             down[r * nc + c] = applicable!(edge(&h, ys[r + 1], xs[c], xs[c + 1], budget)?);
             if (c == nc - 1 && !right[r * nc + c]) || (r == nr - 1 && !down[r * nc + c]) {
-                return Ok(None);
+                { crate::tables::dtrace("ruled_html decline L4357"); return Ok(None) };
             }
         }
     }
@@ -4393,13 +4657,13 @@ fn ruled_html(
             }
         }
         if count != (rb - ra + 1) * (cb - ca + 1) {
-            return Ok(None);
+            { crate::tables::dtrace("ruled_html decline L4396"); return Ok(None) };
         }
         for r in ra..=rb {
             for c in ca..=cb {
                 charge!(1);
                 if (c < cb && right[r * nc + c]) || (r < rb && down[r * nc + c]) {
-                    return Ok(None);
+                    { crate::tables::dtrace("ruled_html decline L4402"); return Ok(None) };
                 }
             }
         }
@@ -4419,14 +4683,14 @@ fn ruled_html(
             let x = (w.x0 + w.x1) / 2.;
             let y = (w.y0 + w.y1) / 2.;
             if x <= x0 || x >= x1 || y <= y0 || y >= y1 {
-                return Ok(None);
+                { crate::tables::dtrace("ruled_html decline L4422"); return Ok(None) };
             }
             let c = xs.partition_point(|a| *a < x).saturating_sub(1).min(nc - 1);
             let r = ys.partition_point(|a| *a < y).saturating_sub(1).min(nr - 1);
             let id = owner[r * nc + c];
             let (ra, rb, ca, cb) = rects[id];
             if w.x0 <= xs[ca] || w.x1 >= xs[cb + 1] || w.y0 <= ys[ra] || w.y1 >= ys[rb + 1] {
-                return Ok(None);
+                { crate::tables::dtrace("ruled_html decline L4429"); return Ok(None) };
             }
             words.entry(id).or_default().push(w.clone());
         }
@@ -4453,9 +4717,16 @@ fn ruled_html(
         charge!(text.len());
     }
     let rtl = rows_rtl(std::iter::once(texts.as_slice()));
-    let mut out = if rtl { "<table dir=\"rtl\">\n<tbody>\n".to_string() } else { "<table>\n<tbody>\n".to_string() };
+    let head_rows = if rects.iter().any(|q| q.0 < head_rows && q.1 >= head_rows) { 0 } else { head_rows.min(nr - 1) };
+    let mut out = if rtl { "<table dir=\"rtl\">\n".to_string() } else { "<table>\n".to_string() };
+    out.push_str(if head_rows > 0 { "<thead>\n" } else { "<tbody>\n" });
+    let mut anchors: Grid = vec![vec![String::new(); nc]; nr];
     for r in 0..nr {
         charge!(rects.len() + 1);
+        if head_rows > 0 && r == head_rows {
+            out.push_str("</thead>\n<tbody>\n");
+        }
+        let tag = if r < head_rows { "th" } else { "td" };
         out.push_str("<tr>");
         let mut cells: Vec<_> = rects.iter().enumerate().filter(|(_, q)| q.0 == r).collect();
         if rtl {
@@ -4463,7 +4734,9 @@ fn ruled_html(
         }
         for (i, &(ra, rb, ca, cb)) in cells {
             charge!(texts[i].len().saturating_mul(24) + 64);
-            out.push_str("<td");
+            anchors[ra][ca] = texts[i].clone();
+            out.push('<');
+            out.push_str(tag);
             if rb > ra {
                 out.push_str(&format!(" rowspan=\"{}\"", rb - ra + 1));
             }
@@ -4472,12 +4745,110 @@ fn ruled_html(
             }
             out.push('>');
             out.push_str(&crate::scripts::html_cell(&texts[i]));
-            out.push_str("</td>");
+            out.push_str("</");
+            out.push_str(tag);
+            out.push('>');
         }
         out.push_str("</tr>\n");
     }
     out.push_str("</tbody>\n</table>");
-    Ok(Some(out))
+    Ok(Some((out, anchors, xs)))
+}
+
+/// A header drawn as a closed grid over a body that is ruled only between its rows (hairlines
+/// under each row, no vertical rules): the header's columns go on down the body, the hairlines
+/// are its rows, and a body cell runs over the rows where no hairline crosses its column.
+/// Returns the cells, the body's lines and the body's bottom. The outer `None` is the budget.
+#[allow(clippy::too_many_arguments)]
+fn header_lattice_body(
+    page: &Page,
+    members: &[usize],
+    bbox: (f64, f64, f64, f64),
+    ys: &[f64],
+    v: &[VRule],
+    strokes: &[(f64, f64, f64)],
+    by_mid: &[(f64, usize)],
+    used: &[bool],
+    body: f64,
+    p: &Params,
+    budget: &mut Budget,
+) -> Option<Option<(RuledCells, Vec<usize>, f64)>> {
+    let (x0, y0, x1, y1) = bbox;
+    let width = x1 - x0;
+    if !budget.scan(strokes.len() + v.len()) {
+        return None;
+    }
+    // the body has no vertical rule: one would make it a grid of its own
+    if v.iter().any(|&(x, _, yb)| x0 - 1.0 <= x && x <= x1 + 1.0 && yb > y1 + 2.0) {
+        { dtrace("hlb none #1"); return Some(None); }
+    }
+    // the header's columns: the vertical rules that reach its bottom rule
+    let mut xs: Vec<f64> =
+        v.iter().filter(|&&(x, ya, yb)| x0 + 2.0 < x && x < x1 - 2.0 && ya < y1 - 2.0 && (yb - y1).abs() <= 1.5).map(|q| q.0).collect();
+    xs.sort_by(|a, b| fcmp(*a, *b));
+    xs.dedup_by(|a, b| (*a - *b).abs() <= 1.0);
+    if xs.is_empty() || xs.len() > 62 {
+        { dtrace("hlb none #2"); return Some(None); }
+    }
+    // the hairlines under the body's rows: (y, length inside the table)
+    let gap = p.rule_row_gap * body;
+    let mut rules: Vec<(f64, f64)> = Vec::new();
+    let mut last = y1;
+    for &(a, b, y) in &strokes[strokes.partition_point(|s| s.2 <= y1 + 1.0)..] {
+        if b < x0 || a > x1 {
+            continue;
+        }
+        if a < x0 - 2.0 || b > x1 + 2.0 || y - last > gap {
+            break;
+        }
+        match rules.last_mut() {
+            Some(r) if y - r.0 <= 1.0 => r.1 += b - a,
+            _ => rules.push((y, b - a)),
+        }
+        last = y;
+    }
+    rules.retain(|r| r.1 >= 0.5 * width);
+    rules.truncate(62);
+    // each band holds text, all of it inside the table; the body ends at the first empty band
+    let mut body_ids: Vec<usize> = Vec::new();
+    let mut bottom = y1;
+    let mut kept = 0;
+    for &(y, _) in &rules {
+        let lo = by_mid.partition_point(|&(m, _)| m <= bottom);
+        let hi = by_mid.partition_point(|&(m, _)| m < y).max(lo);
+        if !budget.scan(hi - lo) {
+            return None;
+        }
+        let ids: Vec<usize> = by_mid[lo..hi]
+            .iter()
+            .map(|&(_, i)| i)
+            .filter(|&i| !used[i] && page.lines[i].x1 > x0 && page.lines[i].x0 < x1)
+            .collect();
+        if ids.is_empty() || ids.iter().any(|&i| page.lines[i].x0 < x0 - 1.0 || page.lines[i].x1 > x1 + 1.0) {
+            break;
+        }
+        // the candidate may already hold lines under its last rule
+        body_ids.extend(ids.into_iter().filter(|i| !members.contains(i)));
+        bottom = y;
+        kept += 1;
+    }
+    dtrace(&format!("hlb xs={xs:?} rules={rules:?} kept={kept}"));
+    if kept == 0 {
+        { dtrace("hlb none #3"); return Some(None); }
+    }
+    let edge = |a: f64, b: f64, c: f64, d: f64| Rule { x0: a, y0: b, x1: c, y1: d, color: "#000000".to_string(), boxed: false };
+    let mut extra: Vec<Rule> = xs.iter().chain([&x0, &x1]).map(|&x| edge(x - 0.25, y1, x + 0.25, bottom)).collect();
+    if rules[kept - 1].1 < 0.98 * width {
+        extra.push(edge(x0, bottom - 0.25, x1, bottom + 0.25));
+    }
+    let mut all = members.to_vec();
+    all.extend(body_ids.iter().copied());
+    let mut bands = ys.to_vec();
+    bands.extend(rules[..kept].iter().map(|r| r.0));
+    let Ok(cells) = ruled_cells(page, &all, (x0, y0, x1, bottom), &bands, &extra, ys.len() - 1, p, budget) else {
+        return None;
+    };
+    Some(cells.map(|c| (c, body_ids, bottom)))
 }
 
 #[cfg(test)]
@@ -4545,7 +4916,7 @@ mod span_tests {
             };
             page.lines.push(Rc::new(Line::new(vec![word], 0, 0)));
         }
-        let html = ruled_html(&page, &[0, 1, 2], (0., 0., 300., 300.), &Params::default(), &mut Budget::new(100_000.))
+        let html = ruled_html(&page, &[0, 1, 2], (0., 0., 300., 300.), &[], &Params::default(), &mut Budget::new(100_000.))
             .unwrap()
             .unwrap();
         assert_eq!(html.matches("<tr>").count(), 3);
@@ -4562,7 +4933,7 @@ mod span_tests {
                 rule.x0 = 256.48;
             }
         }
-        let html = ruled_html(&page, &[], (0., 0., 300., 300.), &Params::default(), &mut Budget::new(100_000.))
+        let html = ruled_html(&page, &[], (0., 0., 300., 300.), &[], &Params::default(), &mut Budget::new(100_000.))
             .unwrap()
             .unwrap();
         assert_eq!(html.matches("<td").count(), 6, "{html}");
@@ -4573,13 +4944,13 @@ mod span_tests {
     fn actual_work_and_exhaustion() {
         let mut page = fixture();
         let mut budget = Budget::new(100_000.);
-        assert!(ruled_html(&page, &[], (0., 0., 300., 300.), &Params::default(), &mut budget).unwrap().is_some());
+        assert!(ruled_html(&page, &[], (0., 0., 300., 300.), &[], &Params::default(), &mut budget).unwrap().is_some());
         assert!(budget.used < 10_000);
         let mut tiny = Budget::new(1.);
-        assert!(ruled_html(&page, &[], (0., 0., 300., 300.), &Params::default(), &mut tiny).is_err());
+        assert!(ruled_html(&page, &[], (0., 0., 300., 300.), &[], &Params::default(), &mut tiny).is_err());
         page.rules[0].boxed = true;
         let mut tiny = Budget::new(1.);
-        assert_eq!(ruled_html(&page, &[], (0., 0., 300., 300.), &Params::default(), &mut tiny), Ok(None));
+        assert_eq!(ruled_html(&page, &[], (0., 0., 300., 300.), &[], &Params::default(), &mut tiny), Ok(None));
         assert_eq!(tiny.used, 1);
     }
     #[test]
@@ -4587,14 +4958,14 @@ mod span_tests {
         let mut page = fixture();
         page.rules[0].color = format!("#000000{}", "x".repeat(100_000));
         let mut budget = Budget::new(100_000.);
-        assert!(ruled_html(&page, &[], (0., 0., 300., 300.), &Params::default(), &mut budget).is_err());
+        assert!(ruled_html(&page, &[], (0., 0., 300., 300.), &[], &Params::default(), &mut budget).is_err());
         assert_eq!(budget.used, 1 + 3 * page.rules[0].color.len() as u64);
     }
     #[test]
     fn combined_empty_geometry_and_rejection() {
         let mut page = fixture();
         let render = |p: &Page| {
-            ruled_html(p, &[], (0., 0., 300., 300.), &Params::default(), &mut Budget::new(f64::INFINITY)).unwrap()
+            ruled_html(p, &[], (0., 0., 300., 300.), &[], &Params::default(), &mut Budget::new(f64::INFINITY)).unwrap()
         };
         let html = render(&page).unwrap();
         assert!(html.contains("rowspan=\"2\" colspan=\"2\""));

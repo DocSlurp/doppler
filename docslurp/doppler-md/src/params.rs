@@ -251,6 +251,12 @@ params! {
     /// lines join with spaces, a header word between columns stays in the cell over it, and an
     /// upper header cell spanning several columns is compounded over each (`colspan` in HTML)
     ruled_header_spans: flag = true,
+    /// a table read from its gutters: a header label set over several columns' own labels is a
+    /// spanning cell (`colspan` in HTML, compounded over each column in a pipe table)
+    gutter_header_spans: flag = true,
+    /// a boxed header over a body ruled only between its rows: the header's columns go on down the
+    /// body, and a body cell runs over the rows no rule divides it from (`rowspan` in HTML)
+    ruled_body_spans: flag = true,
     /// the lines of a ruled cell read one by one and joined as a paragraph's lines are
     ruled_cell_lines: flag = true,
     /// a band of one-cell lines side by side on a baseline is a row, not a caption between tables
