@@ -89,6 +89,9 @@ fn a_script_split_onto_its_own_line_rejoins_its_word() {
         line(&[("21", 128.0, 136.0, 7.0, 96.4, true)]),
     );
     assert_eq!(convert(&page(&body, "")), "total 1.1 · 10²¹ FLOPs");
+    let mut off = Params::default();
+    off.scripts = false;
+    assert_eq!(to_markdown_report_with(&page(&body, ""), &off, &Options::default()).0[0], "21\n\ntotal 1.1 · 10 FLOPs");
     // a word of letters on its own line stays a line of its own
     let body = format!(
         "{}{}",
@@ -537,4 +540,42 @@ fn a_link_cut_by_a_paragraph_break_stays_plain_text() {
     // lines of one paragraph keep the link over both
     let md = lines(112.0);
     assert!(md.contains("[a reference that goes on](https://a.example/ref)"), "{md}");
+}
+
+#[test]
+fn scripts_leave_two_column_layout_and_work_unchanged() {
+    let mut body = String::new();
+    for x in [72., 330.] {
+        for i in 0..12 {
+            let y = 100. + 14. * i as f64;
+            body += &line(&[
+                (if x < 300. { "Left" } else { "Right" }, x, x + 24., 10., y, true),
+                ("acceleration", x + 28., x + 84., 10., y, true),
+                ("in", x + 87., x + 95., 10., y, true),
+                ("m/s", x + 98., x + 114., 10., y, false),
+                ("2", x + 114., x + 118., 7., y - 3.6, false),
+                (".", x + 118., x + 120., 10., y, false),
+            ]);
+        }
+    }
+    let xml = page(&body, "");
+    let mut params = Params::default();
+    let options = Options { tables: TableFormat::Html, table_markers: true, ..Options::default() };
+    let (on, formatted) = to_markdown_report_with(&xml, &params, &options);
+    params.scripts = false;
+    let (off, plain) = to_markdown_report_with(&xml, &params, &options);
+    assert!(on[0].contains("m/s²."), "{}", on[0]);
+    assert_eq!(on[0].replace('²', "2"), off[0]);
+    assert_eq!(formatted.doc_work, plain.doc_work);
+}
+
+#[test]
+fn a_script_beside_a_link_preserves_both() {
+    let body = line(&[
+        ("Volume", 72., 105., 10., 100., true),
+        ("cm", 110., 120., 10., 100., false),
+        ("3", 120., 124., 7., 96.4, true),
+    ]);
+    let link = r#"<link xMin="72" yMin="88" xMax="105" yMax="103" uri="https://example.org"/>"#;
+    assert_eq!(convert(&page(&body, link)), "[Volume](https://example.org) cm³");
 }

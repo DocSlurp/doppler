@@ -1408,10 +1408,6 @@ impl<'p> Converter<'p> {
         // links and form fields (pdftotext -annots), before anything reads the words
         annots::assign_links(&mut page);
         annots::place_fields(&mut page);
-        // (with --math, only pages without glyph records: math reads scripts from those)
-        if self.p.scripts && (!self.o.math || page.glyphs.is_empty()) {
-            scripts::rewrite_page(&mut page, self.p);
-        }
         if page.lines.iter().any(|l| !l.words.is_empty()) {
             self.text_pages += 1;
         }
@@ -1581,6 +1577,8 @@ impl<'p> Converter<'p> {
     fn write_page(&mut self, pi: usize, mut page: Page, m: &Margins, out: &mut dyn FnMut(usize, String)) {
         // the hyphenated words of the window, for line-end hyphens in prose
         let page_params = Params {
+            // With glyph records the math pass already owns scripts.
+            scripts: self.p.scripts && (!self.o.math || page.glyphs.is_empty()),
             display_math_paragraphs: self.o.math || self.p.display_math_paragraphs,
             hyphen_words: if self.p.dehyphenate { Some(self.counts.hyphens.clone()) } else { None },
             ..self.p.clone()
@@ -1741,6 +1739,9 @@ impl<'p> Converter<'p> {
                     if self.report.tables_dropped > 0 && self.report.first_dropped_table_page.is_none() {
                         self.report.first_dropped_table_page = Some(marked);
                     }
+                }
+                if p.scripts {
+                    scripts::format_blocks(&mut layout.blocks, &page, p, self.join_tables.is_some());
                 }
                 Ok(layout)
             }

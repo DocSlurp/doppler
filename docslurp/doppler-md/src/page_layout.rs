@@ -21,6 +21,8 @@ use crate::tables::{Table, find_tables_within, grid_html, grid_markdown_with, ru
 #[derive(Clone, Debug)]
 pub(crate) struct PlacedTable {
     pub table: Rc<Table>,
+    /// Optional display grid, never used to decide which tables join.
+    pub script_rows: Option<crate::tables::Grid>,
     pub x0: f64,
     pub x1: f64,
     pub y0: f64,
@@ -186,6 +188,7 @@ impl PageLayout {
                         y1,
                         header: None,
                         ruled: true,
+                        script_rows: None,
                         quality: None,
                     });
                     ruled.push(table.clone());
@@ -893,7 +896,17 @@ fn assign_region(
             if repeats_panel_labels(&grid, y0, ruled, budget)? {
                 continue;
             }
-            let table = PlacedTable { table: Rc::new(grid), x0, x1, y0, y1, header: None, ruled: false, quality: None };
+            let table = PlacedTable {
+                table: Rc::new(grid),
+                x0,
+                x1,
+                y0,
+                y1,
+                header: None,
+                ruled: false,
+                script_rows: None,
+                quality: None,
+            };
             // Gutter tables sort at x=0 on a tied top edge, while title tests use their
             // actual extent. These placements no longer participate in region splitting.
             let placement = Elem { line: None, table: Some(Placed::Table(Rc::new(table))), x0: 0.0, x1, y0, y1: y0 };
@@ -1013,31 +1026,35 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool,
             let words = linked.next().unwrap_or_default();
             let one = match block {
                 Block::Rendered(parts) => return parts.to_vec(),
-                Block::Table(t) => match (tables, t.header) {
-                    (TableFormat::Html, header) => {
-                        if header.is_none() && !t.table.head.is_empty() && !t.table.rows.is_empty() {
-                            // the rules' own reading of the cells (header and body spans) when
-                            // they close every cell, else the multi-level header
-                            t.table
-                                .spans
-                                .clone()
-                                .unwrap_or_else(|| crate::tables::head_html(&t.table.head, &t.table.rows[1..].to_vec()))
-                        } else if header.is_none() && t.table.header_row && t.table.rows.len() > 1 {
-                            grid_html(Some(&t.table.rows[0]), &t.table.rows[1..].to_vec())
-                        } else if header.is_none() {
-                            t.table.spans.clone().unwrap_or_else(|| grid_html(None, &t.table.rows))
-                        } else {
-                            grid_html(header.as_deref(), &t.table.rows)
+                Block::Table(mut t) => {
+                    if let Some(rows) = t.script_rows.take() {
+                        Rc::make_mut(&mut t.table).rows = rows;
+                    }
+                    match (tables, t.header) {
+                        (TableFormat::Html, header) => {
+                            if header.is_none() && !t.table.head.is_empty() && !t.table.rows.is_empty() {
+                                // the rules' own reading of the cells (header and body spans) when
+                                // they close every cell, else the multi-level header
+                                t.table.spans.clone().unwrap_or_else(|| {
+                                    crate::tables::head_html(&t.table.head, &t.table.rows[1..].to_vec())
+                                })
+                            } else if header.is_none() && t.table.header_row && t.table.rows.len() > 1 {
+                                grid_html(Some(&t.table.rows[0]), &t.table.rows[1..].to_vec())
+                            } else if header.is_none() {
+                                t.table.spans.clone().unwrap_or_else(|| grid_html(None, &t.table.rows))
+                            } else {
+                                grid_html(header.as_deref(), &t.table.rows)
+                            }
+                        }
+                        (TableFormat::Gfm, None) => grid_markdown_with(&t.table.rows, math),
+                        (TableFormat::Gfm, Some(header)) => {
+                            let mut rows = Vec::with_capacity(t.table.rows.len() + 1);
+                            rows.push(header);
+                            rows.extend(t.table.rows.iter().cloned());
+                            grid_markdown_with(&rows, math)
                         }
                     }
-                    (TableFormat::Gfm, None) => grid_markdown_with(&t.table.rows, math),
-                    (TableFormat::Gfm, Some(header)) => {
-                        let mut rows = Vec::with_capacity(t.table.rows.len() + 1);
-                        rows.push(header);
-                        rows.extend(t.table.rows.iter().cloned());
-                        grid_markdown_with(&rows, math)
-                    }
-                },
+                }
                 Block::Text { text, caption, heading, list, .. } => {
                     // links last: every decision above was made on the plain text
                     let text = crate::annots::link_text(&text, &words, seal);
@@ -1628,6 +1645,7 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
             y1: b.y1,
             header: None,
             ruled: false,
+            script_rows: None,
             quality: None,
         });
     }
@@ -1640,6 +1658,7 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
             y1: b.y1,
             header: None,
             ruled: false,
+            script_rows: None,
             quality: None,
         });
     }
@@ -1740,6 +1759,7 @@ fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<Place
         y1: b.y1,
         header: None,
         ruled: b.ruled,
+        script_rows: None,
         quality: None,
     })
 }
@@ -1758,6 +1778,7 @@ mod grouped_label_tests {
             y1: 20.,
             header: None,
             ruled: false,
+            script_rows: None,
             quality: None,
         };
         let body = placed(Table {
@@ -1821,6 +1842,7 @@ mod grouped_label_tests {
                 y1: 20.,
                 header: None,
                 ruled: false,
+                script_rows: None,
                 quality: None,
             })
         };

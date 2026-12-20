@@ -4407,6 +4407,9 @@ fn ruled_html(
     }
     charge!(rects.len() + sort_work(ids.len()));
     let mut texts = vec![String::new(); rects.len()];
+    // This HTML is cached before block rendering. Keep the original cell
+    // strings for direction and budget checks, even when decorating them.
+    let mut display = p.scripts.then(|| vec![String::new(); rects.len()]);
     // Baseline order, with Line::text retaining each line's bidi ordering.
     let mut ordered = ids.to_vec();
     ordered.sort_by(|a, b| page.lines[*a].base().total_cmp(&page.lines[*b].base()));
@@ -4438,7 +4441,13 @@ fn ruled_html(
             for w in &ws {
                 charge!(w.text.len().saturating_mul(4));
             }
-            let line = line_text(ws);
+            let source = Line::new(ws, 0, 0);
+            let line = strip(source.text()).to_string();
+            if let Some(grid) = &mut display {
+                let decorated = crate::scripts::rewrite_line(&source, p);
+                let shown = decorated.as_ref().map_or(line.as_str(), |l| strip(l.text()));
+                crate::prose::append_line(&mut grid[i], shown, p);
+            }
             if texts[i].is_empty() {
                 texts[i] = line;
             } else {
@@ -4471,7 +4480,7 @@ fn ruled_html(
                 out.push_str(&format!(" colspan=\"{}\"", cb - ca + 1));
             }
             out.push('>');
-            out.push_str(&crate::scripts::html_cell(&texts[i]));
+            out.push_str(&crate::scripts::html_cell(&display.as_ref().unwrap_or(&texts)[i]));
             out.push_str("</td>");
         }
         out.push_str("</tr>\n");
@@ -4550,6 +4559,21 @@ mod span_tests {
             .unwrap();
         assert_eq!(html.matches("<tr>").count(), 3);
         assert!(html.contains("<td rowspan=\"2\" colspan=\"2\">first line second line third line</td>"), "{html}");
+        let base = page.lines[0].words[0].clone();
+        let exponent = Word { text: "2".into(), x0: 80., x1: 84., size: 7., base: base.base - 3.6, ..base.clone() };
+        page.lines[0] = Rc::new(Line::new(vec![base, exponent], 0, 0));
+        let render = |scripts| {
+            let mut p = Params::default();
+            p.scripts = scripts;
+            let mut budget = Budget::new(100_000.);
+            let html = ruled_html(&page, &[0, 1, 2], (0., 0., 300., 300.), &p, &mut budget).unwrap().unwrap();
+            (html, budget.used)
+        };
+        let (on, work) = render(true);
+        let (off, plain_work) = render(false);
+        assert!(on.contains(r#"<td rowspan="2" colspan="2">first line² second line third line</td>"#), "{on}");
+        assert!(!off.contains('²'));
+        assert_eq!(work, plain_work);
     }
     #[test]
     fn rounded_one_point_stroke_preserves_the_column_boundary() {
