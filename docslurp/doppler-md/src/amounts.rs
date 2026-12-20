@@ -191,7 +191,7 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
         .collect();
     cols.extend(anchors(&mut rest, tol));
     cols.sort_by(|a, b| fcmp(*a, *b));
-    cols.dedup_by(|b, a| *b - *a <= 2.0 * tol);
+    cols.dedup_by(|b, a| *b - *a <= 0.5 * tol);
     if cols.is_empty() {
         return Some(Vec::new());
     }
@@ -207,7 +207,7 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
         let years = !values.is_empty() && values.iter().all(|v| v.year);
         // text set in two places on the line (another column of the page) is not one label
         let label_end = values.first().map_or(r.words.len(), |v| v.start);
-        let apart = r.words[..label_end].windows(2).any(|w| w[1].x0 - w[0].x1 > 3.0 * pmax(w[0].size, 1.0));
+        let apart = r.words[..label_end].windows(2).any(|w| w[1].x0 - w[0].x1 > 1.5 * pmax(w[0].size, 1.0));
         let kind = if apart {
             Kind::Other
         } else if values.is_empty() {
@@ -236,6 +236,7 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
         (lo, hi)
     };
     let amounts = |k: usize| matches!(items[k].kind, Kind::Values(..)) && !items[k].years;
+    if std::env::var_os("DMD_TRACE").is_some() { for (i, it) in items.iter().enumerate() { eprintln!("TRACE item {i} base={:.0} {} zone={:.0} {:?}", rows[i].base, match &it.kind { Kind::Values(l, v) => format!("V[{l}] {:?}", v), Kind::Text(t) => format!("T[{t}]"), Kind::Other => format!("OTHER {:?}", parsed[i].words.iter().map(|w| w.text.to_string()).collect::<Vec<_>>()) }, it.zone, parsed[i].values.iter().map(|v| (v.text.clone(), v.x1 as i64, v.col as i64)).collect::<Vec<_>>()); } eprintln!("TRACE cols {:?}", cols.iter().map(|c| *c as i64).collect::<Vec<_>>()); }
     let mut out = Vec::new();
     let mut k = 0;
     while k < rows.len() {
@@ -276,14 +277,19 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
         // label lines stay left of the amounts
         let mut stop = last + 1;
         let mut seen = start;
+        // (their last words may stand under the currency signs, not under the digits)
+        let digits = (start..=last)
+            .filter(|&i| amounts(i))
+            .filter_map(|i| parsed[i].values.iter().find(|v| v.col != usize::MAX).map(|v| v.num))
+            .fold(f64::INFINITY, pmin);
         for i in start..=last {
-            let wide = |i: usize| !amounts(i) && extent(i).1 > zone - 0.5 * size;
+            let wide = |i: usize| !amounts(i) && extent(i).1 > digits - 0.5 * size;
             if amounts(i) {
                 seen = i;
             } else if wide(i) {
                 // one short line among the rows is a section label running under the amounts
                 let words: usize = rows[i].cells.iter().map(|c| c.words.len()).sum();
-                if words > 12 || wide(i - 1) || wide(i + 1) {
+                if words > 12 || (wide(i - 1) && wide(i + 1)) || (i >= 2 && wide(i - 1) && wide(i - 2)) {
                     stop = seen + 1;
                     break;
                 }
@@ -309,7 +315,8 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
         // a statement, not any table of numbers: labels standing alone or wrapping among the
         // rows, or currency signs set apart from their amounts
         let statement = body.iter().any(|&i| matches!(items[i].kind, Kind::Text(_)))
-            || lines.iter().any(|&i| parsed[i].words.iter().any(|w| sign(&w.text)));
+            || lines.iter().any(|&i| parsed[i].words.iter().any(|w| sign(&w.text)))
+            || lines.iter().any(|&i| parsed[i].values.iter().any(|v| v.col != usize::MAX && v.text.chars().next().is_some_and(|c| sign(&c.to_string()))));
         // digits grouped by spaces (`7 302,04`) are not read here
         let spaced = lines.iter().any(|&i| {
             parsed[i].values.windows(2).any(|w| w[1].col != usize::MAX && w[0].col != usize::MAX && w[1].num - w[0].x1 < 0.6 * size && w[1].num == w[1].x0)
@@ -508,6 +515,9 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
                         if let Some(row) = grid.last_mut() {
                             row[0] = format!("{} {t}", row[0]);
                         }
+                    } else if let Some(open) = pending.last_mut().filter(|o| continues(t) && !t.is_empty() && !o.ends_with(':')) {
+                        // a label line going on from the label line above it
+                        *open = format!("{open} {t}");
                     } else {
                         pending.push(t.clone());
                         above_values = false;
