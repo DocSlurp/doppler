@@ -9,10 +9,22 @@ use std::time::{Duration, Instant};
 use doppler_md::model::Parser;
 use doppler_md::{Converter, Options, Params, TableFormat, Window, to_markdown_report_with};
 
-const MATH: Options =
-    Options { tables: TableFormat::Gfm, math: true, markers: false, table_markers: false, page_markers: false, first_page: None };
-const PLAIN: Options =
-    Options { tables: TableFormat::Gfm, math: false, markers: false, table_markers: false, page_markers: false, first_page: None };
+const MATH: Options = Options {
+    tables: TableFormat::Gfm,
+    math: true,
+    markers: false,
+    table_markers: false,
+    page_markers: false,
+    first_page: None,
+};
+const PLAIN: Options = Options {
+    tables: TableFormat::Gfm,
+    math: false,
+    markers: false,
+    table_markers: false,
+    page_markers: false,
+    first_page: None,
+};
 
 /// One glyph: x, advance, font id, text, glyph name, optional baseline and size overrides.
 #[derive(Clone)]

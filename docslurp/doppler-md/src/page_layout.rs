@@ -930,7 +930,8 @@ pub(crate) fn finish_region(items: Vec<FlowItem>, p: &Params) -> Vec<Block> {
     let mut previous_table = false;
     while let Some(item) = items.next() {
         match item {
-            FlowItem::Table(table) => {
+            FlowItem::Table(mut table) => {
+                Rc::make_mut(&mut table.table).even_spans = p.even_header_spans;
                 out.push(Block::Table(table));
                 previous_table = true;
             }
@@ -1013,31 +1014,12 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool,
             let words = linked.next().unwrap_or_default();
             let one = match block {
                 Block::Rendered(parts) => return parts.to_vec(),
-                Block::Table(t) => match (tables, t.header) {
-                    (TableFormat::Html, header) => {
-                        if header.is_none() && !t.table.head.is_empty() && !t.table.rows.is_empty() {
-                            // the rules' own reading of the cells (header and body spans) when
-                            // they close every cell, else the multi-level header
-                            t.table
-                                .spans
-                                .clone()
-                                .unwrap_or_else(|| crate::tables::head_html(&t.table.head, &t.table.rows[1..].to_vec()))
-                        } else if header.is_none() && t.table.header_row && t.table.rows.len() > 1 {
-                            grid_html(Some(&t.table.rows[0]), &t.table.rows[1..].to_vec())
-                        } else if header.is_none() {
-                            t.table.spans.clone().unwrap_or_else(|| grid_html(None, &t.table.rows))
-                        } else {
-                            grid_html(header.as_deref(), &t.table.rows)
-                        }
+                Block::Table(mut t) => {
+                    if tables == TableFormat::Html && t.header.is_none() && t.table.even_spans {
+                        crate::tables::infer_header_levels(Rc::make_mut(&mut t.table));
                     }
-                    (TableFormat::Gfm, None) => grid_markdown_with(&t.table.rows, math),
-                    (TableFormat::Gfm, Some(header)) => {
-                        let mut rows = Vec::with_capacity(t.table.rows.len() + 1);
-                        rows.push(header);
-                        rows.extend(t.table.rows.iter().cloned());
-                        grid_markdown_with(&rows, math)
-                    }
-                },
+                    render_table(t, tables, math)
+                }
                 Block::Text { text, caption, heading, list, .. } => {
                     // links last: every decision above was made on the plain text
                     let text = crate::annots::link_text(&text, &words, seal);
@@ -1055,6 +1037,34 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool,
             vec![one]
         })
         .collect()
+}
+
+fn render_table(t: PlacedTable, tables: TableFormat, math: bool) -> String {
+    match (tables, t.header) {
+        (TableFormat::Html, header) => {
+            if header.is_none() && !t.table.head.is_empty() && !t.table.rows.is_empty() {
+                // the rules' own reading of the cells (header and body spans) when
+                // they close every cell, else the multi-level header
+                t.table
+                    .spans
+                    .clone()
+                    .unwrap_or_else(|| crate::tables::head_html(&t.table.head, &t.table.rows[1..].to_vec()))
+            } else if header.is_none() && t.table.header_row && t.table.rows.len() > 1 {
+                grid_html(Some(&t.table.rows[0]), &t.table.rows[1..].to_vec())
+            } else if header.is_none() {
+                t.table.spans.clone().unwrap_or_else(|| grid_html(None, &t.table.rows))
+            } else {
+                grid_html(header.as_deref(), &t.table.rows)
+            }
+        }
+        (TableFormat::Gfm, None) => grid_markdown_with(&t.table.rows, math),
+        (TableFormat::Gfm, Some(header)) => {
+            let mut rows = Vec::with_capacity(t.table.rows.len() + 1);
+            rows.push(header);
+            rows.extend(t.table.rows.iter().cloned());
+            grid_markdown_with(&rows, math)
+        }
+    }
 }
 
 /// A header level read from one line: (first column, last column, text) per cell.

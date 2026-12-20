@@ -192,11 +192,7 @@ impl FurnitureLines {
             self.margins_truncated = true;
             return;
         }
-        if !page.height.is_finite()
-            || page.height <= 1.0
-            || !page.width.is_finite()
-            || page.width <= 1.0
-        {
+        if !page.height.is_finite() || page.height <= 1.0 || !page.width.is_finite() || page.width <= 1.0 {
             return;
         }
         let body = if body_size.is_finite() && body_size >= 0.5 { body_size } else { 10.0 };
@@ -437,7 +433,11 @@ impl FurnitureLines {
             }
         }
         if margins_written == 0 && !margins_truncated {
-            s.push_str(&format!("{{\"type\":\"end\",\"lines\":{},\"truncated\":{}}}\n", self.lines.len(), self.truncated));
+            s.push_str(&format!(
+                "{{\"type\":\"end\",\"lines\":{},\"truncated\":{}}}\n",
+                self.lines.len(),
+                self.truncated
+            ));
         } else {
             s.push_str(&format!(
                 "{{\"type\":\"end\",\"lines\":{},\"truncated\":{},\"margins\":{},\"marginsTruncated\":{}}}\n",

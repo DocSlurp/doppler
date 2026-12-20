@@ -865,6 +865,8 @@ pub struct Table {
     /// not a table: columns of running text, read column by column as these paragraphs
     /// ([`prose_columns`]); the layout writes them in the table's place
     pub prose: Vec<String>,
+    /// HTML output may read evenly dividing header spans from the grid ([`infer_header_levels`])
+    pub even_spans: bool,
 }
 
 /// One cell of a multi-level table header: its text, its first column and header row, and how
@@ -981,6 +983,169 @@ fn fold_sign_columns(grid: &mut Grid) {
     }
 }
 
+/// The header levels of a grid whose cells are not drawn, from its text alone, for HTML output.
+/// The rows above the first row of values are the header. Its row with the most labels names
+/// the columns; a row with fewer labels spans them when its labels divide those columns evenly,
+/// each label standing over its own share (`2009 | 2008` over `High | Low | High | Low`), and
+/// a unit note cut by the gutters (`(In | thousands)`) is one cell over them all. A column of
+/// currency signs is first folded into the amounts after it. Nothing changes unless a label
+/// spans; rows whose labels neither match the columns nor divide them leave the grid as it was.
+pub(crate) fn infer_header_levels(t: &mut Table) {
+    const MAX_HEADER: usize = 5;
+    if t.spans.is_some() || !t.prose.is_empty() || t.rows.is_empty() {
+        return;
+    }
+    let mut rows = t.rows.clone();
+    match t.head.len() {
+        0 if t.header_row => return,
+        0 => {}
+        // one level read by another path: its cells once each, the levels under it still in the body
+        1 => {
+            // several labels, one already spanning: that reading had the rules to go by
+            if t.head[0].iter().filter(|c| !c.text.is_empty()).count() >= 2 && t.head[0].iter().any(|c| c.colspan >= 2)
+            {
+                return;
+            }
+            let mut top = vec![String::new(); rows[0].len()];
+            for c in &t.head[0] {
+                if let Some(slot) = top.get_mut(c.col) {
+                    *slot = c.text.clone();
+                }
+            }
+            rows[0] = top;
+        }
+        _ => return,
+    }
+    let n = rows[0].len();
+    if n < 3 || rows.len() < 4 || rows.iter().any(|r| r.len() != n) || t.cols.len() != n {
+        return;
+    }
+    let value = |c: &String| numeric(c) && !year_label(c);
+    let data = |r: &Vec<String>| r[1..].iter().any(value);
+    let Some(mut b) = rows.iter().position(data) else { return };
+    // a label alone in the first column under the header's first row opens the body
+    if let Some(section) = (1..b).find(|&i| !rows[i][0].is_empty() && rows[i][1..].iter().all(String::is_empty)) {
+        b = section;
+    }
+    if !(2..=MAX_HEADER).contains(&b) || rows.len() < b + 2 {
+        return;
+    }
+    // a unit note the gutters cut into several cells
+    let mut note = vec![false; b];
+    for (i, r) in rows[..b].iter_mut().enumerate() {
+        let at: Vec<usize> = (1..n).filter(|&k| !r[k].is_empty()).collect();
+        if at.len() < 2 {
+            continue;
+        }
+        let text = at.iter().map(|&k| strip(&r[k])).collect::<Vec<_>>().join(" ");
+        if text.starts_with('(')
+            && text.ends_with(')')
+            && text.matches('(').count() == 1
+            && text.matches(')').count() == 1
+        {
+            for &k in &at[1..] {
+                r[k].clear();
+            }
+            r[at[0]] = text;
+            note[i] = true;
+        }
+    }
+    let mut cols = t.cols.clone();
+    // currency signs in a column of their own, judged on the body alone
+    let mut k = 1;
+    while k + 1 < rows[0].len() {
+        let body = &rows[b..];
+        let signs = body.iter().filter(|r| sign_cell(&r[k])).count();
+        let fold = signs > 0
+            && body.iter().all(|r| r[k].is_empty() || (sign_cell(&r[k]) && !r[k + 1].is_empty()))
+            && rows[..b].iter().all(|r| r[k].is_empty() || r[k + 1].is_empty());
+        if fold {
+            for (i, r) in rows.iter_mut().enumerate() {
+                let cell = r.remove(k);
+                if i < b {
+                    if !cell.is_empty() {
+                        r[k] = cell;
+                    }
+                } else if !cell.is_empty() {
+                    r[k] = format!("{}{}", strip(&cell), strip(&r[k]));
+                }
+            }
+            cols[k + 1].0 = cols[k].0;
+            cols.remove(k);
+        } else {
+            k += 1;
+        }
+    }
+    let n = cols.len();
+    if n < 3 {
+        {
+            return;
+        }
+    }
+    let filled = |r: &Vec<String>| (1..n).filter(|&k| !r[k].is_empty()).collect::<Vec<usize>>();
+    let Some(leaf) = (0..b).filter(|&i| !note[i]).max_by_key(|&i| (filled(&rows[i]).len(), i)) else { return };
+    let names = filled(&rows[leaf]);
+    if names.len() < 2 {
+        {
+            return;
+        }
+    }
+    let (first, last) = (names[0], names[names.len() - 1]);
+    let lone_spans_all = t.head.len() == 1 || rows[leaf][0].is_empty();
+    let mut head: Vec<Vec<HeadCell>> = Vec::new();
+    let mut spanning = false;
+    for (i, r) in rows[..b].iter().enumerate() {
+        let at = filled(r);
+        let one = |k: usize| HeadCell { text: r[k].clone(), col: k, colspan: 1, rowspan: 1 };
+        let mut level = vec![one(0)];
+        let even = at.len() >= 2 && names.len() % at.len() == 0 && names.len() / at.len() >= 2;
+        if i == leaf || at.is_empty() || (at.len() == names.len() && !note[i]) {
+            level.extend((1..n).map(one));
+        } else if (note[i] || at.len() == 1)
+            && (first..=last).contains(&at[0])
+            // a lone label over columns that also name the first column may cover only some of them
+            && (note[i] || lone_spans_all)
+        {
+            level.extend((1..first).map(one));
+            level.push(HeadCell { text: r[at[0]].clone(), col: first, colspan: last - first + 1, rowspan: 1 });
+            level.extend((last + 1..n).map(one));
+            spanning = true;
+        } else if even && i < leaf {
+            let g = names.len() / at.len();
+            if !at.iter().enumerate().all(|(j, k)| (names[j * g]..=names[(j + 1) * g - 1]).contains(k)) {
+                {
+                    return;
+                }
+            }
+            level.extend((1..first).map(one));
+            for (j, &k) in at.iter().enumerate() {
+                // each share runs up to the next one's first column
+                let start = names[j * g];
+                let end = if j + 1 < at.len() { names[(j + 1) * g] } else { last + 1 };
+                level.push(HeadCell { text: r[k].clone(), col: start, colspan: end - start, rowspan: 1 });
+            }
+            level.extend((last + 1..n).map(one));
+            spanning = true;
+        } else {
+            {
+                return;
+            }
+        }
+        head.push(level);
+    }
+    if !spanning {
+        {
+            return;
+        }
+    }
+    let mut grid = vec![compound_header(&head, n)];
+    grid.extend(rows.drain(b..));
+    t.rows = grid;
+    t.cols = cols;
+    t.head = head;
+    t.header_row = true;
+}
+
 /// Drop the columns no row fills, keeping the intervals of the others.
 pub(crate) fn keep_filled(mut grid: Grid, cols: &[(f64, f64)], header_row: bool) -> Table {
     fold_sign_columns(&mut grid);
@@ -995,6 +1160,7 @@ pub(crate) fn keep_filled(mut grid: Grid, cols: &[(f64, f64)], header_row: bool)
         head: Vec::new(),
         band_header: false,
         prose: Vec::new(),
+        even_spans: false,
     }
 }
 
@@ -1093,7 +1259,9 @@ fn spanned_header_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Option<
     const MAX_HEADER: usize = 5;
     let n = cols.len();
     if n < 3 || rows.len() < 4 {
-        { dtrace("shg none #1: if n < 3 || rows.len() < 4 ("); return None; }
+        {
+            return None;
+        }
     }
     let lookup = ColumnLookup::new(cols);
     let mid = |c: &Line| (c.x0 + c.x1) / 2.0;
@@ -1103,17 +1271,22 @@ fn spanned_header_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Option<
     let first_data = rows.iter().position(data);
     let limit = first_data.unwrap_or(rows.len() - 2).min(MAX_HEADER).min(rows.len() - 2);
     if limit < 2 {
-        { dtrace("shg none #2: if limit < 2 ("); return None; }
+        {
+            return None;
+        }
     }
     let width = cols[n - 1].1 - cols[0].0;
     // (row, first column, columns, text)
     let mut spanners: Vec<(usize, usize, usize, String)> = Vec::new();
-    let home: Vec<Vec<usize>> = rows[..limit].iter().map(|r| r.cells.iter().map(|c| lookup.column(mid(c))).collect()).collect();
+    let home: Vec<Vec<usize>> =
+        rows[..limit].iter().map(|r| r.cells.iter().map(|c| lookup.column(mid(c))).collect()).collect();
     for i in 0..limit {
         let r = &rows[i];
         // a title or a sentence across the table is not a header level
         if r.cells.len() == 1 && r.cells[0].x1 - r.cells[0].x0 > 0.8 * width {
-            { dtrace("shg none #3: if r.cells.len() == 1 && r.cells[0].x1 - r.cells[0].x0 > 0.8"); return None; }
+            {
+                return None;
+            }
         }
         // the header rows a label's columns keep their own labels in
         let below = if first_data.is_some() { i + 1..limit.min(i + 3) } else { i + 1..limit.min(i + 2) };
@@ -1128,10 +1301,8 @@ fn spanned_header_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Option<
                     && !r.cells.iter().enumerate().any(|(cj, o)| cj != ci && (x - mid(o)).abs() < d)
             };
             let k0 = home[i][ci];
-            let Some(anchor) = [Some(k0), k0.checked_sub(1), (k0 + 1 < n).then_some(k0 + 1)]
-                .into_iter()
-                .flatten()
-                .find(|&k| mine(k))
+            let Some(anchor) =
+                [Some(k0), k0.checked_sub(1), (k0 + 1 < n).then_some(k0 + 1)].into_iter().flatten().find(|&k| mine(k))
             else {
                 continue;
             };
@@ -1160,7 +1331,6 @@ fn spanned_header_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Option<
             }
         }
     }
-    dtrace(&format!("shg rows={} n={n} first_data={first_data:?} limit={limit} spanners={spanners:?} top={:?}", rows.len(), rows.iter().take(4).map(|r| r.cells.iter().map(|c| c.text().to_string()).collect::<Vec<_>>()).collect::<Vec<_>>()));
     let last = spanners.iter().map(|s| s.0).max()?;
     let b = match first_data {
         Some(d) if d <= last + 4 => d,
@@ -1168,20 +1338,28 @@ fn spanned_header_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Option<
         None => last + 2,
     };
     if b > MAX_HEADER || b + 2 > rows.len() || spanners.iter().any(|s| s.0 + 1 >= b) {
-        { dtrace("shg none #4: if b > MAX_HEADER || b + 2 > rows.len() || spanners.iter().a"); return None; }
+        {
+            return None;
+        }
     }
     // the labels of the columns themselves: the header rows without the spanning cells
     let mut own: Vec<Row> = Vec::new();
     for (i, r) in rows[..b].iter().enumerate() {
         let drop: Vec<usize> = (0..r.cells.len())
-            .filter(|&ci| spanners.iter().any(|s| s.0 == i && home[i][ci] >= s.1.saturating_sub(1) && strip(r.cells[ci].text()) == s.3))
+            .filter(|&ci| {
+                spanners
+                    .iter()
+                    .any(|s| s.0 == i && home[i][ci] >= s.1.saturating_sub(1) && strip(r.cells[ci].text()) == s.3)
+            })
             .collect();
         if drop.is_empty() {
             own.push(r.clone());
             continue;
         }
         if !r.wraps.is_empty() {
-            { dtrace("shg none #5: if !r.wraps.is_empty() ("); return None; }
+            {
+                return None;
+            }
         }
         let mut r = r.clone();
         r.cells = r.cells.iter().enumerate().filter(|(ci, _)| !drop.contains(ci)).map(|(_, c)| c.clone()).collect();
@@ -1195,7 +1373,9 @@ fn spanned_header_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Option<
         .collect();
     // every spanning label keeps at least two labelled columns under it
     if spanners.iter().any(|s| (s.1..s.1 + s.2).filter(|&k| !label[k].is_empty()).count() < 2) {
-        { dtrace("shg none #6: if spanners.iter().any(|s| (s.1..s.1 + s.2).filter(|&k| !lab"); return None; }
+        {
+            return None;
+        }
     }
     let mut levels: Vec<usize> = spanners.iter().map(|s| s.0).collect();
     levels.sort_unstable();
@@ -1225,18 +1405,24 @@ fn spanned_header_grid(rows: &[Row], cols: &[(f64, f64)], p: &Params) -> Option<
     }
     let (body, _) = build_grid_full(&rows[b..], cols, p);
     if body.len() < 2 {
-        { dtrace("shg none #7: if body.len() < 2 ("); return None; }
+        {
+            return None;
+        }
     }
     let mut grid = vec![compound_header(&head, n)];
     grid.extend(body);
     fold_sign_columns(&mut grid);
     let keep: Vec<usize> = (0..n).filter(|&i| grid.iter().any(|r| !r[i].is_empty())).collect();
     if keep.len() < n && spanners.iter().any(|s| keep.iter().filter(|k| (s.1..s.1 + s.2).contains(k)).count() < 2) {
-        { dtrace("shg none #8: if keep.len() < n && spanners.iter().any(|s| keep.iter().fil"); return None; }
+        {
+            return None;
+        }
     }
     let mut t = keep_filled(grid, cols, true);
     if t.cols.len() != keep.len() {
-        { dtrace("shg none #9: if t.cols.len() != keep.len() ("); return None; }
+        {
+            return None;
+        }
     }
     t.head = keep_head(head, &keep);
     Some(t)
@@ -3392,6 +3578,7 @@ fn grouped_grid(
         sparse: false,
         band_header: false,
         prose: Vec::new(),
+        even_spans: false,
     };
     Some(Some((members, table, (x0, y0, x1, y1))))
 }
@@ -4331,6 +4518,7 @@ pub fn ruled_tables(
                     head: Vec::new(),
                     band_header: false,
                     prose: Vec::new(),
+                    even_spans: false,
                 }
             } else {
                 if !head.is_empty() {
@@ -4398,14 +4586,23 @@ pub fn ruled_tables(
         if grid.rows.len() < 2 || grid.rows[0].len() < 2 || numbered_list(&grid.rows, p) {
             continue;
         }
-        dtrace(&format!("ruled candidate x {x0:.1}-{x1:.1} y {y0:.1}-{y1:.1} ys={} closed_grid={closed_grid} crossing_v={crossing_v} extended={extended} rows={} cols={}", ys.len(), grid.rows.len(), grid.rows[0].len()));
         if format == TableFormat::Html
             && !extended
             && p.ruled_body_spans
-            && let Some(((html, rows, xs), ids, bottom)) =
-                header_lattice_body(page, &members, (x0, y0, x1, y1), ys, &v, &strokes, &by_mid, &used, body, p, budget)?
+            && let Some(((html, rows, xs), ids, bottom)) = header_lattice_body(
+                page,
+                &members,
+                (x0, y0, x1, y1),
+                ys,
+                &v,
+                &strokes,
+                &by_mid,
+                &used,
+                body,
+                p,
+                budget,
+            )?
         {
-            dtrace("header lattice body taken");
             grid.spans = Some(html);
             grid.rows = rows;
             grid.cols = xs.windows(2).map(|w| (w[0], w[1])).collect();
@@ -4474,12 +4671,6 @@ pub fn ruled_tables(
 
 /// Conservative closed rectangular topology. Partial edges invalidate the entire candidate.
 /// Limits bound both the Cartesian grid and edge/rule comparisons.
-pub(crate) fn dtrace(m: &str) {
-    if std::env::var_os("DMD_TRACE").is_some() {
-        eprintln!("TRACE {m}");
-    }
-}
-
 fn ruled_html(
     page: &Page,
     ids: &[usize],
@@ -4518,7 +4709,9 @@ fn ruled_cells(
         ($e:expr) => {
             match $e {
                 Some(value) => value,
-                None => { crate::tables::dtrace("ruled_html decline applicable"); return Ok(None) }
+                None => {
+                    return Ok(None);
+                }
             }
         };
     }
@@ -4527,7 +4720,9 @@ fn ruled_cells(
     }
     let (x0, y0, x1, y1) = bbox;
     if page.rules_truncated == Some(true) || page.rules.len() > 2048 {
-        { crate::tables::dtrace("ruled_html decline L4278"); return Ok(None) };
+        {
+            return Ok(None);
+        };
     }
     let mut h = Vec::new();
     let mut v = Vec::new();
@@ -4571,11 +4766,12 @@ fn ruled_cells(
         let i = ys.partition_point(|y| *y < *b - 1.0);
         !ys.get(i).is_some_and(|y| (*y - *b).abs() <= 1.0)
     }) {
-        dtrace("ruled_html decline shading-only band");
         return Ok(None);
     }
     if nc < 2 || nr < 2 || nc > 64 || nr > 64 || nc * nr > 1024 {
-        { crate::tables::dtrace("ruled_html decline L4315"); return Ok(None) };
+        {
+            return Ok(None);
+        };
     }
     // Return absent, complete, or ambiguous. Never interpret a broken edge as a merge.
     let edge = |rules: &[(f64, f64, f64)], pos: f64, a: f64, b: f64, budget: &mut Budget| -> Result<Option<bool>, ()> {
@@ -4598,7 +4794,9 @@ fn ruled_cells(
         for (lo, hi) in seg {
             // strokes meet within a stroke's width (up to one point) at corners
             if lo > end + 1.0 {
-                { crate::tables::dtrace("ruled_html decline L4337"); return Ok(None) };
+                {
+                    return Ok(None);
+                };
             }
             end = end.max(hi);
         }
@@ -4610,15 +4808,21 @@ fn ruled_cells(
     for r in 0..nr {
         for c in 0..nc {
             if r == 0 && !applicable!(edge(&h, ys[0], xs[c], xs[c + 1], budget)?) {
-                { crate::tables::dtrace("ruled_html decline L4349"); return Ok(None) };
+                {
+                    return Ok(None);
+                };
             }
             if c == 0 && !applicable!(edge(&v, xs[0], ys[r], ys[r + 1], budget)?) {
-                { crate::tables::dtrace("ruled_html decline L4352"); return Ok(None) };
+                {
+                    return Ok(None);
+                };
             }
             right[r * nc + c] = applicable!(edge(&v, xs[c + 1], ys[r], ys[r + 1], budget)?);
             down[r * nc + c] = applicable!(edge(&h, ys[r + 1], xs[c], xs[c + 1], budget)?);
             if (c == nc - 1 && !right[r * nc + c]) || (r == nr - 1 && !down[r * nc + c]) {
-                { crate::tables::dtrace("ruled_html decline L4357"); return Ok(None) };
+                {
+                    return Ok(None);
+                };
             }
         }
     }
@@ -4657,13 +4861,17 @@ fn ruled_cells(
             }
         }
         if count != (rb - ra + 1) * (cb - ca + 1) {
-            { crate::tables::dtrace("ruled_html decline L4396"); return Ok(None) };
+            {
+                return Ok(None);
+            };
         }
         for r in ra..=rb {
             for c in ca..=cb {
                 charge!(1);
                 if (c < cb && right[r * nc + c]) || (r < rb && down[r * nc + c]) {
-                    { crate::tables::dtrace("ruled_html decline L4402"); return Ok(None) };
+                    {
+                        return Ok(None);
+                    };
                 }
             }
         }
@@ -4683,14 +4891,18 @@ fn ruled_cells(
             let x = (w.x0 + w.x1) / 2.;
             let y = (w.y0 + w.y1) / 2.;
             if x <= x0 || x >= x1 || y <= y0 || y >= y1 {
-                { crate::tables::dtrace("ruled_html decline L4422"); return Ok(None) };
+                {
+                    return Ok(None);
+                };
             }
             let c = xs.partition_point(|a| *a < x).saturating_sub(1).min(nc - 1);
             let r = ys.partition_point(|a| *a < y).saturating_sub(1).min(nr - 1);
             let id = owner[r * nc + c];
             let (ra, rb, ca, cb) = rects[id];
             if w.x0 <= xs[ca] || w.x1 >= xs[cb + 1] || w.y0 <= ys[ra] || w.y1 >= ys[rb + 1] {
-                { crate::tables::dtrace("ruled_html decline L4429"); return Ok(None) };
+                {
+                    return Ok(None);
+                };
             }
             words.entry(id).or_default().push(w.clone());
         }
@@ -4780,15 +4992,22 @@ fn header_lattice_body(
     }
     // the body has no vertical rule: one would make it a grid of its own
     if v.iter().any(|&(x, _, yb)| x0 - 1.0 <= x && x <= x1 + 1.0 && yb > y1 + 2.0) {
-        { dtrace("hlb none #1"); return Some(None); }
+        {
+            return Some(None);
+        }
     }
     // the header's columns: the vertical rules that reach its bottom rule
-    let mut xs: Vec<f64> =
-        v.iter().filter(|&&(x, ya, yb)| x0 + 2.0 < x && x < x1 - 2.0 && ya < y1 - 2.0 && (yb - y1).abs() <= 1.5).map(|q| q.0).collect();
+    let mut xs: Vec<f64> = v
+        .iter()
+        .filter(|&&(x, ya, yb)| x0 + 2.0 < x && x < x1 - 2.0 && ya < y1 - 2.0 && (yb - y1).abs() <= 1.5)
+        .map(|q| q.0)
+        .collect();
     xs.sort_by(|a, b| fcmp(*a, *b));
     xs.dedup_by(|a, b| (*a - *b).abs() <= 1.0);
     if xs.is_empty() || xs.len() > 62 {
-        { dtrace("hlb none #2"); return Some(None); }
+        {
+            return Some(None);
+        }
     }
     // the hairlines under the body's rows: (y, length inside the table)
     let gap = p.rule_row_gap * body;
@@ -4832,11 +5051,19 @@ fn header_lattice_body(
         bottom = y;
         kept += 1;
     }
-    dtrace(&format!("hlb xs={xs:?} rules={rules:?} kept={kept}"));
     if kept == 0 {
-        { dtrace("hlb none #3"); return Some(None); }
+        {
+            return Some(None);
+        }
     }
-    let edge = |a: f64, b: f64, c: f64, d: f64| Rule { x0: a, y0: b, x1: c, y1: d, color: "#000000".to_string(), boxed: false };
+    let edge = |a: f64, b: f64, c: f64, d: f64| Rule {
+        x0: a,
+        y0: b,
+        x1: c,
+        y1: d,
+        color: "#000000".to_string(),
+        boxed: false,
+    };
     let mut extra: Vec<Rule> = xs.iter().chain([&x0, &x1]).map(|&x| edge(x - 0.25, y1, x + 0.25, bottom)).collect();
     if rules[kept - 1].1 < 0.98 * width {
         extra.push(edge(x0, bottom - 0.25, x1, bottom + 0.25));
@@ -4916,9 +5143,10 @@ mod span_tests {
             };
             page.lines.push(Rc::new(Line::new(vec![word], 0, 0)));
         }
-        let html = ruled_html(&page, &[0, 1, 2], (0., 0., 300., 300.), &[], &Params::default(), &mut Budget::new(100_000.))
-            .unwrap()
-            .unwrap();
+        let html =
+            ruled_html(&page, &[0, 1, 2], (0., 0., 300., 300.), &[], &Params::default(), &mut Budget::new(100_000.))
+                .unwrap()
+                .unwrap();
         assert_eq!(html.matches("<tr>").count(), 3);
         assert!(html.contains("<td rowspan=\"2\" colspan=\"2\">first line second line third line</td>"), "{html}");
     }

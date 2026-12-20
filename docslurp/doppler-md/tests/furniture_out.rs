@@ -1013,11 +1013,13 @@ fn scan_caps_and_degraded_pages_signal_margins_truncated() {
         pg += "</block>\n</flow>\n</page>\n";
         pg
     };
-    let (_, rep_ok) = converted_margins(&[build_lines_page(MAX_MARGIN_SCAN_LINES)], Window::default(), Options::default(), &p);
+    let (_, rep_ok) =
+        converted_margins(&[build_lines_page(MAX_MARGIN_SCAN_LINES)], Window::default(), Options::default(), &p);
     assert!(!lines(&rep_ok).margins_truncated);
     assert_eq!(lines(&rep_ok).margins.len(), 1);
 
-    let (_, rep_over) = converted_margins(&[build_lines_page(MAX_MARGIN_SCAN_LINES + 1)], Window::default(), Options::default(), &p);
+    let (_, rep_over) =
+        converted_margins(&[build_lines_page(MAX_MARGIN_SCAN_LINES + 1)], Window::default(), Options::default(), &p);
     assert!(lines(&rep_over).margins_truncated);
     assert!(lines(&rep_over).margins.is_empty());
 
@@ -1036,12 +1038,14 @@ fn scan_caps_and_degraded_pages_signal_margins_truncated() {
         pg += "</block>\n</flow>\n</page>\n";
         pg
     };
-    let (_, rep_r_ok) = converted_margins(&[build_rules_page(MAX_MARGIN_SCAN_RULES)], Window::default(), Options::default(), &p);
+    let (_, rep_r_ok) =
+        converted_margins(&[build_rules_page(MAX_MARGIN_SCAN_RULES)], Window::default(), Options::default(), &p);
     assert!(!lines(&rep_r_ok).margins_truncated);
     assert_eq!(lines(&rep_r_ok).margins.len(), 1);
     assert!(lines(&rep_r_ok).margins[0].rule_sep);
 
-    let (_, rep_r_over) = converted_margins(&[build_rules_page(MAX_MARGIN_SCAN_RULES + 1)], Window::default(), Options::default(), &p);
+    let (_, rep_r_over) =
+        converted_margins(&[build_rules_page(MAX_MARGIN_SCAN_RULES + 1)], Window::default(), Options::default(), &p);
     assert!(lines(&rep_r_over).margins_truncated);
     assert!(lines(&rep_r_over).margins.is_empty());
 
@@ -1064,12 +1068,8 @@ fn furniture_margins_flag_needs_furniture_out_or_jsonl() {
     let dir = Scratch::new("margins-flag");
     let input = dir.path("a.pdf");
     std::fs::write(&input, pdf("Head", 1)).unwrap();
-    let r = Command::new(PDFTOMARKDOWN)
-        .args(["--furniture-margins"])
-        .arg(&input)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let r =
+        Command::new(PDFTOMARKDOWN).args(["--furniture-margins"]).arg(&input).stdin(Stdio::null()).output().unwrap();
     assert_eq!(r.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&r.stderr).contains("--furniture-margins"));
 }
@@ -1087,15 +1087,19 @@ fn streaming_margin_annotations_preserve_markdown() {
     let stream = |flags: &[&str]| {
         let output = run(&exe, &[&input], flags);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        String::from_utf8(output.stdout).unwrap().lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>()
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
     };
     let plain = stream(&["--jsonl", "--stream"]);
     let annotated = stream(&["--jsonl", "--stream", "--furniture-margins"]);
     assert!(plain.iter().all(|r| r["type"] != "margin"));
     assert!(plain.last().unwrap().get("margins_truncated").is_none());
-    let md = |rows: &[Value]| rows.iter().filter(|r| r["type"] == "md")
-        .map(|r| r["data"]["text"].as_str().unwrap()).collect::<String>();
+    let md = |rows: &[Value]| {
+        rows.iter().filter(|r| r["type"] == "md").map(|r| r["data"]["text"].as_str().unwrap()).collect::<String>()
+    };
     assert_eq!(md(&plain), md(&annotated));
     assert!(md(&plain).contains(header));
     let top = annotated.iter().find(|r| r["type"] == "margin" && r["data"]["edge"] == "top").unwrap();
