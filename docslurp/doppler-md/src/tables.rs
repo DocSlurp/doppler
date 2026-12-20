@@ -1330,7 +1330,8 @@ fn tight_amount(t: &str) -> Option<String> {
     for c in t.chars() {
         value |= c.is_ascii_digit() || matches!(c, '\u{2014}' | '\u{2013}');
         gap |= c == ' ';
-        if !(c.is_ascii_digit() || opens(c) || matches!(c, '%' | ')' | ',' | '.' | '-' | ' ' | '\u{2014}' | '\u{2013}')) {
+        if !(c.is_ascii_digit() || opens(c) || matches!(c, '%' | ')' | ',' | '.' | '-' | ' ' | '\u{2014}' | '\u{2013}'))
+        {
             return None;
         }
     }
@@ -1370,10 +1371,10 @@ pub(crate) fn tighten_amounts(t: &mut Table, header: &mut Option<Vec<String>>, d
                 *cell = bare;
             }
             let Some(tight) = tight_amount(cell) else { continue };
-            if let Some(shown) = display.as_mut().and_then(|d| d.get_mut(i)).and_then(|r| r.get_mut(k)) {
-                if let Some(same) = tight_amount(shown) {
-                    *shown = same;
-                }
+            if let Some(shown) = display.as_mut().and_then(|d| d.get_mut(i)).and_then(|r| r.get_mut(k))
+                && let Some(same) = tight_amount(shown)
+            {
+                *shown = same;
             }
             *cell = tight;
         }
@@ -1519,6 +1520,62 @@ pub(crate) fn tidy_amount_columns(t: &mut Table, header: &mut Option<Vec<String>
         } else {
             t.cols.clear();
         }
+    }
+}
+
+/// Two columns of amounts under one header label that no row fills both of are one column, for
+/// HTML output: an amount in brackets or with a `%` hangs past the others' edge, and the gutters
+/// gave it a column of its own (`2006` over `6,740.9 |` and `| (58.8)`). The header's levels
+/// and the cells shown change with the plain ones.
+pub(crate) fn merge_split_amount_columns(t: &mut Table, display: &mut Option<Grid>) {
+    if t.spans.is_some() || !t.prose.is_empty() || t.head.is_empty() || !t.header_row || t.rows.len() < 3 {
+        return;
+    }
+    let mut k = 1;
+    loop {
+        let n = t.rows[0].len();
+        if !(3..=48).contains(&n) || k + 1 >= n || t.rows.iter().any(|r| r.len() != n) || t.cols.len() != n {
+            return;
+        }
+        let cells = || t.head.iter().flatten();
+        let body = &t.rows[1..];
+        let filled = |j: usize| body.iter().filter(|r| !strip(&r[j]).is_empty()).count();
+        let merge = cells().any(|c| c.col == k && c.colspan == 2 && !c.text.is_empty())
+            && !cells().any(|c| c.col == k + 1)
+            && !cells().any(|c| c.col == k && c.colspan == 1 && !c.text.is_empty())
+            && filled(k) > 0
+            && filled(k + 1) > 0
+            && body.iter().all(|r| {
+                let (a, b) = (strip(&r[k]), strip(&r[k + 1]));
+                (a.is_empty() || b.is_empty()) && [a, b].iter().all(|c| c.is_empty() || amount_cell(c))
+            });
+        if !merge {
+            k += 1;
+            continue;
+        }
+        for level in t.head.iter_mut() {
+            level.retain(|c| !(c.col == k && c.colspan == 1));
+            for c in level.iter_mut() {
+                if c.col <= k && k < c.col + c.colspan {
+                    c.colspan -= 1;
+                } else if c.col > k {
+                    c.col -= 1;
+                }
+            }
+        }
+        for grid in [Some(&mut t.rows), display.as_mut()].into_iter().flatten() {
+            for r in grid.iter_mut().skip(1) {
+                let cell = r.remove(k);
+                if !strip(&cell).is_empty() {
+                    r[k] = cell;
+                }
+            }
+            if let Some(top) = grid.first_mut() {
+                *top = compound_header(&t.head, n - 1);
+            }
+        }
+        let (a, _) = t.cols.remove(k);
+        t.cols[k].0 = t.cols[k].0.min(a);
     }
 }
 
@@ -6045,6 +6102,165 @@ mod even_header_tests {
         let rows: Grid = rows.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect();
         let cols = (0..rows[0].len()).map(|k| (100. * k as f64, 100. * k as f64 + 80.)).collect();
         Table { rows, cols, ..Table::default() }
+    }
+
+    fn grid(rows: &[&[&str]]) -> Grid {
+        rows.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect()
+    }
+
+    #[test]
+    fn a_header_is_never_folded_into_the_row_under_it() {
+        let rows: &[&[&str]] = &[&["Item", "Count", "Cost"], &["widgets", "2", "10"], &["bolts", "3", "20"]];
+        for header_row in [false, true] {
+            let mut t = table(rows);
+            t.header_row = header_row;
+            fold_label_wraps(&mut t, false, &mut None);
+            assert_eq!(t.rows, grid(rows));
+        }
+    }
+
+    #[test]
+    fn a_label_wrapped_above_its_amounts_joins_its_row() {
+        let mut t = table(&[
+            &["", "2026", "2025"],
+            &["Leather jackets shipped under", "", ""],
+            &["export licence exceptions", "310", "(45)"],
+            &["GPUs held at the port", "", "on a manifest"],
+            &["awaiting a signature", "75", "12"],
+        ]);
+        let mut shown = Some(t.rows.clone());
+        shown.as_mut().unwrap()[2][1] = "310<sup>a</sup>".into();
+        fold_label_wraps(&mut t, false, &mut shown);
+        assert_eq!(t.rows[1], ["Leather jackets shipped under export licence exceptions", "310", "(45)"]);
+        // words the gutters carried off come back, once the body has begun
+        assert_eq!(t.rows[2][0], "GPUs held at the port on a manifest awaiting a signature");
+        let shown = shown.unwrap();
+        assert_eq!(shown.len(), 3);
+        assert_eq!(shown[1][1], "310<sup>a</sup>");
+        assert_eq!(shown[2][0], t.rows[2][0]);
+    }
+
+    #[test]
+    fn a_sign_goes_to_the_amount_beside_it_and_to_nothing_else() {
+        let mut t = table(&[&["Bulk GPUs", "$", "1,200", ""], &["Leather jackets", "", "40", "12"]]);
+        tidy_amount_columns(&mut t, &mut None, &mut None);
+        assert_eq!(t.rows, grid(&[&["Bulk GPUs", "$1,200", ""], &["Leather jackets", "40", "12"]]));
+        // a currency sign beside a word is a cell of its own
+        let rows: &[&[&str]] = &[&["Region", "$", "Cloud"], &["Hardware", "$", "Export"], &["Jackets", "12", ""]];
+        let mut t = table(rows);
+        tidy_amount_columns(&mut t, &mut None, &mut None);
+        assert_eq!(t.rows, grid(rows));
+    }
+
+    #[test]
+    fn script_formatting_changes_no_column_and_no_header() {
+        // `102` with its last digit raised is shown as a power; the plain cells decide the shape
+        let plain: &[&[&str]] = &[&["A", "$100", ""], &["B", "", "102"]];
+        let mut off = table(plain);
+        tidy_amount_columns(&mut off, &mut None, &mut None);
+        let mut on = table(plain);
+        let mut shown = Some(grid(plain));
+        shown.as_mut().unwrap()[1][2] = "10<sup>2</sup>".into();
+        tidy_amount_columns(&mut on, &mut None, &mut shown);
+        assert_eq!(off.rows, grid(&[&["A", "$100"], &["B", "102"]]));
+        assert_eq!(on.rows, off.rows);
+        assert_eq!(shown.unwrap(), grid(&[&["A", "$100"], &["B", "10<sup>2</sup>"]]));
+
+        let plain: &[&[&str]] = &[
+            &["", "Fiscal year", ""],
+            &["", "2026", "2025"],
+            &["GPUs", "102", ""],
+            &["Jackets", "3", "4"],
+            &["Manifests", "5", "6"],
+        ];
+        let mut off = table(plain);
+        infer_header_levels(&mut off, &mut None);
+        let mut on = table(plain);
+        let mut shown = Some(grid(plain));
+        shown.as_mut().unwrap()[2][1] = "10<sup>2</sup>".into();
+        infer_header_levels(&mut on, &mut shown);
+        assert_eq!(off.head.len(), 2);
+        assert_eq!(on.head, off.head);
+        assert_eq!(on.rows, off.rows);
+        let shown = shown.unwrap();
+        assert_eq!(shown.len(), off.rows.len());
+        assert_eq!(shown[1], ["GPUs", "10<sup>2</sup>", ""]);
+    }
+
+    #[test]
+    fn amounts_set_apart_inside_a_cell_close_up() {
+        for (loose, tight) in
+            [("$ 43,006", "$43,006"), ("18 %", "18%"), ("( 1,033 )", "(1,033)"), ("\u{2014} %", "\u{2014}%")]
+        {
+            assert_eq!(tight_amount(loose).as_deref(), Some(tight));
+        }
+        for kept in ["12 34", "$ Canada", "2026", "$43,006", "Q3 18 %"] {
+            assert_eq!(tight_amount(kept), None, "{kept}");
+        }
+        let mut t = table(&[&["Bulk GPUs", "\u{200b}$", "$ 1,200"], &["Jackets", "", "18 %"]]);
+        tighten_amounts(&mut t, &mut None, &mut None);
+        assert_eq!(t.rows, grid(&[&["Bulk GPUs", "$", "$1,200"], &["Jackets", "", "18%"]]));
+    }
+
+    #[test]
+    fn two_columns_under_one_label_that_no_row_fills_both_of_are_one() {
+        let one = |text: &str, col: usize, colspan: usize| HeadCell { text: text.into(), col, colspan, rowspan: 1 };
+        let head = vec![vec![one("", 0, 1), one("2026", 1, 1), one("2025", 2, 2)]];
+        let mut t = table(&[
+            &["", "2026", "2025", "2025"],
+            &["Bulk GPUs", "1,200", "900", ""],
+            &["Returns", "(45)", "", "(58)"],
+            &["Total", "1,155", "842", ""],
+        ]);
+        t.head = head;
+        t.header_row = true;
+        let mut wide = t.clone();
+        merge_split_amount_columns(&mut t, &mut None);
+        assert_eq!(t.rows[2], ["Returns", "(45)", "(58)"]);
+        assert_eq!(t.rows[0], ["", "2026", "2025"]);
+        assert_eq!((t.head[0][2].colspan, t.cols.len()), (1, 3));
+        // a row that fills both keeps them apart
+        wide.rows[1][3] = "7".into();
+        let before = wide.rows.clone();
+        merge_split_amount_columns(&mut wide, &mut None);
+        assert_eq!(wide.rows, before);
+    }
+
+    #[test]
+    fn stacked_header_lines_join_in_the_cells_shown_too() {
+        let plain: &[&[&str]] = &[
+            &["", "December 31,", "December 31,"],
+            &["", "2026", "2025"],
+            &["GPUs", "$120", "$90"],
+            &["Jackets", "3", "4"],
+            &["Manifests", "5", "6"],
+        ];
+        let mut t = table(plain);
+        let mut shown = Some(grid(plain));
+        stack_header(&mut t, &mut shown);
+        assert_eq!(t.rows[0], ["", "December 31, 2026", "December 31, 2025"]);
+        assert_eq!(shown.unwrap(), t.rows);
+        assert!(t.header_row);
+    }
+
+    #[test]
+    fn a_drawn_grid_without_amounts_keeps_its_empty_columns() {
+        let mut rects: Vec<CellRect> = (0..2).flat_map(|r| (0..3).map(move |c| (r, r, c, c))).collect();
+        let mut texts: Vec<String> = ["Port", "", "Carrier", "Oakland", "", "Sea"].map(String::from).to_vec();
+        let (mut nc, mut budget) = (3, Budget::new(10_000.0));
+        assert_eq!(fold_mark_tracks(&mut rects, &mut texts, None, &mut nc, 2, &mut budget), Some(vec![]));
+        assert_eq!(nc, 3);
+        // with amounts, a sign column goes into them, but not into a word
+        let mut rects: Vec<CellRect> = (0..2).flat_map(|r| (0..3).map(move |c| (r, r, c, c))).collect();
+        let mut texts: Vec<String> = ["GPUs", "$", "1,200", "Jackets", "$", "40"].map(String::from).to_vec();
+        let mut nc = 3;
+        assert!(fold_mark_tracks(&mut rects, &mut texts, None, &mut nc, 2, &mut budget).is_some());
+        assert_eq!((nc, texts[1].as_str()), (2, "$1,200"));
+        let mut rects: Vec<CellRect> = (0..2).flat_map(|r| (0..3).map(move |c| (r, r, c, c))).collect();
+        let mut texts: Vec<String> = ["GPUs", "$", "Canada", "Jackets", "$", "40"].map(String::from).to_vec();
+        let mut nc = 3;
+        assert!(fold_mark_tracks(&mut rects, &mut texts, None, &mut nc, 2, &mut budget).is_some());
+        assert_eq!(nc, 3);
     }
 
     #[test]

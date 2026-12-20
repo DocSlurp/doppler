@@ -601,7 +601,7 @@ fn spans_html(
                 return None;
             }
             out.push_str("<td>");
-            out.push_str(&crate::scripts::html_cell(&t));
+            out.push_str(&crate::scripts::html_cell(t));
             out.push_str("</td>");
         }
         out.push_str("</tr>\n");

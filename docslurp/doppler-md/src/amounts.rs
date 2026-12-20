@@ -69,7 +69,9 @@ struct Parsed {
 }
 
 fn parse(row: &Row) -> Parsed {
-    let words: Vec<Word> = row.cells.iter().flat_map(|c| c.words.iter().cloned()).collect();
+    // (words of zero-width characters alone stand between nothing)
+    let words: Vec<Word> =
+        row.cells.iter().flat_map(|c| c.words.iter().filter(|w| !bare(&w.text).is_empty()).cloned()).collect();
     let mut values = Vec::new();
     let mut i = words.len();
     while i > 0 {
@@ -199,7 +201,7 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
     let rows = rows_with_leaders(&page.lines, ids, p);
     let mut parsed: Vec<Parsed> = rows.iter().map(parse).collect();
     let size = median(rows.iter().map(|r| r.size).collect());
-    if !(size > 0.0) {
+    if size.is_nan() || size <= 0.0 {
         return Some(Vec::new());
     }
     let tol = 0.45 * size;
@@ -325,7 +327,12 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
             } else if wide(i) {
                 // one short line among the rows is a section label running under the amounts
                 let words: usize = rows[i].cells.iter().map(|c| c.words.len()).sum();
-                if words > 12 || (wide(i - 1) && wide(i + 1)) || (i >= 2 && wide(i - 1) && wide(i - 2)) {
+                // (to twenty words when it ends in a colon, as a section label does)
+                let colon = rows[i].cells.last().is_some_and(|c| strip(c.text()).ends_with(':'));
+                if words > if colon { 20 } else { 12 }
+                    || (wide(i - 1) && wide(i + 1))
+                    || (i >= 2 && wide(i - 1) && wide(i - 2))
+                {
                     stop = seen + 1;
                     break;
                 }
