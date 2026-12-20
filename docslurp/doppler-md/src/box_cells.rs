@@ -360,11 +360,11 @@ fn grid_of(
                 let k = bases.partition_point(|b| *b < l.base() - 1.0);
                 !used[i]
                     && l.words.len() <= 3
-                    && ((l.x0 >= x1 && l.x0 - x1 <= 1.2 * pmax(l.size(), 1.0)) || (l.x1 <= x0 && x0 - l.x1 <= 1.2 * pmax(l.size(), 1.0)))
+                    && ((l.x0 >= x1 && l.x0 - x1 <= 1.2 * pmax(l.size(), 1.0))
+                        || (l.x1 <= x0 && x0 - l.x1 <= 1.2 * pmax(l.size(), 1.0)))
                     && bases.get(k).is_some_and(|b| (*b - l.base()).abs() <= 1.0)
             })
             .count();
-        if std::env::var_os("DMD_TRACE").is_some() { eprintln!("TRACE box x0={x0:.0} x1={x1:.0} y0={y0:.0} y1={y1:.0} beside={beside} near={:?}", ids.iter().filter(|&&i| !used[i] && (lines[i].x0 >= x1 || lines[i].x1 <= x0) && lines[i].y1 > y0 && lines[i].y0 < y1).map(|&i| (lines[i].x0 as i64, lines[i].x1 as i64, lines[i].text().to_string())).collect::<Vec<_>>()); }
         if beside >= 2 {
             return Some(None);
         }

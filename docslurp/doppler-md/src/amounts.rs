@@ -96,7 +96,17 @@ fn parse(row: &Row) -> Parsed {
             j -= 1;
         }
         text.push_str(&tail);
-        values.push(Value { text, x0, num: w.x0, x1: w.x1, hang, dash: dash(core), year: year(&w.text), start: j, col: usize::MAX });
+        values.push(Value {
+            text,
+            x0,
+            num: w.x0,
+            x1: w.x1,
+            hang,
+            dash: dash(core),
+            year: year(&w.text),
+            start: j,
+            col: usize::MAX,
+        });
         i = j;
     }
     values.reverse();
@@ -128,10 +138,14 @@ fn anchor_of(v: &Value, anchors: &[f64], tol: f64) -> Option<usize> {
         let left = if k > 0 { anchors[k - 1] } else { f64::NEG_INFINITY };
         return (k < anchors.len() && v.x0 > left + tol).then_some(k);
     }
+    // (the anchors ascend: only those within reach of the edge are looked at)
     let near = |slack: f64| {
-        anchors
+        let from = anchors.partition_point(|a| *a < v.x1 - tol - slack);
+        anchors[from..]
             .iter()
+            .take_while(|a| **a <= v.x1 + tol)
             .enumerate()
+            .map(|(k, a)| (from + k, a))
             .filter(|(_, a)| (-tol..=tol + slack).contains(&(v.x1 - **a)))
             .min_by(|a, b| fcmp((v.x1 - a.1).abs(), (v.x1 - b.1).abs()))
             .map(|(k, _)| k)
@@ -165,6 +179,9 @@ fn label_text(words: &[Word]) -> String {
 fn continues(label: &str) -> bool {
     label.chars().next().is_none_or(|c| c.is_lowercase() || c.is_ascii_digit() || matches!(c, '(' | '$' | '&'))
 }
+
+/// The most columns of amounts one statement is read with.
+const MAX_COLUMNS: usize = 40;
 
 /// The tables of amounts among the lines `ids`: (member lines, table, bounding box) each.
 pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut Budget) -> Option<Vec<RuledTable>> {
@@ -236,7 +253,6 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
         (lo, hi)
     };
     let amounts = |k: usize| matches!(items[k].kind, Kind::Values(..)) && !items[k].years;
-    if std::env::var_os("DMD_TRACE").is_some() { for (i, it) in items.iter().enumerate() { eprintln!("TRACE item {i} base={:.0} {} zone={:.0} {:?}", rows[i].base, match &it.kind { Kind::Values(l, v) => format!("V[{l}] {:?}", v), Kind::Text(t) => format!("T[{t}]"), Kind::Other => format!("OTHER {:?}", parsed[i].words.iter().map(|w| w.text.to_string()).collect::<Vec<_>>()) }, it.zone, parsed[i].values.iter().map(|v| (v.text.clone(), v.x1 as i64, v.col as i64)).collect::<Vec<_>>()); } eprintln!("TRACE cols {:?}", cols.iter().map(|c| *c as i64).collect::<Vec<_>>()); }
     let mut out = Vec::new();
     let mut k = 0;
     while k < rows.len() {
@@ -271,7 +287,6 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
             end += 1;
         }
         if beside {
-            if std::env::var_os("DMD_TRACE").is_some() { eprintln!("TRACE region rows {start}..{end} BESIDE"); }
             k = end;
             continue;
         }
@@ -283,6 +298,12 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
             .filter(|&i| amounts(i))
             .filter_map(|i| parsed[i].values.iter().find(|v| v.col != usize::MAX).map(|v| v.num))
             .fold(f64::INFINITY, pmin);
+        // label lines start in the label column: text left of it is another column of the page
+        let left = (start..=last).filter(|&i| amounts(i)).map(|i| extent(i).0).fold(f64::INFINITY, pmin);
+        if (start..=last).any(|i| !amounts(i) && extent(i).0 < left - 2.0 * size) {
+            k = last + 1;
+            continue;
+        }
         for i in start..=last {
             let wide = |i: usize| !amounts(i) && extent(i).1 > digits - 0.5 * size;
             if amounts(i) {
@@ -299,8 +320,12 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
         k = stop;
         let mut body: Vec<usize> = (start..stop).collect();
         let lines: Vec<usize> = body.iter().copied().filter(|&i| amounts(i)).collect();
-        let mut used: Vec<usize> =
-            lines.iter().flat_map(|&i| if let Kind::Values(_, v) = &items[i].kind { v.iter().map(|x| x.0).collect() } else { Vec::new() }).collect();
+        let mut used: Vec<usize> = lines
+            .iter()
+            .flat_map(|&i| {
+                if let Kind::Values(_, v) = &items[i].kind { v.iter().map(|x| x.0).collect() } else { Vec::new() }
+            })
+            .collect();
         used.sort_unstable();
         used.dedup();
         let full = lines.iter().filter(|&&i| matches!(&items[i].kind, Kind::Values(_, v) if v.len() >= 2)).count();
@@ -317,12 +342,21 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
         // rows, or currency signs set apart from their amounts
         let statement = body.iter().any(|&i| matches!(items[i].kind, Kind::Text(_)))
             || lines.iter().any(|&i| parsed[i].words.iter().any(|w| sign(&w.text)))
-            || lines.iter().any(|&i| parsed[i].values.iter().any(|v| v.col != usize::MAX && v.text.chars().next().is_some_and(|c| sign(&c.to_string()))));
+            || lines.iter().any(|&i| {
+                parsed[i]
+                    .values
+                    .iter()
+                    .any(|v| v.col != usize::MAX && v.text.chars().next().is_some_and(|c| sign(&c.to_string())))
+            });
         // digits grouped by spaces (`7 302,04`) are not read here
         let spaced = lines.iter().any(|&i| {
-            parsed[i].values.windows(2).any(|w| w[1].col != usize::MAX && w[0].col != usize::MAX && w[1].num - w[0].x1 < 0.6 * size && w[1].num == w[1].x0)
+            parsed[i].values.windows(2).any(|w| {
+                w[1].col != usize::MAX
+                    && w[0].col != usize::MAX
+                    && w[1].num - w[0].x1 < 0.6 * size
+                    && w[1].num == w[1].x0
+            })
         });
-        if std::env::var_os("DMD_TRACE").is_some() { eprintln!("TRACE region rows {start}..{stop} (last {last}, end {end}) lines={} used={} full={full} worded={worded} split={split} statement={statement} spaced={spaced}", lines.len(), used.len()); }
         if used.len() < 2
             || lines.len() < 2
             || full < 2
@@ -332,6 +366,14 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
             || spaced
         {
             continue;
+        }
+        // (wider statements than any printed are left to the other readers; the grid, and the
+        // page's rules read once below, are paid for here)
+        if used.len() > MAX_COLUMNS {
+            continue;
+        }
+        if !budget.spend((stop - start).saturating_mul(used.len() + 1) + page.rules.len()) {
+            return None;
         }
         // tracks: each column from the edge before it to its own
         let edges: Vec<f64> = used.iter().map(|&c| cols[c]).collect();
@@ -373,6 +415,10 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
                     ok = false;
                 }
             }
+            // (each label is set against every column and, for the rule under it, every rule)
+            if ok && !budget.spend(over.len().saturating_mul(n + page.rules.len())) {
+                return None;
+            }
             if ok && !over.is_empty() {
                 // each column goes to the label nearest over it, and a label keeps the columns
                 // it is centred over; a rule drawn under one label alone gives its columns outright
@@ -383,7 +429,13 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
                         .min_by(|&a, &b| {
                             let d = |q: usize| {
                                 let (x0, x1, _) = &over[q];
-                                if mid(j) < *x0 { x0 - mid(j) } else if mid(j) > *x1 { mid(j) - x1 } else { 0.0 }
+                                if mid(j) < *x0 {
+                                    x0 - mid(j)
+                                } else if mid(j) > *x1 {
+                                    mid(j) - x1
+                                } else {
+                                    0.0
+                                }
                             };
                             fcmp(d(a), d(b)).then(fcmp(
                                 ((over[a].0 + over[a].1) / 2.0 - mid(j)).abs(),
@@ -413,7 +465,11 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
                                 && centre <= k.x1
                                 && k.y0 >= r.base - 0.3 * size
                                 && k.y0 <= r.base + 1.4 * size
-                                && over.iter().filter(|o| k.x0 <= (o.0 + o.1) / 2.0 && (o.0 + o.1) / 2.0 <= k.x1).count() == 1
+                                && over
+                                    .iter()
+                                    .filter(|o| k.x0 <= (o.0 + o.1) / 2.0 && (o.0 + o.1) / 2.0 <= k.x1)
+                                    .count()
+                                    == 1
                         })
                         .map(|k| (k.x0, k.x1))
                         .next();
@@ -479,7 +535,6 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
             rows[top].cells.iter().map(|c| c.y0).fold(f64::INFINITY, pmin),
             rows[stop - 1].cells.iter().map(|c| c.y1).fold(f64::NEG_INFINITY, pmax),
         );
-        if std::env::var_os("DMD_TRACE").is_some() { eprintln!("TRACE vrules head={} {:?}", head.len(), page.rules.iter().filter(|q| q.x1 - q.x0 <= 1.5 && q.y1 - q.y0 > 0.8 * size && q.x0 > x0 && q.x1 < x1 && q.y1 > y0 && q.y0 < y1).take(6).map(|q| (q.x0 as i64, q.y0 as i64, q.x1 as i64, q.y1 as i64, q.boxed, q.color.clone())).collect::<Vec<_>>()); }
         if page.rules.iter().any(|q| {
             q.x1 - q.x0 <= 1.5
                 && q.y1 - q.y0 > 0.8 * size
@@ -488,17 +543,17 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
                 && q.y1 > y0
                 && q.y0 < y1
                 && crate::tables::luminance(&q.color) <= 0.8
-        })
-        {
+        }) {
             continue;
         }
         body.splice(0..0, lead.iter().copied());
-        if std::env::var_os("DMD_TRACE").is_some() { let inb: Vec<&crate::model::Rule> = page.rules.iter().filter(|q| q.x0 >= x0 - 3.0 && q.x1 <= x1 + 3.0 && q.y1 > y0 && q.y0 < y1).collect(); let mut colors: Vec<&str> = inb.iter().map(|q| q.color.as_str()).collect(); colors.sort(); colors.dedup(); let mut bx: Vec<i64> = inb.iter().filter(|q| q.boxed).map(|q| q.x0 as i64).collect(); bx.sort(); bx.dedup(); eprintln!("TRACE amounts bbox=({x0:.0},{y0:.0},{x1:.0},{y1:.0}) rows={} rules={} boxed={} thinv={} thinh={} colors={:?} boxx0={:?} tracks={:?}", lines.len(), inb.len(), inb.iter().filter(|q| q.boxed).count(), inb.iter().filter(|q| !q.boxed && q.x1 - q.x0 <= 1.5).count(), inb.iter().filter(|q| !q.boxed && q.y1 - q.y0 <= 1.5).count(), colors, bx, (0..n).map(|j| (track(j).0 as i64, track(j).1 as i64)).collect::<Vec<_>>()); }
         // header lines that fill the same cells are one level
         let mut i = 0;
         while i + 1 < head.len() {
             let same = |a: &Vec<HeadCell>, b: &Vec<HeadCell>| {
-                a.iter().filter(|c| !c.text.is_empty()).all(|c| b.iter().any(|d| d.col == c.col && d.colspan == c.colspan))
+                a.iter()
+                    .filter(|c| !c.text.is_empty())
+                    .all(|c| b.iter().any(|d| d.col == c.col && d.colspan == c.colspan))
             };
             if same(&head[i], &head[i + 1]) && same(&head[i + 1], &head[i]) {
                 let lower = head.remove(i + 1);
@@ -528,7 +583,9 @@ pub(crate) fn amount_tables(page: &Page, ids: &[usize], p: &Params, budget: &mut
                         if let Some(row) = grid.last_mut() {
                             row[0] = format!("{} {t}", row[0]);
                         }
-                    } else if let Some(open) = pending.last_mut().filter(|o| continues(t) && !t.is_empty() && !o.ends_with(':')) {
+                    } else if let Some(open) =
+                        pending.last_mut().filter(|o| continues(t) && !t.is_empty() && !o.ends_with(':'))
+                    {
                         // a label line going on from the label line above it
                         *open = format!("{open} {t}");
                     } else {

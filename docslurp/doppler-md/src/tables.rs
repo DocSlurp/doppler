@@ -995,12 +995,14 @@ fn fold_sign_columns(grid: &mut Grid) {
 /// a unit note cut by the gutters (`(In | thousands)`) is one cell over them all. A column of
 /// currency signs is first folded into the amounts after it. Nothing changes unless a label
 /// spans; rows whose labels neither match the columns nor divide them leave the grid as it was.
-pub(crate) fn infer_header_levels(t: &mut Table) {
+pub(crate) fn infer_header_levels(t: &mut Table, display: &mut Option<Grid>) {
     const MAX_HEADER: usize = 5;
     if t.spans.is_some() || !t.prose.is_empty() || t.rows.is_empty() {
         return;
     }
     let mut rows = t.rows.clone();
+    // the cells as they will be shown: every change decided on `rows` is made to them too
+    let mut shown = display.clone();
     match t.head.len() {
         0 if t.header_row => return,
         0 => {}
@@ -1016,6 +1018,9 @@ pub(crate) fn infer_header_levels(t: &mut Table) {
                 if let Some(slot) = top.get_mut(c.col) {
                     *slot = c.text.clone();
                 }
+            }
+            if let Some(d) = &mut shown {
+                d[0] = top.clone();
             }
             rows[0] = top;
         }
@@ -1053,6 +1058,13 @@ pub(crate) fn infer_header_levels(t: &mut Table) {
             }
             r[at[0]] = text;
             note[i] = true;
+            if let Some(d) = &mut shown {
+                let text = at.iter().map(|&k| strip(&d[i][k])).collect::<Vec<_>>().join(" ");
+                for &k in &at[1..] {
+                    d[i][k].clear();
+                }
+                d[i][at[0]] = text;
+            }
         }
     }
     let mut cols = t.cols.clone();
@@ -1065,14 +1077,16 @@ pub(crate) fn infer_header_levels(t: &mut Table) {
             && body.iter().all(|r| r[k].is_empty() || (sign_cell(&r[k]) && !r[k + 1].is_empty()))
             && rows[..b].iter().all(|r| r[k].is_empty() || r[k + 1].is_empty());
         if fold {
-            for (i, r) in rows.iter_mut().enumerate() {
-                let cell = r.remove(k);
-                if i < b {
-                    if !cell.is_empty() {
-                        r[k] = cell;
+            for grid in [Some(&mut rows), shown.as_mut()].into_iter().flatten() {
+                for (i, r) in grid.iter_mut().enumerate() {
+                    let cell = r.remove(k);
+                    if i < b {
+                        if !cell.is_empty() {
+                            r[k] = cell;
+                        }
+                    } else if !cell.is_empty() {
+                        r[k] = format!("{}{}", strip(&cell), strip(&r[k]));
                     }
-                } else if !cell.is_empty() {
-                    r[k] = format!("{}{}", strip(&cell), strip(&r[k]));
                 }
             }
             cols[k + 1].0 = cols[k].0;
@@ -1147,6 +1161,19 @@ pub(crate) fn infer_header_levels(t: &mut Table) {
     grid.extend(rows.drain(b..));
     t.rows = grid;
     t.cols = cols;
+    if let Some(mut d) = shown {
+        // the same cells, with the text as shown: each level's cells start at their own columns,
+        // but a spanning label was read from the column it stood in
+        for (i, level) in head.iter_mut().enumerate() {
+            for c in level.iter_mut() {
+                let from = (c.col..c.col + c.colspan).find(|&k| !d[i][k].is_empty()).unwrap_or(c.col);
+                c.text = d[i][from].clone();
+            }
+        }
+        let mut grid = vec![compound_header(&head, n)];
+        grid.extend(d.drain(b..));
+        *display = Some(grid);
+    }
     t.head = head;
     t.header_row = true;
 }
@@ -1206,7 +1233,7 @@ pub(crate) fn fold_mark_tracks(
                             w.0 == q.0
                                 && w.1 == q.1
                                 && (if after { w.2 == beside } else { w.3 == beside })
-                                && !(mark && texts[j].is_empty())
+                                && !(mark && !marked_value(&texts[j]))
                         };
                         marks += usize::from(mark);
                         pairs.push((i, j));
@@ -1276,6 +1303,14 @@ fn amount_cell(t: &str) -> bool {
     plain && digits > 0 && !year_label(t)
 }
 
+/// What a currency sign or a closing mark in a cell of its own belongs to: digits, or a dash
+/// standing for none. A sign beside words (`$ | Canada`) is a cell of its own.
+fn marked_value(t: &str) -> bool {
+    let t = strip(t);
+    matches!(t, "-" | "\u{2014}" | "\u{2013}")
+        || (t.bytes().any(|b| b.is_ascii_digit()) && !t.chars().any(char::is_alphabetic))
+}
+
 /// A mark closing an amount from a cell of its own: `%`, or the `)` of a negative.
 fn closing_cell(t: &str) -> bool {
     matches!(strip(t), "%" | ")" | "%)" | ")%")
@@ -1287,17 +1322,29 @@ fn closing_cell(t: &str) -> bool {
 /// column goes into the amounts beside it (`$6,188`, `21.0%`). Two neighbouring columns of
 /// amounts that no row fills both of are one column. Columns left empty are dropped. Only columns
 /// after the first are touched, and only where every row agrees.
-pub(crate) fn tidy_amount_columns(t: &mut Table, header: &mut Option<Vec<String>>) {
+pub(crate) fn tidy_amount_columns(t: &mut Table, header: &mut Option<Vec<String>>, display: &mut Option<Grid>) {
+    // every pass below reads each cell of each column: wide or long grids are left as they are
+    const MAX_COLS: usize = 48;
+    const MAX_CELLS: usize = 40_000;
     if t.spans.is_some() || !t.prose.is_empty() || !t.head.is_empty() || t.rows.len() < 2 {
         return;
     }
     let n = t.rows[0].len();
-    if n < 3 || t.rows.iter().any(|r| r.len() != n) || header.as_ref().is_some_and(|h| h.len() != n) {
+    if !(3..=MAX_COLS).contains(&n)
+        || t.rows.len().saturating_mul(n) > MAX_CELLS
+        || t.rows.iter().any(|r| r.len() != n)
+        || header.as_ref().is_some_and(|h| h.len() != n)
+    {
         return;
     }
     let titled = header.is_some();
     let mut rows = t.rows.clone();
+    // the cells as they will be shown: every fold decided on `rows` is made to them too
+    let mut shown = display.clone();
     if let Some(h) = header.take() {
+        if let Some(d) = &mut shown {
+            d.insert(0, h.clone());
+        }
         rows.insert(0, h);
     }
     let mut cols = (t.cols.len() == n).then(|| t.cols.clone());
@@ -1315,7 +1362,9 @@ pub(crate) fn tidy_amount_columns(t: &mut Table, header: &mut Option<Vec<String>
             if k + 1 < n
                 && rows.iter().any(|r| sign_cell(&r[k]))
                 && rows.iter().all(|r| {
-                    empty(&r[k]) || (sign_cell(&r[k]) && !empty(&r[k + 1])) || (!sign_cell(&r[k]) && empty(&r[k + 1]))
+                    empty(&r[k])
+                        || (sign_cell(&r[k]) && marked_value(&r[k + 1]))
+                        || (!sign_cell(&r[k]) && empty(&r[k + 1]))
                 })
             {
                 fold = Some((k, k + 1));
@@ -1325,7 +1374,7 @@ pub(crate) fn tidy_amount_columns(t: &mut Table, header: &mut Option<Vec<String>
                 && rows.iter().any(|r| closing_cell(&r[k]))
                 && rows.iter().all(|r| {
                     empty(&r[k])
-                        || (closing_cell(&r[k]) && !empty(&r[k - 1]))
+                        || (closing_cell(&r[k]) && marked_value(&r[k - 1]))
                         || (!closing_cell(&r[k]) && empty(&r[k - 1]))
                 })
             {
@@ -1363,7 +1412,7 @@ pub(crate) fn tidy_amount_columns(t: &mut Table, header: &mut Option<Vec<String>
             }
         }
         let Some((k, into)) = fold else { break };
-        for r in rows.iter_mut() {
+        for r in rows.iter_mut().chain(shown.iter_mut().flatten()) {
             let cell = r.remove(k);
             let j = if into > k { into - 1 } else { into };
             let cell = strip(&cell);
@@ -1389,8 +1438,12 @@ pub(crate) fn tidy_amount_columns(t: &mut Table, header: &mut Option<Vec<String>
     }
     if titled {
         *header = Some(rows.remove(0));
+        if let Some(d) = &mut shown {
+            d.remove(0);
+        }
     }
     if changed {
+        *display = shown;
         t.rows = rows;
         if let Some(cols) = cols {
             t.cols = cols;
@@ -1404,7 +1457,7 @@ pub(crate) fn tidy_amount_columns(t: &mut Table, header: &mut Option<Vec<String>
 /// three words or more, right above a row whose label starts in lower case and that has amounts
 /// (`Amortization losses recognized as a component of` over `income tax expense | (1,033)`).
 /// Words of the label the gutters carried into the next columns come back into it.
-pub(crate) fn fold_label_wraps(t: &mut Table) {
+pub(crate) fn fold_label_wraps(t: &mut Table, titled: bool, display: &mut Option<Grid>) {
     if t.spans.is_some() || !t.prose.is_empty() || !t.head.is_empty() || t.rows.len() < 3 {
         return;
     }
@@ -1413,12 +1466,21 @@ pub(crate) fn fold_label_wraps(t: &mut Table) {
         return;
     }
     let lower = |c: &str| strip(c).chars().next().is_some_and(|c| c.is_lowercase());
+    // the body starts at the first row with an amount. A row above it that names other columns is
+    // the header, or may be (`Item | Count | Cost` over `widgets | 2 | 10`): no row takes it in
+    let Some(first) = t.rows.iter().position(|r| r[1..].iter().any(|c| amount_cell(c))) else { return };
+    let header = usize::from(t.header_row && !titled);
+    let join = |above: &[String], row: &[String]| {
+        let label: Vec<&str> = above.iter().map(|c| strip(c)).filter(|c| !c.is_empty()).collect();
+        format!("{} {}", label.join(" "), strip(&row[0]))
+    };
     let mut i = t.rows.len() - 1;
-    while i > 0 {
+    while i > header {
         let (above, row) = (&t.rows[i - 1], &t.rows[i]);
         let label: Vec<&str> = above.iter().map(|c| strip(c)).filter(|c| !c.is_empty()).collect();
         let text = label.join(" ");
         let wraps = !strip(&above[0]).is_empty()
+            && (i > first + 1 || above[1..].iter().all(|c| strip(c).is_empty()))
             && lower(&row[0])
             && !lower(&above[0])
             && row[1..].iter().any(|c| amount_cell(c))
@@ -1427,8 +1489,11 @@ pub(crate) fn fold_label_wraps(t: &mut Table) {
             && !text.ends_with(':')
             && !text.ends_with('.');
         if wraps {
-            let joined = format!("{text} {}", strip(&row[0]));
-            t.rows[i][0] = joined;
+            if let Some(d) = display {
+                d[i][0] = join(&d[i - 1], &d[i]);
+                d.remove(i - 1);
+            }
+            t.rows[i][0] = join(&t.rows[i - 1], &t.rows[i]);
             t.rows.remove(i - 1);
         }
         i -= 1;
@@ -1440,7 +1505,7 @@ pub(crate) fn fold_label_wraps(t: &mut Table) {
 /// one naming the first column, become one header row, each column's lines joined top to bottom.
 /// A label alone in the first column under the first row opens the body. Grids that already have
 /// a header are left alone.
-pub(crate) fn stack_header(t: &mut Table) {
+pub(crate) fn stack_header(t: &mut Table, display: &mut Option<Grid>) {
     if t.spans.is_some() || !t.prose.is_empty() || !t.head.is_empty() || t.header_row || t.rows.len() < 4 {
         return;
     }
@@ -1462,9 +1527,12 @@ pub(crate) fn stack_header(t: &mut Table) {
     {
         return;
     }
-    let merged: Vec<String> = (0..n)
-        .map(|k| head.iter().map(|r| strip(&r[k])).filter(|c| !c.is_empty()).collect::<Vec<_>>().join(" "))
-        .collect();
+    let merge = |head: &[Vec<String>]| -> Vec<String> {
+        (0..n)
+            .map(|k| head.iter().map(|r| strip(&r[k])).filter(|c| !c.is_empty()).collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    let merged = merge(head);
     // every value column named, by its own lines: labels that repeat stand under labels
     // spanning them, which the text alone does not place
     let repeats = |r: &[String]| {
@@ -1473,6 +1541,10 @@ pub(crate) fn stack_header(t: &mut Table) {
     };
     if merged[1..].iter().any(String::is_empty) || repeats(&merged[1..]) || repeats(&head[b - 1][1..]) {
         return;
+    }
+    if let Some(d) = display {
+        let shown = merge(&d[..b]);
+        d.splice(..b, [shown]);
     }
     t.rows.splice(..b, [merged]);
     t.header_row = true;
@@ -5414,6 +5486,7 @@ fn header_lattice_body(
     let mut body_ids: Vec<usize> = Vec::new();
     let mut bottom = y1;
     let mut kept = 0;
+    let mut ends: Vec<usize> = Vec::new();
     for &(y, _) in &rules {
         let lo = by_mid.partition_point(|&(m, _)| m <= bottom);
         let hi = by_mid.partition_point(|&(m, _)| m < y).max(lo);
@@ -5432,6 +5505,15 @@ fn header_lattice_body(
         body_ids.extend(ids.into_iter().filter(|i| !have.contains(i)));
         bottom = y;
         kept += 1;
+        ends.push(body_ids.len());
+    }
+    // a divider that stops short of the width where others cross it whole has a cell running on
+    // under it: the body is proven only down to the last whole divider
+    let whole = |r: &(f64, f64)| r.1 >= 0.98 * width;
+    if kept > 0 && !whole(&rules[kept - 1]) && rules[..kept].iter().any(whole) {
+        kept = rules[..kept].iter().rposition(whole).map_or(0, |i| i + 1);
+        body_ids.truncate(ends[kept - 1]);
+        bottom = rules[kept - 1].0;
     }
     if kept == 0 {
         {
@@ -5880,7 +5962,7 @@ mod even_header_tests {
             &["Q1", "4,000", "$91.2", "12", "$0.4"],
             &["Q2", "6,500", "$148.0", "40", "$1.3"],
         ]);
-        infer_header_levels(&mut t);
+        infer_header_levels(&mut t, &mut None);
         assert_eq!(t.head.len(), 2);
         assert_eq!(t.head[0][1], HeadCell { text: "Bulk GPUs".into(), col: 1, colspan: 2, rowspan: 1 });
         assert_eq!(t.head[0][2], HeadCell { text: "Leather jackets".into(), col: 3, colspan: 2, rowspan: 1 });
@@ -5898,7 +5980,7 @@ mod even_header_tests {
             &["Shipping manifests", "310", "", "198"],
         ]);
         t.rows[3][2] = "$".into();
-        infer_header_levels(&mut t);
+        infer_header_levels(&mut t, &mut None);
         assert_eq!(t.head[0][1].colspan, 3);
         assert_eq!(t.head[2][1], HeadCell { text: "(In thousands)".into(), col: 1, colspan: 3, rowspan: 1 });
     }
@@ -5911,7 +5993,7 @@ mod even_header_tests {
             &["Handbook fines", "$", "88", "$", "71"],
             &["Jacket allowance", "", "9", "", "6"],
         ]);
-        infer_header_levels(&mut t);
+        infer_header_levels(&mut t, &mut None);
         assert_eq!(t.rows[1], ["Handbook fines", "$88", "$71"]);
         assert_eq!(t.head[0][1].colspan, 2);
     }
@@ -5926,7 +6008,7 @@ mod even_header_tests {
             &["MVIDIA Retail", "1.5", "2.5", "3.5", "7.5"],
         ];
         let mut t = table(rows);
-        infer_header_levels(&mut t);
+        infer_header_levels(&mut t, &mut None);
         assert!(t.head.is_empty() && t.rows.len() == 4);
         // three labels cannot divide four columns
         let mut t = table(&[
@@ -5935,12 +6017,12 @@ mod even_header_tests {
             &["r1", "1.5", "2.5", "3.5", "4.5"],
             &["r2", "5.5", "6.5", "7.5", "8.5"],
         ]);
-        infer_header_levels(&mut t);
+        infer_header_levels(&mut t, &mut None);
         assert!(t.head.is_empty());
         // more than 64 columns is not looked at
         let wide: Vec<&str> = std::iter::repeat_n("", 70).collect();
         let mut t = table(&[&wide, &wide, &wide, &wide]);
-        infer_header_levels(&mut t);
+        infer_header_levels(&mut t, &mut None);
         assert!(t.head.is_empty());
     }
 }
