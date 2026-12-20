@@ -13,7 +13,7 @@
 //! - a script of a script (the `model` of R^{d_model}) nests, two levels at most;
 //! - a run whose characters all have Unicode superscript or subscript forms (digits, `+ - − = ( )`)
 //!   is written with them (`10²⁰`, `x₁`); any other run as `<sup>...</sup>` or
-//!   `<sub>...</sub>` (kept as control characters while the page is laid out, written as tags
+//!   `<sub>...</sub>` (kept as control characters until rendering, written as tags
 //!   in the Markdown and in HTML table cells, see [`tags`]);
 //! - the space after the run follows the gap at the base word's size, not pdftotext's
 //!   `spaceAfter` at the script's size.
@@ -25,12 +25,13 @@
 use std::rc::Rc;
 
 use crate::model::{Line, Page, Word};
+use crate::page_layout::Block;
 use crate::params::Params;
 use crate::pyc::{pmax, pmin};
 
 /// The longest word (in characters) read as a script; longer ones are text of their own.
 const MAX_SCRIPT_CHARS: usize = 64;
-/// The tags of a run, as control characters while the page is laid out (word text never holds
+/// The tags of a run, as control characters until rendering (word text never holds
 /// one: the parser drops C0 controls), so a PDF's own `<sup>` text stays text; [`tags`] writes
 /// them as `<sup>`, `</sup>`, `<sub>`, `</sub>` in the Markdown.
 const SUP_OPEN: char = '\u{1}';
@@ -197,7 +198,7 @@ fn only_tall_pieces(w: &Word) -> bool {
 }
 
 /// Rewrites the script runs of one line; `None` when it has none.
-fn rewrite_line(line: &Line, p: &Params) -> Option<Line> {
+pub(crate) fn rewrite_line(line: &Line, p: &Params) -> Option<Line> {
     let words = &line.words;
     if words.len() < 2 || words.iter().any(|w| w.rot != 0) || line.rtl() {
         return None;
@@ -256,7 +257,9 @@ fn rewrite_line(line: &Line, p: &Params) -> Option<Line> {
         // a stacked script (the 0 under the 2 of v₀²) starts inside the open run, at or after
         // the end of the base word
         let stacked = !open.is_empty() && w.x0 >= word_x1 - 0.2 * at.size && w.x0 < prev_x1;
-        let attached = scriptable(w) && ((gap <= p.script_gap * at.size && gap >= -0.2 * at.size) || stacked);
+        let attached = out.last().is_some_and(|prev| prev.link == w.link)
+            && scriptable(w)
+            && ((gap <= p.script_gap * at.size && gap >= -0.2 * at.size) || stacked);
         // the level this word belongs to: the innermost open level it continues or is a
         // script of
         let mut placed: Option<(usize, Option<Kind>)> = None;
@@ -343,133 +346,162 @@ fn rewrite_line(line: &Line, p: &Params) -> Option<Line> {
     changed.then(|| Line::new_like(out, line))
 }
 
-/// The most word comparisons [`attach_split_lines`] makes on a page; past it, the lines left
-/// are not looked at (they stay as they are).
-const MAX_ATTACH_WORK: usize = 200_000;
-/// A line of at most this many words may be a script split off its line.
-const MAX_SPLIT_WORDS: usize = 4;
-
-/// pdftotext sometimes writes a raised or lowered run as a line of its own (`20` of `10²⁰` in a
-/// table cell). Such a short line of script-sized words of digits and signs only, with a digit (a word of
-/// letters on its own line is more often a label: `STOP` on a sign beside `No.`), starting
-/// right after a word of another line on the same row that ends in a letter or digit, is moved into that line after the word
-/// (which keeps its size and baseline), for [`rewrite_line`] to read. A moved line is never a host and a host is never
-/// moved. Returns how many lines moved.
-fn attach_split_lines(page: &mut Page, p: &Params) -> usize {
-    let n = page.lines.len();
-    if n < 2 {
-        return 0;
-    }
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| crate::pyc::fcmp(page.lines[a].base(), page.lines[b].base()));
-    let bases: Vec<f64> = order.iter().map(|&i| page.lines[i].base()).collect();
-    let mut work = 0usize;
-    let mut moved = vec![false; n];
-    let mut host = vec![false; n];
-    // (host line, insert after word, script line)
-    let mut moves: Vec<(usize, usize, usize)> = Vec::new();
-    'lines: for si in 0..n {
-        let l = &page.lines[si];
-        if host[si]
-            || l.words.is_empty()
-            || l.words.len() > MAX_SPLIT_WORDS
-            || !l.words.iter().all(|w| scriptable(w) && w.text.chars().all(|c| sup_char(c).is_some()))
-            || !l.words.iter().any(|w| w.text.chars().any(|c| c.is_ascii_digit()))
-        {
-            continue;
-        }
-        let s = &l.words[0];
-        let last = &l.words[l.words.len() - 1];
-        if s.size <= 0.0 {
-            continue;
-        }
-        // a host word is at most 4 times the script's size, its baseline within half its size
-        let reach = 2.0 * s.size;
-        let lo = bases.partition_point(|&b| b < s.base - reach);
-        let hi = bases.partition_point(|&b| b <= s.base + reach);
-        let mut best: Option<(f64, usize, usize)> = None;
-        for &hl in &order[lo..hi] {
-            if hl == si || moved[hl] {
-                continue;
-            }
-            let h_line = &page.lines[hl];
-            work += h_line.words.len();
-            if work > MAX_ATTACH_WORK {
-                break 'lines;
-            }
-            if h_line.rtl() {
-                continue;
-            }
-            for (k, h) in h_line.words.iter().enumerate() {
-                if h.rot != 0
-                    || h.size <= 0.0
-                    || h.size > 2.0 * h_line.size()
-                    || !h.text.chars().next_back().is_some_and(char::is_alphanumeric)
-                {
-                    continue;
-                }
-                let gap = s.x0 - h.x1;
-                if gap > p.script_gap * h.size || gap < -0.1 * h.size {
-                    continue;
-                }
-                if !matches!(relation(s, Level { size: h.size, base: h.base }, p), Some(Some(_))) {
-                    continue;
-                }
-                // the run ends before the host's next word starts
-                if h_line.words.get(k + 1).is_some_and(|nx| nx.x0 < last.x1 - 0.5 * h.size) {
-                    continue;
-                }
-                if best.is_none_or(|(g, _, _)| gap.abs() < g) {
-                    best = Some((gap.abs(), hl, k));
-                }
-            }
-        }
-        if let Some((_, hl, k)) = best {
-            moved[si] = true;
-            host[hl] = true;
-            moves.push((hl, k, si));
-        }
-    }
-    if moves.is_empty() {
-        return 0;
-    }
-    // inserts into each host, the latest insertion point first so earlier indices hold
-    moves.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)));
-    let mut i = 0;
-    while i < moves.len() {
-        let hl = moves[i].0;
-        let mut words = page.lines[hl].words.clone();
-        while i < moves.len() && moves[i].0 == hl {
-            let (_, k, si) = moves[i];
-            let at = (k + 1).min(words.len());
-            let ins = page.lines[si].words.clone();
-            words.splice(at..at, ins);
-            i += 1;
-        }
-        let like = page.lines[hl].clone();
-        page.lines[hl] = Rc::new(Line::new_like(words, &like));
-    }
-    let count = moves.len();
-    let mut k = 0;
-    page.lines.retain(|_| {
-        k += 1;
-        !moved[k - 1]
-    });
-    count
+/// Reattach only a standalone numeric run immediately beside its plain host in
+/// the finished reading order. Never search across a paragraph or a column.
+fn standalone(b: &Block) -> Option<&Line> {
+    let Block::Text { text, src, heading: 0, list: false, caption: false, .. } = b else { return None };
+    let [l] = src.as_slice() else { return None };
+    (l.text() == text && !l.rtl() && l.words.iter().all(|w| w.link.is_none() && w.rot == 0)).then_some(l)
 }
 
-/// Rewrites the superscript and subscript runs of a page's lines (see the module docs).
-/// Returns how many lines changed.
-pub(crate) fn rewrite_page(page: &mut Page, p: &Params) -> usize {
-    attach_split_lines(page, p);
-    let mut n = 0;
-    for line in &mut page.lines {
-        if let Some(l) = rewrite_line(line, p) {
-            *line = Rc::new(l);
-            n += 1;
+fn attach(script: &Block, host: &Block, p: &Params) -> Option<Line> {
+    attach_lines(standalone(script)?, standalone(host)?, p)
+}
+
+fn attach_lines(l: &Line, h: &Line, p: &Params) -> Option<Line> {
+    let s = l.words.first()?;
+    if l.words.len() > 4
+        || !l.words.iter().all(|w| scriptable(w) && w.text.chars().all(|c| sup_char(c).is_some()))
+        || !l.words.iter().any(|w| w.text.chars().any(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+
+    let last = l.words.last()?;
+    let k = h.words.iter().enumerate().position(|(k, w)| {
+        let gap = s.x0 - w.x1;
+        w.size > 0.
+            && w.size <= 2. * h.size()
+            && w.text.chars().next_back().is_some_and(char::is_alphanumeric)
+            && gap >= -0.1 * w.size
+            && gap <= p.script_gap * w.size
+            && l.words.iter().all(|v| matches!(relation(v, Level { size: w.size, base: w.base }, p), Some(Some(_))))
+            && h.words.get(k + 1).is_none_or(|nx| nx.x0 >= last.x1 - 0.5 * w.size)
+    })?;
+    let mut words = h.words.clone();
+    words.splice(k + 1..k + 1, l.words.iter().cloned());
+    rewrite_line(&Line::new_like(words, h), p)
+}
+
+fn format_table(t: &mut crate::page_layout::PlacedTable, page: &Page, p: &Params, work: &mut usize) {
+    // Bound repeated page scans. Only substitute whole cells with an
+    // unambiguous reading inside this table, even for wrapped or sparse rows.
+    if page.lines.len() > *work {
+        return;
+    }
+    *work -= page.lines.len();
+    let ids: Vec<_> = page
+        .lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let (x, y) = ((l.x0 + l.x1) / 2., (l.y0 + l.y1) / 2.);
+            (t.x0 - 1. <= x && x <= t.x1 + 1. && t.y0 - 1. <= y && y <= t.y1 + 1.).then_some(i)
+        })
+        .collect();
+    let cost = ids.iter().map(|&i| page.lines[i].words.len()).sum::<usize>();
+    if cost > *work {
+        return;
+    }
+    *work -= cost;
+    let rows = crate::tables::visual_rows(page, &ids, p);
+    let mut map = std::collections::HashMap::new();
+    let mut record = |key: String, value: Option<String>| {
+        map.entry(key)
+            .and_modify(|(old, count)| {
+                *count += 1;
+                if *old != value {
+                    *old = None;
+                }
+            })
+            .or_insert((value, 1usize));
+    };
+    for row in &rows {
+        let values: Vec<_> = row.cells.iter().map(|line| rewrite_line(line, p).map(|l| l.text().to_string())).collect();
+        for (line, value) in row.cells.iter().zip(&values) {
+            record(line.text().to_string(), value.clone());
+        }
+        // A final cell can contain two fragments, e.g. a value and a
+        // detached footnote, or two scientific values under one heading.
+        for (pair, shown) in row.cells.windows(2).zip(values.windows(2)) {
+            let (a, b) = (&pair[0], &pair[1]);
+            let value = if let Some(line) = attach_lines(b, a, p) {
+                Some(line.text().to_string())
+            } else if shown.iter().any(Option::is_some) {
+                Some(format!("{} {}", shown[0].as_deref().unwrap_or(a.text()), shown[1].as_deref().unwrap_or(b.text())))
+            } else {
+                // Plain pairs also veto a conflicting scripted reading.
+                None
+            };
+            record(format!("{} {}", a.text(), b.text()), value);
         }
     }
-    n
+    // A merged or wrapped cell can have the same text as a single
+    // fragment elsewhere. Do not spread that fragment to extra cells.
+    for cell in t.table.rows.iter().flatten() {
+        if let Some((value, count)) = map.get_mut(cell.as_str()) {
+            if *count == 0 {
+                *value = None;
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+    for (i, row) in t.table.rows.iter().enumerate() {
+        for (j, c) in row.iter().enumerate() {
+            if let Some((Some(value), 0)) = map.get(c.as_str()) {
+                t.script_rows.get_or_insert_with(|| t.table.rows.clone())[i][j] = value.clone();
+            }
+        }
+    }
+}
+
+/// Decorate finished blocks without feeding changed words back into layout.
+pub(crate) fn format_blocks(blocks: &mut Vec<Block>, page: &Page, p: &Params, joining: bool) {
+    let mut work = 200_000;
+    let mut input = std::mem::take(blocks).into_iter().peekable();
+    while let Some(mut block) = input.next() {
+        if let Some(next) = input.peek()
+            && !joining
+            && let Some(line) = attach(&block, next, p).or_else(|| attach(next, &block, p))
+        {
+            input.next();
+            if let Block::Text { text, src, .. } = &mut block {
+                *text = line.text().to_string();
+                *src = vec![Rc::new(line)];
+            }
+        } else {
+            match &mut block {
+                Block::Text { text, src, .. } => {
+                    let mut changed = false;
+                    let lines: Vec<_> = src
+                        .iter()
+                        .map(|l| match rewrite_line(l, p) {
+                            Some(new) => {
+                                changed = true;
+                                Rc::new(new)
+                            }
+                            None => l.clone(),
+                        })
+                        .collect();
+                    // Never undo list markers, heading repairs or other edits.
+                    if changed && crate::prose::join_lines(src, p) == *text {
+                        let formatted = crate::prose::join_lines(&lines, p);
+                        if !joining
+                            || crate::table_join::continuation_label(text)
+                                == crate::table_join::continuation_label(&formatted)
+                        {
+                            *text = formatted;
+                            *src = lines;
+                        }
+                    }
+                }
+                Block::Table(t) => format_table(t, page, p, &mut work),
+                _ => {}
+            }
+        }
+        blocks.push(block);
+    }
 }
 
 /// `md` with the run tags written out (see [`SUP_OPEN`]).

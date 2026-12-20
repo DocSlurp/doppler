@@ -339,3 +339,18 @@ fn ruled_chain_groups_pages_and_flushes_at_the_window_limit() {
     assert!(bounded[2].contains("| Item37 |"));
     assert_eq!(report.joined_tables, [doppler_md::JoinedTable { start_page: 1, end_page: 2, rows: 37 }]);
 }
+
+#[test]
+fn joined_table_formats_scripts_on_both_sides_of_the_break() {
+    let mut source =
+        page(&table(560., Some(HEADER), 1)) + &page(&(text(60., "Table 2 (continued)") + &table(90., Some(HEADER), 9)));
+    for (item, y) in [("Item1", 576.), ("Item9", 106.)] {
+        let label = word(72., 102., y, item);
+        let raised = word(102., 106., y - 3.6, "2").replace("fontSize=\"10\"", "fontSize=\"7\"");
+        source = source.replace(&label, &format!("{label}{raised}"));
+    }
+    let (pages, report) = join(&source, None);
+    assert_eq!(report.joined_tables.len(), 1);
+    assert!(pages[0].contains("Item1²") && pages[0].contains("Item9²"), "{}", pages[0]);
+    assert!(pages[1].is_empty());
+}

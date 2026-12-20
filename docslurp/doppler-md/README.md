@@ -1611,10 +1611,11 @@ scripts as LaTeX itself). Everything else is unchanged.
   word: `10²⁰`, `O(n² · d)`, `x₁`, `gradients⁴.` when every character has a Unicode superscript or
   subscript form (digits, `+ - − = ( )`), else `d<sub>model</sub>`, `W<sub>i</sub><sup>Q</sup>`,
   `R<sup>d<sub>model</sub></sup>` (nested two levels at most; written as tags in HTML table
-  cells too, while a PDF's own `<sup>` text stays escaped there). The space after a run follows the gap at the base word's size (no more `dk ,`). A line's
-  first word is never a script; a run that pdftotext split onto a line of its own is moved back
-  only when it is digits and signs right after a word ending in a letter or digit. The line keeps
-  its size and baseline, so paragraphs, headings and tables are decided as before.
+  cells too, while a PDF's own `<sup>` text stays escaped there). The space after a run
+  follows the gap at the base word's size. Layout and cross-page table joins use the original
+  words. Formatting applies to the resulting text and cells, leaving ambiguous matches plain.
+  A separate line of digits and signs can rejoin an adjacent single-line paragraph when
+  the geometry identifies its base. This repair is disabled during cross-page table joining.
   `"scripts": false` in `--params` turns it off.
 - **Links** (`pdftotext -annots`). A link annotation to an `http`, `https` or `mailto` URI
   becomes `[text](uri)` over the words whose centres it covers. Other schemes (`javascript:`,
