@@ -73,6 +73,8 @@ fn a_ruled_header_block_is_not_split_from_its_borderless_body() {
     assert_eq!(t.len(), 11, "one table:\n{md}");
     let mut p = Params::default();
     p.ruled_header_spans = false;
+    // (the pieces of one table are joined again by `table_fragments`)
+    p.table_fragments = false;
     let old = gfm("bookhead.xhtml", &p);
     assert_eq!(table(&old).iter().filter(|l| l.starts_with("| ---")).count(), 2, "two tables before:\n{old}");
 }

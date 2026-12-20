@@ -297,9 +297,10 @@ fn wrapped_label_page() -> String {
 #[test]
 fn the_tail_of_a_wrapped_label_stays_out_of_the_amount_cells() {
     let md = extract(&wrapped_label_page());
-    // no cell mixes the label's words with amounts
+    // the label is whole in its own cell, and no amount cell mixes the label's words with amounts
+    assert!(md.contains("| Accounts receivable, net of allowance of $4,874 and $3,914 | 31,430 | 37,019 |"), "{md}");
     for line in md.lines().filter(|l| l.starts_with('|')) {
-        for cell in line.trim_matches('|').split('|') {
+        for cell in line.trim_matches('|').split('|').skip(1) {
             let words =
                 cell.split_whitespace().filter(|t| t.chars().filter(|c| c.is_alphabetic()).count() >= 2).count();
             let amounts = cell.split_whitespace().filter(|t| t.bytes().any(|b| b.is_ascii_digit())).count();

@@ -174,6 +174,30 @@ impl PageLayout {
             })
             .collect();
         let mut ruled = Vec::new();
+        // statements of amounts first: their lines are then no one else's
+        let mut ids = ids;
+        if p.amount_tables && p.tables {
+            let found = crate::amounts::amount_tables(page, &ids, p, budget)?;
+            if !found.is_empty() {
+                let taken: HashSet<usize> = found.iter().flat_map(|t| t.0.iter().copied()).collect();
+                ids.retain(|i| !taken.contains(i));
+                let tables = found.into_iter().map(|(members, table, (x0, y0, x1, y1))| {
+                    let table = Rc::new(PlacedTable {
+                        table: Rc::new(table),
+                        x0,
+                        x1,
+                        y0,
+                        y1,
+                        header: None,
+                        ruled: false,
+                        script_rows: None,
+                        quality: None,
+                    });
+                    (members, Elem { line: None, table: Some(Placed::Table(table)), x0, x1, y0, y1 })
+                });
+                elements = replace_members(elements, tables);
+            }
+        }
         if p.rules && p.tables {
             let margin_ids: Vec<_> = (0..page.lines.len()).filter(|i| drop[*i] && !labelled.contains(i)).collect();
             let tables = ruled_tables(page, &ids, &margin_ids, body, p, format, budget)?
@@ -265,6 +289,9 @@ impl PageLayout {
         }
         if p.ruled_header_spans {
             join_band_headers(&mut blocks, body);
+        }
+        if p.table_fragments {
+            join_table_fragments(&mut blocks, body);
         }
         if p.table_header_block && p.table_titles {
             adopt_header_blocks(&mut blocks, p);
@@ -943,7 +970,8 @@ pub(crate) fn finish_region(items: Vec<FlowItem>, p: &Params) -> Vec<Block> {
     let mut previous_table = false;
     while let Some(item) = items.next() {
         match item {
-            FlowItem::Table(table) => {
+            FlowItem::Table(mut table) => {
+                Rc::make_mut(&mut table.table).even_spans = p.even_header_spans;
                 out.push(Block::Table(table));
                 previous_table = true;
             }
@@ -1027,33 +1055,28 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool,
             let one = match block {
                 Block::Rendered(parts) => return parts.to_vec(),
                 Block::Table(mut t) => {
-                    if let Some(rows) = t.script_rows.take() {
+                    // the decorated cells are shown; the plain ones decide the table's shape, so
+                    // script formatting cannot move a header or a column
+                    let mut display = t.script_rows.take().filter(|d| {
+                        d.len() == t.table.rows.len() && d.iter().zip(&t.table.rows).all(|(a, b)| a.len() == b.len())
+                    });
+                    if tables == TableFormat::Html && t.table.even_spans {
+                        let table = Rc::make_mut(&mut t.table);
+                        crate::tables::tighten_amounts(table, &mut t.header, &mut display);
+                        crate::tables::tidy_amount_columns(table, &mut t.header, &mut display);
+                        crate::tables::fold_label_wraps(table, t.header.is_some(), &mut display);
+                        if t.header.is_none() {
+                            crate::tables::merge_split_amount_columns(table, &mut display);
+                        }
+                        if t.header.is_none() {
+                            crate::tables::infer_header_levels(table, &mut display);
+                            crate::tables::stack_header(table, &mut display);
+                        }
+                    }
+                    if let Some(rows) = display {
                         Rc::make_mut(&mut t.table).rows = rows;
                     }
-                    match (tables, t.header) {
-                        (TableFormat::Html, header) => {
-                            if header.is_none() && !t.table.head.is_empty() && !t.table.rows.is_empty() {
-                                // the rules' own reading of the cells (header and body spans) when
-                                // they close every cell, else the multi-level header
-                                t.table.spans.clone().unwrap_or_else(|| {
-                                    crate::tables::head_html(&t.table.head, &t.table.rows[1..].to_vec())
-                                })
-                            } else if header.is_none() && t.table.header_row && t.table.rows.len() > 1 {
-                                grid_html(Some(&t.table.rows[0]), &t.table.rows[1..].to_vec())
-                            } else if header.is_none() {
-                                t.table.spans.clone().unwrap_or_else(|| grid_html(None, &t.table.rows))
-                            } else {
-                                grid_html(header.as_deref(), &t.table.rows)
-                            }
-                        }
-                        (TableFormat::Gfm, None) => grid_markdown_with(&t.table.rows, math),
-                        (TableFormat::Gfm, Some(header)) => {
-                            let mut rows = Vec::with_capacity(t.table.rows.len() + 1);
-                            rows.push(header);
-                            rows.extend(t.table.rows.iter().cloned());
-                            grid_markdown_with(&rows, math)
-                        }
-                    }
+                    render_table(t, tables, math)
                 }
                 Block::Text { text, caption, heading, list, .. } => {
                     // links last: every decision above was made on the plain text
@@ -1072,6 +1095,34 @@ pub(crate) fn render_blocks(blocks: Vec<Block>, tables: TableFormat, math: bool,
             vec![one]
         })
         .collect()
+}
+
+fn render_table(t: PlacedTable, tables: TableFormat, math: bool) -> String {
+    match (tables, t.header) {
+        (TableFormat::Html, header) => {
+            if header.is_none() && !t.table.head.is_empty() && !t.table.rows.is_empty() {
+                // the rules' own reading of the cells (header and body spans) when
+                // they close every cell, else the multi-level header
+                t.table
+                    .spans
+                    .clone()
+                    .unwrap_or_else(|| crate::tables::head_html(&t.table.head, &t.table.rows[1..].to_vec()))
+            } else if header.is_none() && t.table.header_row && t.table.rows.len() > 1 {
+                grid_html(Some(&t.table.rows[0]), &t.table.rows[1..].to_vec())
+            } else if header.is_none() {
+                t.table.spans.clone().unwrap_or_else(|| grid_html(None, &t.table.rows))
+            } else {
+                grid_html(header.as_deref(), &t.table.rows)
+            }
+        }
+        (TableFormat::Gfm, None) => grid_markdown_with(&t.table.rows, math),
+        (TableFormat::Gfm, Some(header)) => {
+            let mut rows = Vec::with_capacity(t.table.rows.len() + 1);
+            rows.push(header);
+            rows.extend(t.table.rows.iter().cloned());
+            grid_markdown_with(&rows, math)
+        }
+    }
 }
 
 /// A header level read from one line: (first column, last column, text) per cell.
@@ -1606,6 +1657,132 @@ fn join_band_headers(blocks: &mut Vec<Block>, body: f64) {
     }
 }
 
+/// Whether a cell holds a value: a digit, or a lone dash standing for none.
+fn value_cell(t: &str) -> bool {
+    let t = strip(t);
+    t.bytes().any(|b| b.is_ascii_digit()) || matches!(t, "-" | "\u{2014}" | "\u{2013}")
+}
+
+/// Join a table to the table right under it when both have the same columns and the lower one
+/// starts with a data row: one table that a section label, a subtotal rule or a wider row gap
+/// cut in pieces. Up to three short lines standing in the first column between them (section
+/// labels) become rows of the joined table. A lower piece with its own header, columns that do
+/// not line up, or anything else between the two leaves them apart.
+fn join_table_fragments(blocks: &mut Vec<Block>, body: f64) {
+    let body = body.max(1.0);
+    let mut input = std::mem::take(blocks).into_iter();
+    while let Some(mut block) = input.next() {
+        if let Block::Table(a) = &mut block {
+            // Validate the upper grid once. Each appended fragment has the same width.
+            if a.table.rows.iter().all(|r| r.len() == a.table.cols.len()) {
+                loop {
+                    let remaining = input.as_slice();
+                    let count = remaining.iter().take(3).take_while(|b| fragment_label(b, a, body)).count();
+                    let Some(Block::Table(b)) = remaining.get(count) else { break };
+                    if !fragments_fit(a, &remaining[..count], b, body) {
+                        break;
+                    }
+                    let between: Vec<Block> = input.by_ref().take(count).collect();
+                    let Some(Block::Table(b)) = input.next() else { unreachable!("checked above") };
+                    let n = a.table.cols.len();
+                    let labels: Vec<Vec<String>> = between.iter().map(|x| fragment_row(x, n)).collect();
+                    if a.script_rows.is_some() || b.script_rows.is_some() {
+                        let rows = a.script_rows.get_or_insert_with(|| a.table.rows.clone());
+                        rows.extend(labels.iter().cloned());
+                        rows.extend(b.script_rows.clone().unwrap_or_else(|| b.table.rows.clone()));
+                    }
+                    let table = Rc::make_mut(&mut a.table);
+                    table.rows.extend(labels);
+                    table.rows.extend(b.table.rows.iter().cloned());
+                    for k in 0..n {
+                        table.cols[k] =
+                            (table.cols[k].0.min(b.table.cols[k].0), table.cols[k].1.max(b.table.cols[k].1));
+                    }
+                    table.band_header = false;
+                    a.x0 = a.x0.min(b.x0);
+                    a.x1 = a.x1.max(b.x1);
+                    a.y1 = b.y1;
+                }
+            }
+        }
+        blocks.push(block);
+    }
+}
+
+/// A short text block in the first column right under table `a`: a section label inside a table.
+fn fragment_label(block: &Block, a: &PlacedTable, body: f64) -> bool {
+    let Block::Text { text, list: false, lines, size, src, .. } = block else { return false };
+    let Some(second) = a.table.cols.get(1) else { return false };
+    // a heading in larger type or a link under a table belongs to what follows it, and a line
+    // running on past the first column is text of the page, not a label of that column. (A bold
+    // line of the body's size, `EQUITY`, is what a statement's section label looks like.)
+    *size == 0.0
+        && !crate::tables::caption_line(text)
+        && *lines <= 2
+        && !src.is_empty()
+        && char_len(text) <= 120
+        && src.iter().all(|l| l.x0 >= a.x0 - 2.0 * body && l.x1 <= second.0 + body && l.y0 >= a.y1 - body)
+        && crate::annots::linked_words(src).iter().all(|w| w.1.is_none())
+}
+
+fn fragments_fit(a: &PlacedTable, between: &[Block], b: &PlacedTable, body: f64) -> bool {
+    let (ta, tb) = (&a.table, &b.table);
+    let n = ta.cols.len();
+    if n < 3
+        || tb.cols.len() != n
+        || a.header.is_some()
+        || b.header.is_some()
+        || !tb.head.is_empty()
+        || tb.header_row
+        || ta.spans.is_some()
+        || tb.spans.is_some()
+        || !ta.prose.is_empty()
+        || !tb.prose.is_empty()
+        || ta.rows.is_empty()
+        || tb.rows.is_empty()
+        || tb.rows.iter().any(|r| r.len() != n)
+    {
+        return false;
+    }
+    let gap = b.y0 - a.y1;
+    if !(-1.0..=(3.0 + 1.6 * between.len() as f64) * body).contains(&gap) {
+        return false;
+    }
+    // the labels between stand above the lower piece
+    if between.iter().any(|x| match x {
+        Block::Text { src, .. } => src.iter().any(|l| l.y1 > b.y0 + body),
+        _ => true,
+    }) {
+        return false;
+    }
+    // every value column over its own column of the other piece, and over no other
+    let overlap = |x: (f64, f64), y: (f64, f64)| (x.1.min(y.1) - x.0.max(y.0)).max(0.0);
+    for k in 1..n {
+        let (x, y) = (ta.cols[k], tb.cols[k]);
+        let narrow = (x.1 - x.0).min(y.1 - y.0).max(1.0);
+        if overlap(x, y) < 0.5 * narrow {
+            return false;
+        }
+        if (k + 1 < n && overlap(x, tb.cols[k + 1]) > 1.0) || overlap(x, tb.cols[k - 1]) > 1.0 && k > 1 {
+            return false;
+        }
+    }
+    // the lower piece starts with data, and the upper one has data or is the header alone
+    if !tb.rows[0].iter().skip(1).any(|c| value_cell(c)) {
+        return false;
+    }
+    true
+}
+
+/// A section label between two pieces of a table as a row of `n` cells.
+fn fragment_row(block: &Block, n: usize) -> Vec<String> {
+    let mut row = vec![String::new(); n];
+    if let Block::Text { text, .. } = block {
+        row[0] = text.clone();
+    }
+    row
+}
+
 fn band_header_join(a: &PlacedTable, b: &PlacedTable, body: f64) -> Option<PlacedTable> {
     let (ha, tb) = (&a.table, &b.table);
     if !ha.band_header
@@ -1804,6 +1981,86 @@ mod grouped_label_tests {
         assert!(quarterly_header(&header(years, "Q3 Q4 Q1 Q3 Q3 Q4"), &body).is_none());
         assert!(quarterly_header(&header("Line 2024 2025 2025 2027", periods), &body).is_none());
         assert!(quarterly_header(&header(years, "Q3 Q4 Q1 Q2 Q3"), &body).is_none());
+    }
+
+    /// Two pieces of one three-column table, the lower one 14 points under the upper, and the
+    /// line set between them: `size` is nonzero for a heading in larger type.
+    fn pieces(label: &str, right: f64, size: f64, chain: usize) -> Vec<Block> {
+        let piece = |i: usize| {
+            let y0 = 100. + 40. * i as f64;
+            Block::Table(PlacedTable {
+                table: Rc::new(Table {
+                    cols: vec![(40., 120.), (200., 240.), (280., 320.)],
+                    rows: vec![vec![format!("GPU order {i}"), "1,200".into(), "900".into()]],
+                    ..Table::default()
+                }),
+                x0: 40.,
+                x1: 320.,
+                y0,
+                y1: y0 + 12.,
+                header: None,
+                ruled: false,
+                script_rows: None,
+                quality: None,
+            })
+        };
+        let word = crate::model::Word {
+            x0: 40.,
+            y0: 116.,
+            x1: right,
+            y1: 126.,
+            text: Rc::from(label),
+            bold: false,
+            italic: false,
+            math_font: false,
+            size: 10.,
+            base: 126.,
+            space: true,
+            color: Rc::from("#000000"),
+            rot: 0,
+            invisible: false,
+            shown: None,
+            glyphs: Default::default(),
+            link: None,
+        };
+        let text = Block::Text {
+            text: label.into(),
+            heading: 0,
+            list: false,
+            caption: false,
+            small: false,
+            lines: 1,
+            size,
+            src: vec![Rc::new(crate::model::Line::new(vec![word], 0, 0))],
+        };
+        let mut blocks = vec![piece(0), text];
+        blocks.extend((1..=chain).map(piece));
+        blocks
+    }
+
+    #[test]
+    fn a_section_label_joins_two_pieces_and_a_heading_keeps_them_apart() {
+        let mut blocks = pieces("Leather jackets", 110., 0., 1);
+        join_table_fragments(&mut blocks, 10.);
+        let [Block::Table(t)] = &blocks[..] else { panic!("one table, got {}", blocks.len()) };
+        assert_eq!(t.table.rows.len(), 3);
+        assert_eq!(t.table.rows[1], ["Leather jackets", "", ""]);
+        assert_eq!((t.y0, t.y1), (100., 152.));
+        // a heading in larger type, or a line running on past the first column, is the page's
+        for (right, size) in [(110., 14.), (300., 0.)] {
+            let mut blocks = pieces("Export controls", right, size, 1);
+            join_table_fragments(&mut blocks, 10.);
+            assert_eq!(blocks.len(), 3);
+        }
+    }
+
+    #[test]
+    fn a_long_chain_of_pieces_joins_into_one_table() {
+        let mut blocks = pieces("Leather jackets", 110., 0., 400);
+        join_table_fragments(&mut blocks, 10.);
+        let [Block::Table(t)] = &blocks[..] else { panic!("one table, got {}", blocks.len()) };
+        assert_eq!(t.table.rows.len(), 402);
+        assert_eq!(t.table.rows[401][0], "GPU order 400");
     }
 
     #[test]

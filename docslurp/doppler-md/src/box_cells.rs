@@ -345,6 +345,30 @@ fn grid_of(
     if members.len() < 2 {
         return Some(None);
     }
+    // short cells on the boxes' baselines but outside their outline (a column the boxes do not
+    // reach): the boxes are a part of the table, which reads whole from its gutters
+    if p.table_fragments {
+        let mut bases: Vec<f64> = members.iter().map(|&i| lines[i].base()).collect();
+        bases.sort_by(|a, b| fcmp(*a, *b));
+        if !budget.spend(ids.len() + members.len()) {
+            return None;
+        }
+        let beside = ids
+            .iter()
+            .filter(|&&i| {
+                let l = &lines[i];
+                let k = bases.partition_point(|b| *b < l.base() - 1.0);
+                !used[i]
+                    && l.words.len() <= 3
+                    && ((l.x0 >= x1 && l.x0 - x1 <= 1.2 * pmax(l.size(), 1.0))
+                        || (l.x1 <= x0 && x0 - l.x1 <= 1.2 * pmax(l.size(), 1.0)))
+                    && bases.get(k).is_some_and(|b| (*b - l.base()).abs() <= 1.0)
+            })
+            .count();
+        if beside >= 2 {
+            return Some(None);
+        }
+    }
     // (not under a banner box: its text is no header row)
     let head = if banner { None } else { header_band(page, ids, used, (x0, y0, x1), body, p, budget)? };
     let mut ordered = members.clone();
@@ -379,6 +403,19 @@ fn grid_of(
         let (ra, _, ca, _) = rects[k];
         grid[ra][ca] = t.clone();
         cell_text.push(t);
+    }
+    // currency signs and closing marks boxed apart from their amounts, leaving empty drawn columns intact
+    let (mut rects, mut nc2, mut xs2) = (rects, nc, xs.clone());
+    if p.sign_tracks && head.is_none() {
+        for edge in crate::tables::fold_mark_tracks(&mut rects, &mut cell_text, None, &mut nc2, nr, budget)? {
+            xs2.remove(edge);
+        }
+        if nc2 != nc {
+            grid = vec![vec![String::new(); nc2]; nr];
+            for (k, t) in cell_text.iter().enumerate() {
+                grid[rects[k].0][rects[k].2] = t.clone();
+            }
+        }
     }
     // a table: two rows or more with two filled cells
     if grid.iter().filter(|r| r.iter().filter(|c| !c.is_empty()).count() >= 2).count() < 2 {
@@ -425,12 +462,26 @@ fn grid_of(
             y0 = top;
         }
     }
+    let (nc, xs) = (nc2, xs2);
     let cols: Vec<(f64, f64)> = (0..nc).map(|c| (xs[c], if c + 1 < nc { xs[c + 1] } else { x1 })).collect();
     let mut table: Table = keep_filled(grid, &cols, false);
     if table.rows.len() < 2 || table.rows[0].len() < 2 || numbered_list(&table.rows, p) {
         return Some(None);
     }
-    if format == TableFormat::Html {
+    // Ignore a thin blank strip only beside a column of repeated amounts.
+    let data_column = |k: usize| table.rows.iter().filter(|r| crate::tables::numeric(&r[k])).take(2).count() == 2;
+    let missing_column = |c: &(f64, f64)| {
+        let k = table.cols.partition_point(|x| x.0 < c.0);
+        if table.cols.get(k) == Some(c) {
+            return false;
+        }
+        c.1 - c.0 > 1.5 * body || !((k > 0 && data_column(k - 1)) || (k < table.cols.len() && data_column(k)))
+    };
+    if format == TableFormat::Html
+        && (table.rows.len() != nr + usize::from(head_row.is_some())
+            || (table.cols.len() != nc && cols.iter().any(missing_column))
+            || rects.iter().any(|q| q.0 != q.1 || q.2 != q.3))
+    {
         table.spans = Some(spans_html(head_row.as_deref(), &rects, &cell_text, nr, budget)?);
     }
     for &i in &members {
@@ -550,7 +601,7 @@ fn spans_html(
                 return None;
             }
             out.push_str("<td>");
-            out.push_str(&crate::scripts::html_cell(&t));
+            out.push_str(&crate::scripts::html_cell(t));
             out.push_str("</td>");
         }
         out.push_str("</tr>\n");

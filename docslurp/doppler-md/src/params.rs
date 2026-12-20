@@ -251,6 +251,24 @@ params! {
     /// lines join with spaces, a header word between columns stays in the cell over it, and an
     /// upper header cell spanning several columns is compounded over each (`colspan` in HTML)
     ruled_header_spans: flag = true,
+    /// a table read from its gutters: a header label set over several columns' own labels is a
+    /// spanning cell (`colspan` in HTML, compounded over each column in a pipe table)
+    gutter_header_spans: flag = true,
+    /// a boxed header over a body ruled only between its rows: the header's columns go on down the
+    /// body, and a body cell runs over the rows no rule divides it from (`rowspan` in HTML)
+    ruled_body_spans: flag = true,
+    /// HTML tables without drawn cells: a header label over several labelled columns spans them
+    /// when the labels above divide the columns below evenly (`Year Ended` over `2025 | 2024`)
+    even_header_spans: flag = true,
+    /// a drawn cell holding only a currency sign, `%` or `)` joins the amount cell beside it,
+    /// while an entirely empty drawn column stays separate
+    sign_tracks: flag = true,
+    /// read statements of amounts (a label column beside columns of amounts set flush right,
+    /// labels wrapping and standing alone, headers spanning columns) from the amounts' edges
+    amount_tables: flag = true,
+    /// tables right under one another with the same columns, the lower one starting with a
+    /// data row, are one table (a section label, a subtotal rule or a row gap cut it)
+    table_fragments: flag = true,
     /// the lines of a ruled cell read one by one and joined as a paragraph's lines are
     ruled_cell_lines: flag = true,
     /// a band of one-cell lines side by side on a baseline is a row, not a caption between tables
