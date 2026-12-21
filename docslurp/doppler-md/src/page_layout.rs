@@ -965,7 +965,12 @@ fn assign_region(
 /// letters of the LaTeX itself when checking for words that could form a title.
 fn display_only(mut text: &str) -> bool {
     while let Some(formula) = text.strip_prefix("$$") {
-        let Some((_, tail)) = formula.split_once("$$") else { return false };
+        let Some((tex, tail)) = formula.split_once("$$") else { return false };
+        // The math reader can fold the words of a centred title into the
+        // display itself. Keep its heading even if the words follow the math.
+        if tex.contains(r"\text{") {
+            return false;
+        }
         text = tail.trim_start();
         if !text.starts_with("$$") {
             return crate::math::equation_label(text) || !crate::prose::has_letter(text);

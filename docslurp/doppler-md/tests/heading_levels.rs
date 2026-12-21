@@ -219,3 +219,24 @@ fn a_numbered_display_is_not_a_heading_but_a_title_with_math_is() {
     assert!(md[0].contains("\n\n$$x=y$$ (3.1)\n\n"), "{md:?}");
     assert!(md[0].contains("\n\n$$x=y$$ $$y=z$$\n\n"), "{md:?}");
 }
+
+#[test]
+fn a_display_with_title_words_still_heads_a_section() {
+    for title in [
+        r"$$\text{Proof that}a=b$$",
+        r"$$\text{Solutions of}x^{2}=4$$",
+        r"$$\mathrm{H}_{2}\mathrm{O}\text{and}\mathrm{CO}_{2}\text{Emissions}$$",
+        r"$$\alpha-\beta\text{Pruning}$$",
+        r"$$x=y$$ $$\text{Proof}$$",
+    ] {
+        let input = page(&[
+            line(110., 10., PROSE),
+            line(150., 20., title),
+            line(190., 10., PROSE),
+            line(230., 10., PROSE),
+        ]);
+        let p = Params { display_math_paragraphs: true, ..Params::default() };
+        let md = doppler_md::to_markdown(&input, &p);
+        assert_eq!(headings(&md)[0], [(1, title.into())], "{md:?}");
+    }
+}

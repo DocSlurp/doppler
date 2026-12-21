@@ -774,6 +774,29 @@ fn large_display_formulas_do_not_start_sections() {
 }
 
 #[test]
+fn centred_title_folded_into_a_display_stays_a_heading() {
+    let mut lines = paragraph(100.0, 3);
+    lines.push(vec![
+        w(
+            vec![
+                g(184., 8., 0, "P"),
+                g(192., 8., 0, "r"),
+                g(200., 8., 0, "o"),
+                g(208., 8., 0, "o"),
+                g(216., 8., 0, "f"),
+            ],
+            180.,
+            16.,
+        ),
+        w(vec![g(230., 8., 0, "t"), g(238., 8., 0, "h"), g(246., 8., 0, "a"), g(254., 8., 0, "t")], 180., 16.),
+        w(vec![g(268., 9., 1, "x"), g(278., 10., 0, "="), g(290., 9., 1, "y")], 180., 16.),
+    ]);
+    lines.extend(paragraph(240.0, 3));
+    let (md, _) = convert(&page(&lines, &[]), &MATH);
+    assert!(md.lines().any(|s| s.starts_with(r"# $$\text{Proof that") && s.ends_with("x=y$$")), "{md}");
+}
+
+#[test]
 fn limits_wider_than_their_operator() {
     // lim with "x -> 0^+" under it, wider than the word, then "x ln x"
     let main = vec![
