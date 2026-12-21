@@ -174,7 +174,13 @@ fn heading_level(lines: &[Rc<Line>], body: f64, body_color: &str, p: &Params) ->
         let mut words = lines.iter().flat_map(|l| l.words.iter());
         let bold = words.clone().all(|w| w.bold);
         let colored = p.color_headings && words.all(|w| !w.color.is_empty() && &*w.color != body_color);
-        if (p.bold_headings && bold) || ratio >= p.minor_heading_ratio || colored {
+        // Inline symbols can lift a definition's median size above the minor heading
+        // threshold. Require the opening term itself to be enlarged for that signal.
+        let enlarged = ratio >= p.minor_heading_ratio
+            && !lines.first().is_some_and(|line| {
+                starts_definition(line) && line.words.first().is_some_and(|w| w.size < p.minor_heading_ratio * body)
+            });
+        if (p.bold_headings && bold) || enlarged || colored {
             return 3;
         }
     }
