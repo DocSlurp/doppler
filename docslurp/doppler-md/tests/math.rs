@@ -765,6 +765,15 @@ fn display_formulas_are_their_own_paragraphs() {
 }
 
 #[test]
+fn large_display_formulas_do_not_start_sections() {
+    let mut lines = paragraph(100.0, 3);
+    lines.push(vec![w(vec![g(250.0, 9.0, 1, "x"), g(260.0, 10.0, 0, "="), g(272.0, 9.0, 1, "y")], 170.0, 16.0)]);
+    lines.extend(paragraph(205.0, 3));
+    let (md, _) = convert(&page(&lines, &[]), &MATH);
+    assert!(md.contains("\n\n$$x=y$$\n\n"), "{md}");
+}
+
+#[test]
 fn limits_wider_than_their_operator() {
     // lim with "x -> 0^+" under it, wider than the word, then "x ln x"
     let main = vec![
