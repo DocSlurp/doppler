@@ -166,7 +166,16 @@ fn pdftotext_from_path_is_never_used() {
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(&path).unwrap();
     let exe = bin.join("pdftomarkdown");
-    std::fs::copy(PDFTOMARKDOWN, &exe).unwrap();
+    // A concurrent fork can inherit a copy's writable descriptor until exec, making our
+    // launch fail with ETXTBSY. Link the built binary without opening it for writing.
+    // A hard link also preserves the isolated executable directory, unlike a symlink.
+    match std::fs::hard_link(PDFTOMARKDOWN, &exe) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+            std::fs::copy(PDFTOMARKDOWN, &exe).unwrap();
+        }
+        Err(error) => panic!("could not link pdftomarkdown: {error}"),
+    }
     // a pdftotext on PATH that would leave a marker and "succeed" if it were run
     let marker = dir.0.join("ran");
     let fake = path.join("pdftotext");
