@@ -88,3 +88,32 @@ fn numbers_bullets_and_text_in_the_same_style_are_not_labels() {
         assert_eq!(after, convert(&xhtml, false));
     }
 }
+
+fn entry(x: f64, term: &str, y: f64, body: &str) -> String {
+    let end = x + term.len() as f64 * 5.0;
+    let label = word(x, end, y, 10.0, "Times-Bold", term);
+    let body = words(end + 6.0, y, body);
+    format!("<line>{label}{body}</line>")
+}
+
+#[test]
+fn adjacent_terms_keep_their_definitions() {
+    let a = entry(42.0, "crate", 90.0, "holds the GPUs for export");
+    let b = entry(42.0, "case", 112.0, "holds the leather jackets");
+    let page = format!("<page width=\"612\" height=\"792\"><block>{a}</block><block>{b}</block></page>");
+    let result = convert(&page, true);
+    assert_eq!(result, ["crate holds the GPUs for export", "case holds the leather jackets"]);
+}
+
+#[test]
+fn hanging_definition_continues_only_with_close_plain_text_in_its_block() {
+    let start = entry(42.0, "pallet", 90.0, "carries crates of GPUs for");
+    let line = |y| format!("<line>{}</line>", words(65.0, y, "export by sea"));
+    let convert_lines = |next: String| {
+        convert(&format!("<page width=\"612\" height=\"792\"><block>{start}{next}</block></page>"), true)
+    };
+    assert_eq!(convert_lines(line(102.0)), ["pallet carries crates of GPUs for export by sea"]);
+    assert_eq!(convert_lines(line(112.0)).len(), 2);
+    assert_eq!(convert_lines(format!("</block><block>{}", line(102.0))).len(), 2);
+    assert_eq!(convert_lines(entry(65.0, "crate", 102.0, "holds the GPUs")).len(), 2);
+}
