@@ -174,7 +174,13 @@ fn heading_level(lines: &[Rc<Line>], body: f64, body_color: &str, p: &Params) ->
         let mut words = lines.iter().flat_map(|l| l.words.iter());
         let bold = words.clone().all(|w| w.bold);
         let colored = p.color_headings && words.all(|w| !w.color.is_empty() && &*w.color != body_color);
-        if (p.bold_headings && bold) || ratio >= p.minor_heading_ratio || colored {
+        // Inline symbols can lift a definition's median size above the minor heading
+        // threshold. Require the opening term itself to be enlarged for that signal.
+        let enlarged = ratio >= p.minor_heading_ratio
+            && !lines.first().is_some_and(|line| {
+                starts_definition(line) && line.words.first().is_some_and(|w| w.size < p.minor_heading_ratio * body)
+            });
+        if (p.bold_headings && bold) || enlarged || colored {
             return 3;
         }
     }
@@ -225,6 +231,11 @@ impl Para<'_> {
         let para = self.paragraph(vec![Rc::new(line)], None);
         self.items.push(FlowItem::Paragraph(para));
     }
+}
+
+/// A run-in term in bold followed by ordinary prose on the same line.
+fn starts_definition(line: &Line) -> bool {
+    line.words.first().is_some_and(|w| w.bold) && line.words.last().is_some_and(|w| !w.bold)
 }
 
 /// Where a line's words split after a wide gap within its first three: at least `label_gap`
@@ -401,8 +412,14 @@ pub(crate) fn group_within(
         let mut line = line;
         // a label was split off this line, which goes on the paragraph's sentence
         let mut labelled = false;
+        // Consecutive run-in terms aligned at the same edge belong to their own entries.
+        // Measuring from the body after the previous term would put this one in the margin.
+        let aligned_terms = st.kind.is_none()
+            && starts_definition(&line)
+            && st.cur.first().is_some_and(|a| starts_definition(a) && (line.x0 - a.x0).abs() < 0.5 * a.size());
         if p.margin_labels
             && !st.cur.is_empty()
+            && !aligned_terms
             && let Some(k) = label_split(&line, p)
         {
             // the paragraph's text edge so far (charging its lines)
@@ -476,6 +493,8 @@ pub(crate) fn group_within(
             };
             new = if prefix.is_some() || col_change || gap <= 0.0 || display(&line) || display(pv) {
                 true
+            } else if aligned_terms && line.block != pv.block && gap > 1.5 * pv.size() {
+                true // a new entry even when wide entry spacing dominates the region's median pitch
             } else if use_blocks && line.block != pv.block && !labelled {
                 true
             } else if gap > p.para_gap * pitch.filter(|&x| x != 0.0).unwrap_or(1.2 * pmax(pv.size(), 1.0)) {
@@ -496,7 +515,16 @@ pub(crate) fn group_within(
                 && line.x0 > cur_left + 1.2 * pmax(line.size(), 1.0)
                 && pv.x1 >= cur_right - 2.0 * pmax(pv.size(), 1.0)
             {
-                true // first-line indent
+                // A hanging definition also looks like a first-line indent. Keep a close
+                // wrap within the same block when it continues the unfinished definition.
+                !(pv.block >= 0
+                    && line.block == pv.block
+                    && gap <= 1.5 * pv.size()
+                    && cur0.is_some_and(|first| starts_definition(first) && first.block == line.block)
+                    && !sent_end()
+                    && line.words.first().is_some_and(|w| !w.bold)
+                    && stripped.chars().next().is_some_and(pyc::is_lower)
+                    && (st.cur.len() == 1 || (line.x0 - pv.x0).abs() < 0.5 * pv.size()))
             } else {
                 st.kind.is_none()
                     && rtl
