@@ -152,14 +152,6 @@ fn heading_level(lines: &[Rc<Line>], body: f64, body_color: &str, p: &Params) ->
     if lines.len() > 3 || char_len(&text) as f64 > p.heading_max_chars || !has_letter(&text) {
         return 0;
     }
-    // The main symbols of a display can be larger than the body font. Keep an
-    // equation and its optional number out of the outline, even in large type.
-    if p.display_math_paragraphs
-        && let Some((_, tail)) = text.strip_prefix("$$").and_then(|s| s.split_once("$$"))
-        && (tail.is_empty() || crate::math::equation_label(tail.trim()))
-    {
-        return 0;
-    }
     let size = median(lines.iter().map(|l| l.size()).collect());
     let ratio = if body != 0.0 { size / body } else { 1.0 };
     if text.ends_with(['.', ',', ';']) && ratio < p.h2_ratio {

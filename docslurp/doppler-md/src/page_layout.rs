@@ -961,6 +961,19 @@ fn assign_region(
     Some(seq)
 }
 
+/// A display can contain several formulas and an equation number. Ignore the
+/// letters of the LaTeX itself when checking for words that could form a title.
+fn display_only(mut text: &str) -> bool {
+    while let Some(formula) = text.strip_prefix("$$") {
+        let Some((_, tail)) = formula.split_once("$$") else { return false };
+        text = tail.trim_start();
+        if !text.starts_with("$$") {
+            return crate::math::equation_label(text) || !crate::prose::has_letter(text);
+        }
+    }
+    false
+}
+
 /// Resolve title ownership before emitting any blocks. Presentation uses the original
 /// neighbouring paragraphs, including a title that the next table will own; absorbing a
 /// title must not turn an earlier minor heading into a caption beside that table.
@@ -1011,6 +1024,11 @@ pub(crate) fn finish_region(items: Vec<FlowItem>, p: &Params) -> Vec<Block> {
                     let caption = minor && p.captions && near_table && !section_after_table;
                     let mut heading = it.level;
                     if minor && !caption && !body_follows {
+                        heading = 0;
+                    }
+                    // Decide after the neighbouring paragraphs have been classified:
+                    // a large equation must not make a preceding label look like a heading.
+                    if heading != 0 && p.display_math_paragraphs && display_only(&it.text) {
                         heading = 0;
                     }
                     let small = it.ratio <= p.aside_size;
