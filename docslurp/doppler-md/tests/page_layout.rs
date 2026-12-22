@@ -133,3 +133,44 @@ fn exhausted_layout_discards_all_partial_assignments() {
     // (the amount reader's charge comes first now and the page stops sooner)
     assert_eq!((report.doc_work, report.page_work_max), (368, 361));
 }
+
+/// Two narrow text columns share a grid, but the right paragraph can start
+/// below a separate heading while the left paragraph runs uninterrupted.
+fn aligned_blocks(offset: usize, numeric: bool) -> String {
+    let mut body = String::new();
+    for (x, label, start) in [(40.0, "Left", 0), (230.0, "Right", offset)] {
+        body += "<block>";
+        for i in 0..16 {
+            if i == start && start > 0 {
+                body += "</block><block>";
+            }
+            let y = 80.0 + 12.0 * i as f64;
+            let value = if numeric { "125" } else { "text" };
+            let name = if i == 15 && label == "Left" { "Last" } else { label };
+            body += &format!(
+                "<line>{}{}</line>",
+                word(x, x + 30.0, y, name, "Serif"),
+                word(x + 33.0, x + 62.0, y, value, "Serif")
+            );
+        }
+        body += "</block>";
+    }
+    let (md, report) = to_markdown_report(&page(&body), &Params::default());
+    assert!(report.degraded.is_empty());
+    md.join("\n")
+}
+
+#[test]
+fn narrow_paragraphs_with_independent_starts_read_down_each_column() {
+    let md = aligned_blocks(2, false);
+    assert!(md.find("Last").unwrap() < md.find("Right").unwrap(), "{md}");
+    assert_eq!(md.matches("Right").count(), 16);
+    assert_eq!(md.matches("Left").count(), 15);
+}
+
+#[test]
+fn aligned_cells_and_numeric_columns_still_read_by_row() {
+    for md in [aligned_blocks(0, false), aligned_blocks(2, true)] {
+        assert!(md.find("Right").unwrap() < md.find("Last").unwrap(), "{md}");
+    }
+}

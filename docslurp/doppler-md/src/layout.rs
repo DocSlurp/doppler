@@ -1,6 +1,6 @@
 //! Region-first reading order (bands and column gutters).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::model::Line;
@@ -76,6 +76,46 @@ pub fn bands<T: Clone>(elements: &[Elem<T>]) -> Vec<Vec<Elem<T>>> {
     out
 }
 
+/// Narrow columns can share a baseline grid even though their paragraphs start
+/// independently. Look for sustained multiword blocks on both sides, with
+/// different vertical boundaries. A table of wrapped cells tends to start its
+/// blocks together, even when one cell has many more lines than its neighbour.
+fn independent_columns(left: &[&Line], right: &[&Line], p: &Params) -> bool {
+    if left.len() < 12 || right.len() < 12 {
+        return false;
+    }
+    fn starts<'a>(side: &[&'a Line]) -> Option<Vec<&'a Line>> {
+        let mut blocks = HashMap::new();
+        let mut numeric = 0;
+        for &line in side {
+            // Bound the scan per line even when the same gutter is tested repeatedly.
+            numeric += usize::from(line.text().bytes().take(64).any(|c| c.is_ascii_digit()));
+            let entry = blocks.entry(line.block).or_insert((line, 0usize));
+            if line.y0 < entry.0.y0 {
+                entry.0 = line;
+            }
+            entry.1 += usize::from(line.words.len() >= 2);
+        }
+        // Preserve the table interpretation for columns dominated by figures.
+        if numeric * 3 >= side.len() * 2 {
+            return None;
+        }
+        let mut covered = 0;
+        let mut starts = Vec::new();
+        for (first, count) in blocks.into_values() {
+            if count >= 3 {
+                covered += count;
+                starts.push(first);
+            }
+        }
+        (covered * 2 >= side.len()).then_some(starts)
+    }
+    let (Some(a), Some(b)) = (starts(left), starts(right)) else {
+        return false;
+    };
+    aligned_count(&a, &b, p) * 2 < b.len() || aligned_count(&b, &a, p) * 2 < a.len()
+}
+
 /// A gutter inside a table (short cells sharing baselines) or after a column of list markers.
 pub fn table_like<T>(left: &[Elem<T>], right: &[Elem<T>], lines: &[Rc<Line>], p: &Params) -> bool {
     let left: Vec<&Line> = left.iter().filter_map(|e| e.line.map(|i| &*lines[i])).collect();
@@ -91,6 +131,9 @@ pub fn table_like<T>(left: &[Elem<T>], right: &[Elem<T>], lines: &[Rc<Line>], p:
     }
     let words = |ls: &[&Line]| median(ls.iter().map(|l| l.words.len() as f64).collect());
     if words(&left) > p.table_cell_words && words(&right) > p.table_cell_words {
+        return false;
+    }
+    if independent_columns(&left, &right, p) {
         return false;
     }
     let aligned = aligned_count(&left, &right, p);
