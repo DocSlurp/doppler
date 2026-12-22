@@ -134,3 +134,47 @@ fn larger_inline_type_does_not_promote_a_body_sized_term_to_a_heading() {
     assert_eq!(render(10.0)[0], "gross mass kg");
     assert_eq!(render(10.75)[0], "### gross mass kg");
 }
+
+#[test]
+fn lettered_items_keep_wrapped_text_and_separate_aligned_choices() {
+    let item = |y, marker, text| {
+        let label = word(42.0, 50.0, y, 10.0, "Times-Italic", marker);
+        format!("<line>{label}{}</line>", words(58.0, y, text))
+    };
+    let lines = [
+        item(90.0, "a.", "MVIDIA ships GPUs in"),
+        format!("<line>{}</line>", words(58.0, 102.0, "wooden crates")),
+        item(114.0, "b.", "MVIDIA ships jackets"),
+        item(126.0, "c.", "MVIDIA ships both"),
+    ]
+    .concat();
+    let page = format!("<page width=\"612\" height=\"792\"><block>{lines}</block></page>");
+    assert_eq!(
+        convert(&page, true),
+        ["- a. MVIDIA ships GPUs in wooden crates", "- b. MVIDIA ships jackets", "- c. MVIDIA ships both"]
+    );
+}
+
+#[test]
+fn ordinary_spacing_does_not_start_a_lettered_item() {
+    for (marker, edge) in [("a.", 53.0), ("b.", 52.0)] {
+        let start = word(42.0, 50.0, 90.0, 10.0, "Times-Italic", marker);
+        let body = words(edge, 90.0, "on the manifest");
+        let page = format!("<page width=\"612\" height=\"792\"><block><line>{start}{body}</line></block></page>");
+        assert_eq!(convert(&page, true), [format!("{marker} on the manifest")]);
+    }
+}
+
+#[test]
+fn wrapped_measurement_is_not_a_subitem() {
+    let render = |start| {
+        let a = words(42.0, 90.0, start);
+        let b = words(42.0, 102.0, "g) on the manifest");
+        convert(
+            &format!("<page width=\"612\" height=\"792\"><block><line>{a}</line><line>{b}</line></block></page>"),
+            true,
+        )
+    };
+    assert_eq!(render("MVIDIA GPU (mass 145"), ["MVIDIA GPU (mass 145 g) on the manifest"]);
+    assert_eq!(render("MVIDIA GPU lot 145")[1], "- g) on the manifest");
+}

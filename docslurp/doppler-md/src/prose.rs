@@ -121,14 +121,31 @@ pub(crate) fn append_line(text: &mut String, t: &str, p: &Params) {
 }
 
 /// A list marker at the start of a line: (kind, the line without a bullet).
-fn list_prefix(line: &Rc<Line>) -> (Option<Kind>, Rc<Line>) {
+fn list_prefix(line: &Rc<Line>, prev: Option<&Line>) -> (Option<Kind>, Rc<Line>) {
     let Some(w) = line.words.first() else { return (None, line.clone()) };
     // a form check box (`[x]`, `[ ]`) heads a list item and stays in its text
     if crate::annots::check_mark(w) {
         return (Some(Kind::Bullet), line.clone());
     }
     let first: &str = &w.text;
-    if numbered(first) && line.words.len() > 1 {
+    // A wrap inside a parenthesized measurement can look like a list
+    // marker: "(mass 145" followed by "g)". Keep actual subitems intact.
+    if matches!(first, "g)" | "m)" | "s)" | "h)")
+        && prev.is_some_and(|a| {
+            a.block >= 0
+                && a.block == line.block
+                && a.text().ends_with(|c: char| c.is_ascii_digit())
+                && a.text().rsplit_once('(').is_some_and(|(_, tail)| !tail.contains(')'))
+        })
+    {
+        return (None, line.clone());
+    }
+    // A hanging letter marker uses the same continuation rules as a number.
+    // Require extra space before the body to avoid initials in running text.
+    let lettered = matches!(first.as_bytes(), [b'a'..=b'z', b'.'])
+        && line.words.get(1).is_some_and(|body| body.x0 - w.x1 >= 0.6 * w.size)
+        && !line.rtl();
+    if (numbered(first) || lettered) && line.words.len() > 1 {
         return (Some(Kind::Num), line.clone());
     }
     if bullet(first) && line.words.len() > 1 {
@@ -477,7 +494,7 @@ pub(crate) fn group_within(
             prev_is_last = true;
             continue;
         }
-        let (prefix, line2) = list_prefix(&line);
+        let (prefix, line2) = list_prefix(&line, prev.as_deref());
         let rtl = line.rtl();
         let mut new = prev.is_none();
         if let Some(pv) = &prev {
