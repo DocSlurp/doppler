@@ -85,6 +85,10 @@ fn independent_columns(left: &[&Line], right: &[&Line], p: &Params) -> bool {
         return false;
     }
     fn starts<'a>(side: &[&'a Line]) -> Option<Vec<&'a Line>> {
+        // Most gutters on a page of short cells stop here, before anything is hashed.
+        if side.iter().filter(|l| l.words.len() >= 2).count() * 2 < side.len() {
+            return None;
+        }
         let mut blocks = HashMap::new();
         let mut numeric = 0;
         for &line in side {
@@ -113,7 +117,37 @@ fn independent_columns(left: &[&Line], right: &[&Line], p: &Params) -> bool {
     let (Some(a), Some(b)) = (starts(left), starts(right)) else {
         return false;
     };
-    aligned_count(&a, &b, p) * 2 < b.len() || aligned_count(&b, &a, p) * 2 < a.len()
+    let (ab, ba) = (aligned_count(&a, &b, p), aligned_count(&b, &a, p));
+    if ab * 2 >= b.len() && ba * 2 >= a.len() {
+        return false;
+    }
+    // Differing starts alone also describe a table whose heading row or blank cell sits in
+    // one column only (labels beside values). Ask for a second sign that each side is its
+    // own text: lines that continue a sentence on both sides, or at least two paragraphs
+    // on each side that start where the other side has none.
+    let wraps = |side: &[&Line]| {
+        let lower = side
+            .iter()
+            .filter(|l| l.text().chars().take(64).find(|c| c.is_alphabetic()).is_some_and(char::is_lowercase))
+            .count();
+        lower * 16 >= side.len()
+    };
+    if (wraps(left) && wraps(right)) || (a.len() >= ba + 2 && b.len() >= ab + 2) {
+        return true;
+    }
+    // Columns of one page grid repeat at one pitch: the wider side is a whole number of
+    // the narrower side's columns. Labels beside their values rarely are.
+    let span = |side: &[&Line]| {
+        side.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), l| (pmin(lo, l.x0), pmax(hi, l.x1)))
+    };
+    let ((l0, l1), (r0, r1)) = (span(left), span(right));
+    let gap = pmax(r0 - l1, 0.0);
+    let (narrow, wide) = (pmin(l1 - l0, r1 - r0) + gap, pmax(l1 - l0, r1 - r0) + gap);
+    if narrow <= 0.0 {
+        return false;
+    }
+    let ratio = wide / narrow;
+    ratio < 6.5 && (ratio - ratio.round()).abs() <= 0.1
 }
 
 /// A gutter inside a table (short cells sharing baselines) or after a column of list markers.

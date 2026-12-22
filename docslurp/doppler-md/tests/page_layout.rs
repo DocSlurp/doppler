@@ -174,3 +174,32 @@ fn aligned_cells_and_numeric_columns_still_read_by_row() {
         assert!(md.find("Right").unwrap() < md.find("Last").unwrap(), "{md}");
     }
 }
+
+/// Labels beside their values: a heading row sits in the label column only, so the two
+/// sides start their blocks at different heights, yet every label still belongs to the
+/// value on its baseline. Nothing wraps, and the value column is not a multiple of the
+/// label column.
+#[test]
+fn labels_beside_values_with_a_one_sided_heading_still_read_by_row() {
+    let mut body = String::new();
+    for (x, width, label, start) in [(40.0, 62.0, "Label", 0), (130.0, 120.0, "Value", 2)] {
+        body += "<block>";
+        for i in 0..16 {
+            if i == start && start > 0 {
+                body += "</block><block>";
+            }
+            let y = 80.0 + 12.0 * i as f64;
+            let name = if i == 15 && label == "Label" { "Last" } else { label };
+            body += &format!(
+                "<line>{}{}</line>",
+                word(x, x + 30.0, y, name, "Serif"),
+                word(x + 33.0, x + width, y, "Text", "Serif")
+            );
+        }
+        body += "</block>";
+    }
+    let (md, report) = to_markdown_report(&page(&body), &Params::default());
+    assert!(report.degraded.is_empty());
+    let md = md.join("\n");
+    assert!(md.find("Value").unwrap() < md.find("Last").unwrap(), "{md}");
+}
