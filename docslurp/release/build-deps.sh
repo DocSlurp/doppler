@@ -28,6 +28,7 @@ download() {
 PREFIX="$1"
 DOWNLOADS="$2"
 WORK="$3"
+RELEASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$PREFIX/lib" "$PREFIX/include" "$PREFIX/licenses" "$DOWNLOADS" "$WORK"
 JOBS="$(nproc)"
 
@@ -162,7 +163,16 @@ for entry in "${SOURCES[@]}"; do
       licenses "$name" "$version" "$src" LICENSE.md
       ;;
     openjpeg)
-      cmake_build "$src" -DBUILD_CODEC=OFF -DBUILD_TESTING=OFF -DBUILD_STATIC_LIBS=ON
+      # Upstream PR1621 production bounds-check; public merge2026-02-10.
+      openjpeg_patch="$RELEASE_DIR/patches/openjpeg-OSV-2025-219.patch"
+      echo "f03c0da3e0ec681f1d2ea9158b1190aa3af076b856fe0088f268174e0f93a146  $openjpeg_patch" | sha256sum -c --quiet - >&2
+      cp "$openjpeg_patch" "$DOWNLOADS/openjpeg-OSV-2025-219.patch"
+      patch --batch --fuzz=0 --directory="$src" -p1 < "$openjpeg_patch" >&2
+      printf '%s\t%s\t%s\t%s\t%s\n' "openjpeg-patch" "OSV-2025-219" \
+        "openjpeg-OSV-2025-219.patch" \
+        "https://github.com/uclouvain/openjpeg/commit/91d08b11a72764f6d199f32fa0c1b1abd4edc2ad.diff" \
+        "f03c0da3e0ec681f1d2ea9158b1190aa3af076b856fe0088f268174e0f93a146" >> "$PREFIX/SOURCES.tsv"
+      cmake_build "$src" -DBUILD_CODEC=OFF -DBUILD_JPIP=OFF -DBUILD_JPIP_SERVER=OFF -DBUILD_TESTING=OFF -DBUILD_STATIC_LIBS=ON
       licenses "$name" "$version" "$src" LICENSE
       ;;
     libtiff)
@@ -176,6 +186,54 @@ for entry in "${SOURCES[@]}"; do
       licenses "$name" "$version" "$src" LICENSE
       ;;
     expat)
+      # Backport upstream PR1537 (public merge2026-11-30): CVE-2026-137992.
+      # Preserve the exact applied patch alongside the original source archive.
+      expat_patch="$RELEASE_DIR/patches/expat-CVE-2026-137992.patch"
+      echo "9391b67e603ec4e67f082b7cc3ffac93c42ab583f8df7ba51c992f720012e4c3  $expat_patch" | sha256sum -c --quiet - >&2
+      cp "$expat_patch" "$DOWNLOADS/expat-CVE-2026-137992.patch"
+      patch --batch --fuzz=0 --directory="$src" -p2 < "$expat_patch" >&2
+      printf '%s\t%s\t%s\t%s\t%s\n' "expat-patch" "CVE-2026-137992" \
+        "expat-CVE-2026-137992.patch" \
+        "https://github.com/libexpat/libexpat/commit/accaab524822d6191bc2ddbeeb7f01e0a56c37fc.diff" \
+        "9391b67e603ec4e67f082b7cc3ffac93c42ab583f8df7ba51c992f720012e4c3" >> "$PREFIX/SOURCES.tsv"
+      # PR1535/1545 public merge2026-12-02; 24-hour clearing period completed.
+      expat_patch="$RELEASE_DIR/patches/expat-CVE-2026-141595.patch"
+      echo "8391da062d69f9ace0ea8925a676f1f02adff0933219d2b5c506a2ea16545873  $expat_patch" | sha256sum -c --quiet - >&2
+      cp "$expat_patch" "$DOWNLOADS/expat-CVE-2026-141595.patch"
+      patch --batch --fuzz=0 --directory="$src" -p2 < "$expat_patch" >&2
+      printf '%s\t%s\t%s\t%s\t%s\n' "expat-patch" "CVE-2026-141595" \
+        "expat-CVE-2026-141595.patch" \
+        "https://github.com/libexpat/libexpat/commit/d6febd894fd9e1df62af203d16bd478f7e7e50b4.diff" \
+        "8391da062d69f9ace0ea8925a676f1f02adff0933219d2b5c506a2ea16545873" >> "$PREFIX/SOURCES.tsv"
+      expat_patch="$RELEASE_DIR/patches/expat-CVE-2026-141596.patch"
+      echo "e5d258e610416fa9dd8360e3903ded88e4b8c037d8ad14915407edaa8852c1ce  $expat_patch" | sha256sum -c --quiet - >&2
+      cp "$expat_patch" "$DOWNLOADS/expat-CVE-2026-141596.patch"
+      patch --batch --fuzz=0 --directory="$src" -p2 < "$expat_patch" >&2
+      printf '%s\t%s\t%s\t%s\t%s\n' "expat-patch" "CVE-2026-141596" \
+        "expat-CVE-2026-141596.patch" \
+        "https://github.com/libexpat/libexpat/commit/c878885fe8fbee8b63ab2d7068be70c83cd7f1b4.diff" \
+        "e5d258e610416fa9dd8360e3903ded88e4b8c037d8ad14915407edaa8852c1ce" >> "$PREFIX/SOURCES.tsv"
+      # Production-only upstream Expat PR 1558.
+      expat_patch="$RELEASE_DIR/patches/expat-CVE-2026-154165-pr1558.patch"
+      echo "3602ce57b7ec2801f783b8587099b8e4f930806c0e80b9552faab20640c87f18  $expat_patch" | sha256sum -c --quiet - >&2
+      cp "$expat_patch" "$DOWNLOADS/expat-CVE-2026-154165-pr1558.patch"
+      patch --batch --fuzz=0 --directory="$src" -p2 < "$expat_patch" >&2
+      printf '%s\t%s\t%s\t%s\t%s\n' "expat-patch" "CVE-2026-154165" \
+        "expat-CVE-2026-154165-pr1558.patch" "https://github.com/libexpat/libexpat/compare/d404b2f87c2e62c2185cc23f93db86deb5f888a0...c50efcc773af493b39721dd8c05c61b6e7810f60" "3602ce57b7ec2801f783b8587099b8e4f930806c0e80b9552faab20640c87f18" >> "$PREFIX/SOURCES.tsv"
+      # Production-only upstream Expat PR 1582.
+      expat_patch="$RELEASE_DIR/patches/expat-CVE-2026-154165-pr1582.patch"
+      echo "a1adf8a8bd85954cc9d992036aa6419ae4090b3964f7008d557d8ca1c6f63c12  $expat_patch" | sha256sum -c --quiet - >&2
+      cp "$expat_patch" "$DOWNLOADS/expat-CVE-2026-154165-pr1582.patch"
+      patch --batch --fuzz=0 --directory="$src" -p2 < "$expat_patch" >&2
+      printf '%s\t%s\t%s\t%s\t%s\n' "expat-patch" "CVE-2026-154165" \
+        "expat-CVE-2026-154165-pr1582.patch" "https://github.com/libexpat/libexpat/compare/28488cf1dfbf09362a2870a7ad1f1babe658e29a...91590ace724e796cb177e1c14051ff937bc1c2ae" "a1adf8a8bd85954cc9d992036aa6419ae4090b3964f7008d557d8ca1c6f63c12" >> "$PREFIX/SOURCES.tsv"
+      # Production-only upstream Expat PR 1575.
+      expat_patch="$RELEASE_DIR/patches/expat-CVE-2026-154165-pr1575-2.11.0.patch"
+      echo "d9cf3617293d3e5fbd1d6314459e8451a6b184adbe30bdb84d6c2eb5cb39a067  $expat_patch" | sha256sum -c --quiet - >&2
+      cp "$expat_patch" "$DOWNLOADS/expat-CVE-2026-154165-pr1575-2.11.0.patch"
+      patch --batch --fuzz=0 --directory="$src" -p2 < "$expat_patch" >&2
+      printf '%s\t%s\t%s\t%s\t%s\n' "expat-patch" "CVE-2026-154165" \
+        "expat-CVE-2026-154165-pr1575-2.11.0.patch" "https://github.com/libexpat/libexpat/compare/73f12070d181152497ecd0678367113fe6e7c1d0...d2fde09e5503f8ff70750f92f37292be2748b15c" "d9cf3617293d3e5fbd1d6314459e8451a6b184adbe30bdb84d6c2eb5cb39a067" >> "$PREFIX/SOURCES.tsv"
       cmake_build "$src" -DEXPAT_SHARED_LIBS=OFF -DEXPAT_BUILD_TOOLS=OFF -DEXPAT_BUILD_EXAMPLES=OFF \
         -DEXPAT_BUILD_TESTS=OFF -DEXPAT_BUILD_DOCS=OFF
       licenses "$name" "$version" "$src" COPYING

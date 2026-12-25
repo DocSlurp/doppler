@@ -68,7 +68,7 @@ if [[ "${THIRD_PARTY_SRC:-}" == 1 ]]; then
   cat > "$WORK/$NAME/README" <<EOF
 Third-party sources for the Doppler $VERSION Linux binaries.
 
-libraries/    the source tarballs of the libraries linked statically into the utilities, as
+libraries/    the source tarballs and applied patches of the statically linked libraries, as
               downloaded for the build; SOURCES.tsv lists name, version, file, URL and sha256.
               docslurp/release/build-deps.sh in the Doppler source builds them.
 rust-crates/  the crates.io packages doppler-md and pdftomarkdown are built from (cargo vendor
